@@ -1,25 +1,27 @@
 # Semver And API Policy
 
-This policy defines how rustia will move from the current unpublished `0.0.x`
-workspace to publishable public crates. It applies to the public rustia project
+This policy defines how Rustia moves from its development workspace to
+supported public releases. It applies to the public rustia project
 only; grabby-specific integration code remains outside this repository.
 
 Repository visibility is separate from package versions and publication.
-Rustia’s source is public for inspection and experimental use. The workspace
-remains unpublished and its API is still under development. The [launch record](public-source-activation.md)
-covers source access.
+Rustia’s source is public for inspection and experimental use. The
+[launch record](public-source-activation.md) covers source access.
+The API is still under development.
 
 ## Current Status
 
-- All public workspace crates are currently `0.0.1` and `publish = false`.
+- The development workspace on `main` remains at `0.0.1` with publication disabled.
+- The [0.2.0 interpreter preview](90-release-readiness.md#rustia-020-interpreter-preview)
+  shipped from a dedicated release branch with separate approval.
 - The 0.x milestone validates the API with controlled client applications.
-  Keep publication disabled; a public candidate or stable release needs a
-  separate publication decision. See [`92-first-release.md`](92-first-release.md).
+  A supported release candidate or stable release needs its own publication
+  decision. See [`92-first-release.md`](92-first-release.md).
 - `0.0.x` means implementation-preview only. APIs may still change while P1
   engine, conformance, benchmark, and release gates are open.
-- Until Rustia’s first published crate release, prefer the cleanest coherent long-term
-  API over compatibility with controlled clients. Treat necessary completeness
-  as part of the feature and migrate every active client in the same rollout.
+- Until Rustia’s first supported release, prefer a coherent long-term API over
+  compatibility with controlled clients. Treat completeness as part of the
+  feature and migrate every active client in the same rollout.
 - The public compatibility target is Luau 0.709 until `design/05-luau-target.md`
   is deliberately re-pinned and the conformance oracle is refreshed.
 - The minimum supported Rust version is the workspace `rust-version` in

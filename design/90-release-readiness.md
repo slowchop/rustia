@@ -137,12 +137,14 @@ reviews remain required for this slice; wider semantic-tail work stays open.
 
 ## Current Policy
 
-- Keep all workspace crates `publish = false` until the P1 engine, conformance,
-  benchmark, and API gates below are complete.
+- Keep the development workspace on `main` at `publish = false`. Supported
+  releases require the P1 engine, conformance, benchmark, and API gates below.
+  The [0.2.0 interpreter preview](#rustia-020-interpreter-preview) was a
+  separately approved release from a dedicated branch.
 - Semver and API stability rules are defined in
   [`91-semver-policy.md`](91-semver-policy.md).
-- Keep `script-bench-harness` unpublished while it depends on unpublished
-  workspace path crates for the optional rustia adapter.
+- Keep `script-bench-harness` unpublished. Its optional Rustia adapter uses
+  the development workspace crates on `main` through path dependencies.
 - Use dual `MIT OR Apache-2.0` licensing for every public crate.
 - Keep public rustia APIs generic. Do not publish grabby-specific host types,
   effect catalogs, or integration code from this repository.
