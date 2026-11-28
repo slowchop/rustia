@@ -49,8 +49,10 @@ using the published library, and the installed CLI reported `rustia 0.2.0` and
 evaluated `print(40 + 2)` to `42`. The conformance runner and benchmark harness
 retain `publish = false`.
 
-Full platform acceptance, controlled-client rollout, API stability and fresh
-performance evidence remain under the [supported-release tracker](https://github.com/slowchop/rustia/issues/34).
+The remaining gates below apply to supported releases. Full platform
+acceptance, controlled-client rollout, API stability and fresh performance
+evidence remain under the
+[supported-release tracker](https://github.com/slowchop/rustia/issues/34).
 
 ## Current Release Blockers (Ordered)
 
@@ -334,8 +336,8 @@ registry installation, public release, or complete platform matrix is implied.
 
 ## Release Process Gate
 
-- `just release-preflight` and hosted CI invoke the same
-  `tools/run-release-preflight.js` driver before any publishability flip. It checks
+- Before enabling publication for a supported release, run `just release-preflight`.
+  It invokes the same `tools/run-release-preflight.js` driver as hosted CI and checks
   formatting, strict workspace Clippy, strict Clippy for the builds only the
   benchmark host compiles, release notes, package file lists, generated progress
   HTML, benchmark result freshness, crate metadata, workflow policy, example
@@ -421,5 +423,5 @@ registry installation, public release, or complete platform matrix is implied.
 - README, `design/CURRENT.md`, `design/progress.json`, generated progress
   HTML, conformance TSVs, benchmark inventory, and current benchmark result
   JSON agree on conformance counts, benchmark state, and release status.
-- The crate graph has a documented semver policy before the first non-`0.0.x`
+- The crate graph has a documented semver policy before the first supported
   release.
