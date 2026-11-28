@@ -34,7 +34,7 @@ The API is still under development.
   contract. Supporting lexer/parser/compiler/VM packages retain separately
   versioned 0.x APIs; conformance and benchmark tooling remain unpublished.
   Separate package versions and update uniform-version release checks when
-  preparing the first package release candidate.
+  preparing the first supported release candidate.
 
 ## Public Crate Roles
 
@@ -86,8 +86,8 @@ The API is still under development.
   and non-exhaustive enums for classifications expected to grow. Match
   non-exhaustive classifications with a fallback arm.
 
-Before the first candidate, record the complete facade API and run consumer
-compilation tests. After 1.0, compare proposed changes with that released API
+Before the first supported release candidate, record the complete facade API
+and run consumer compilation tests. After 1.0, compare proposed changes with that released API
 baseline in CI. Migration notes explain a breaking change; they do not make it
 compatible with 1.x. Replay/fuel/module ABI identifiers remain separately
 versioned and must be included in an application's replay identity.
@@ -128,8 +128,8 @@ Before a breaking public-facade change lands after `0.1.0`:
 
 ## Publish Order
 
-After a separate publication decision, publish the initial public packages in
-dependency order:
+The 0.2.0 preview used this dependency order. Use it for later coordinated
+publications after a separate publication decision:
 
 1. `rustia-lexer`
 2. `rustia-parser`
@@ -141,7 +141,6 @@ dependency order:
 Conformance and benchmark tooling are excluded from that initial publication.
 Publishing either tool later requires its own packaging and publication decision.
 
-The benchmark crate remains unpublished until the rustia adapter strategy is
-chosen: publish `rustia-*` first, move the adapter into a git/path-only
-integration crate, or keep it as an example adapter outside the core benchmark
-package.
+To publish the benchmark crate, update its optional Rustia adapter to use
+compatible registry versions, or move the adapter outside the published
+package. The adapter currently uses the `0.0.1` development workspace crates.
