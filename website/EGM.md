@@ -35,6 +35,9 @@ browser workers. The website is a standalone, unpublished Cargo workspace.
   grouped by status for pointer, keyboard, and touch users. The homepage charts
   use the [approved expanded snapshot](../bench/site-comparison-2026-11-28.json)
   pinned by the public-source profile.
+  comparison-filters.mjs applies project, language, implementation, platform
+  and benchmark filters to the homepage table and charts. It retains Rustia as
+  the 1× chart reference when matching benchmarks omit it.
   benchmark-measures.mjs controls measure visibility, sorting, times, and tooltips.
   The renderer also generates search and social descriptions from the homepage intro.
   _headers defines the deployed policy.

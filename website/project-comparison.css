@@ -56,3 +56,55 @@
 .platform-evidence-checks li + li {
   margin-block-start: .3em;
 }
+
+#comparison-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .6rem 1rem;
+  border: 1px solid #cdbb97;
+  border-radius: 6px;
+  padding: .65rem .85rem .8rem;
+}
+#comparison-filters legend { padding-inline: .25rem; font-weight: 650; }
+#comparison-filters label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+#comparison-filters button {
+  min-height: 36px;
+  padding: .2rem .5rem;
+  font: inherit;
+  color: inherit;
+  background: #fffdf4;
+  border: 1px solid #897b63;
+  border-radius: 5px;
+}
+#comparison-filters :focus-visible { outline: 2px solid #385740; outline-offset: 2px; }
+#comparison-filter-status, .comparison-filter-empty { font-size: .9rem; }
+#comparison-filters[hidden],
+#benchmark-charts[hidden],
+#benchmark-charts .benchmark-engine[hidden],
+.home-comparison .luau-comparison-wide[hidden],
+.home-comparison .luau-comparison-narrow[hidden],
+.home-comparison .luau-comparison-narrow details[hidden],
+.home-comparison .benchmark-options[hidden],
+.home-comparison .benchmark-measures[hidden],
+.home-comparison [hidden] {
+  display: none;
+}
+#comparison-project-picker { min-width: 0; }
+#comparison-project-picker[open] { flex-basis: 100%; }
+#comparison-project-picker summary { cursor: pointer; padding-block: .4rem; }
+.comparison-project-options {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.comparison-project-help { margin: 0 0 .45rem; font-size: .9rem; }
+#comparison-project-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(8rem, 100%), 1fr));
+  gap: .15rem .7rem;
+  margin-block-end: .55rem;
+}
+#comparison-project-options label { min-height: 32px; cursor: pointer; overflow-wrap: anywhere; }
+#comparison-project-options input { accent-color: #385740; }
