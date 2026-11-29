@@ -336,7 +336,8 @@ registry installation, public release, or complete platform matrix is implied.
 
 ## Release Process Gate
 
-- Before enabling publication for a supported release, run `just release-preflight`.
+- Before enabling package publication, including for an interpreter preview,
+  run `just release-preflight`.
   It invokes the same `tools/run-release-preflight.js` driver as hosted CI and checks
   formatting, strict workspace Clippy, strict Clippy for the builds only the
   benchmark host compiles, release notes, package file lists, generated progress
