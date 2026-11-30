@@ -187,3 +187,42 @@ fn valid_edit_outside_native_coverage_keeps_running_in_the_same_closure(
     assert_eq!(game.mounted.native_calls(&game.vm, path)?, 0);
     Ok(())
 }
+
+#[cfg(feature = "native-dev")]
+#[test]
+fn override_reader_accepts_the_limit_and_keeps_state_after_rejecting_files(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use rustia::AotMount;
+    use std::fs;
+
+    let mods = tempfile::tempdir()?;
+    let path = "damage.luau";
+    let file = mods.path().join(path);
+    let mut game = Match::new(100., Some(mods.path()))?;
+    let hit = game.mounted.entry().clone();
+    let mut source = b"return function(x) return x * 2 end".to_vec();
+    source.resize(AotMount::MAX_OVERRIDE_BYTES, b' ');
+    fs::write(&file, &source)?;
+    let accepted = game.mounted.reload(&mut game.vm, path)?.unwrap();
+    assert_eq!(accepted.source().len(), AotMount::MAX_OVERRIDE_BYTES);
+    assert_eq!(hit.call::<_, f64>(&mut game.vm, 10.)?, 20.);
+
+    fs::remove_file(&file)?;
+    fs::create_dir(&file)?;
+    let error = game.mounted.reload(&mut game.vm, path).unwrap_err();
+    assert!(error.to_string().contains("must be a regular file"));
+    assert!(game.mounted.is_current(&accepted));
+    assert_eq!(hit.call::<_, f64>(&mut game.vm, 10.)?, 40.);
+
+    fs::remove_dir(&file)?;
+    source.push(b' ');
+    fs::write(&file, source)?;
+    let error = game.mounted.reload(&mut game.vm, path).unwrap_err();
+    assert!(error
+        .to_string()
+        .contains(&format!("exceeds {} bytes", AotMount::MAX_OVERRIDE_BYTES)));
+    assert!(game.mounted.is_current(&accepted));
+    assert_eq!(hit.call::<_, f64>(&mut game.vm, 10.)?, 60.);
+    assert_eq!(game.enemy.lock().unwrap().hits, [(7, 20.); 3]);
+    Ok(())
+}

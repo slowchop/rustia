@@ -11,7 +11,7 @@ use std::{
     collections::BTreeMap,
     fmt::Write,
     fs,
-    io::ErrorKind,
+    io::{ErrorKind, Read},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -114,6 +114,7 @@ impl AotBundle {
     /// Instantiate the entry once and bind its directly imported callbacks.
     /// Configure the builder with `aot_bundle` before mounting a bundle with
     /// imports. An override directory applies only to this mount's editable imports.
+    /// Each override must be a regular file within [`AotMount::MAX_OVERRIDE_BYTES`].
     ///
     /// The stock image uses Luau constructor ordering. A PUC 5.1 profile
     /// requires bytecode built for its own ordering. Typed host schemas can
@@ -226,6 +227,10 @@ impl AotBundle {
 }
 
 impl AotMount {
+    /// Maximum source bytes per override file, including whitespace. Applies
+    /// at startup and on reload. Interpreted helpers can use the full 256 KiB.
+    pub const MAX_OVERRIDE_BYTES: usize = 256 * 1024;
+
     /// The original Luau entry closure, callable through the ordinary host API.
     pub fn entry(&self) -> &Function {
         &self.entry
@@ -245,6 +250,8 @@ impl AotMount {
     }
     /// Reload a declared file at an idle boundary. A new override returns a
     /// build token. Unchanged bytes and restoration of stock code return None.
+    /// Only regular files up to [`Self::MAX_OVERRIDE_BYTES`] are accepted.
+    /// A rejected file leaves the current code and state live.
     pub fn reload(&mut self, lua: &mut Rustia, path: &str) -> Result<Option<AotEdit>> {
         let vm = lua.vm_mut();
         self.root.value(vm).map_err(Error::from_engine)?;
@@ -408,7 +415,41 @@ fn read_override(dir: &Path, path: &str) -> Result<Option<Vec<u8>>> {
             "override {path:?} resolves outside its mount"
         )));
     }
-    fs::read(resolved).map(Some).map_err(Error::external)
+    let limit = AotMount::MAX_OVERRIDE_BYTES;
+    let too_large = || Error::embed(format!("override {path:?} exceeds {limit} bytes"));
+    let check_file = |metadata: fs::Metadata| {
+        if !metadata.is_file() {
+            return Err(Error::embed(format!(
+                "override {path:?} must be a regular file"
+            )));
+        }
+        if metadata.len() > limit as u64 {
+            return Err(too_large());
+        }
+        Ok(())
+    };
+    check_file(fs::metadata(&resolved).map_err(Error::external)?)?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // A save can replace the checked leaf before open. Check the handle
+        // before reading, without following a new symlink or waiting on a FIFO.
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    let opened = options.open(resolved).map_err(Error::external)?;
+    check_file(opened.metadata().map_err(Error::external)?)?;
+    // The file may grow after its metadata was observed.
+    let mut bytes = Vec::new();
+    opened
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(Error::external)?;
+    if bytes.len() > limit {
+        return Err(too_large());
+    }
+    Ok(Some(bytes))
 }
 
 fn transaction<T>(vm: &mut Vm, body: impl FnOnce(&mut Vm) -> Result<T>) -> Result<T> {
