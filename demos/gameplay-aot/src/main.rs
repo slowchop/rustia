@@ -6,8 +6,10 @@ use game::Match;
 use std::{error::Error, path::PathBuf, thread, time::Duration};
 rustia::bundles!(game_scripts);
 
+const ENEMY_HEALTH: f64 = 500.0;
+
 fn main() -> Result<(), Box<dyn Error>> {
-    let mut stock = Match::new(500.0, None)?;
+    let mut stock = Match::new(ENEMY_HEALTH, None)?;
     let Some(dir) = std::env::args_os().nth(1).map(PathBuf::from) else {
         let score = stock.hit(10.0)?;
         let enemy = stock.enemy.lock().expect("exclusive combat state");
@@ -18,7 +20,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         );
         return Ok(());
     };
-    let mut edited = Match::new(500.0, Some(&dir))?;
+    let mut edited = Match::new(ENEMY_HEALTH, Some(&dir))?;
     #[cfg(feature = "native-dev")]
     let mut developer = match developer::Worker::new(&edited) {
         Ok(worker) => Some(worker),
@@ -45,6 +47,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         #[cfg(feature = "native-dev")]
         if let Some(worker) = &mut developer {
             worker.poll(&mut edited);
+        }
+        for game in [&stock, &edited] {
+            game.respawn_if_defeated(ENEMY_HEALTH);
         }
         println!(
             "scores: stock={} edited={}",

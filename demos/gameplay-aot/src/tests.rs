@@ -34,6 +34,9 @@ fn stock_combat_consumes_the_real_host_result() {
     let enemy = game.enemy.lock().unwrap();
     assert_eq!(enemy.health, 0.);
     assert_eq!(enemy.hits, [(7, 10.), (7, 10.)]);
+    drop(enemy);
+    game.respawn_if_defeated(12.);
+    assert_eq!(game.hit(10.).unwrap(), 22.);
 }
 
 #[cfg(feature = "native-dev")]

@@ -29,7 +29,7 @@ return function(base)
 end
 ```
 
-The second match interprets the accepted edit on the next tick. Its developer worker runs the local rustc in the background and reports the active native revision when ready. The score stays in the same running closure. Each enemy has 500 hit points, and the host caps the score gained by the health actually removed. Delete the override to restore stock damage with the current score. Use Ctrl-C to stop the game. Running `cargo run --locked -- mods` enables the same interpreted edits without starting the native developer worker.
+The second match interprets the accepted edit on the next tick. Its developer worker runs the local rustc in the background and reports the active native revision when ready. The score stays in the same running closure. Each enemy has 500 hit points, and the host caps the score gained by the health actually removed. Defeated enemies respawn on the next tick so you can keep editing with the same score. Delete the override to restore stock damage with the current score. Use Ctrl-C to stop the game. Running `cargo run --locked -- mods` enables the same interpreted edits without starting the native developer worker.
 
 ## Wire this into your game
 
