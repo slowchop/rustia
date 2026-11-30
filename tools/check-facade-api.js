@@ -301,6 +301,8 @@ function generate() {
   const configurations = [
     { name: 'native-default', target: null, bare: false },
     { name: 'native-bare', target: null, bare: true },
+    { name: 'native-aot', target: null, aot: true },
+    { name: 'wasm-aot', target: 'wasm32-unknown-unknown', aot: true },
     { name: 'wasm-default', target: 'wasm32-unknown-unknown', bare: false },
     { name: 'wasm-bare', target: 'wasm32-unknown-unknown', bare: true },
   ];
@@ -308,6 +310,7 @@ function generate() {
   for (const config of configurations) {
     const args = ['rustdoc', '--locked', '-p', 'rustia', '--lib'];
     if (config.target) args.push('--target', config.target);
+    if (config.aot) args.push('--features', 'aot');
     if (config.bare) args.push('--no-default-features');
     args.push('--', '-Z', 'unstable-options', '--output-format', 'json', '--document-private-items', '--document-hidden-items');
     console.log(`Checking facade API: ${config.name}`);
@@ -315,10 +318,10 @@ function generate() {
     const location = path.join(metadata.target_directory, ...(config.target ? [config.target] : []), 'doc/rustia.json');
     surfaces[config.name] = analyze(JSON.parse(fs.readFileSync(location, 'utf8')));
   }
-  return { schema_version: 1, rust_toolchain: toolchain, rustdoc_format: FORMAT, configuration_scope: 'Native and browser-Wasm, default and bare features; implementation-only cfg(test) items excluded. Macros record declared patterns; their expansion behavior is covered by external-consumer tests.', surfaces };
+  return { schema_version: 1, rust_toolchain: toolchain, rustdoc_format: FORMAT, configuration_scope: 'Native and browser-Wasm, default, bare and gameplay AOT features; implementation-only cfg(test) items excluded. Macros record declared patterns; their expansion behavior is covered by external-consumer tests.', surfaces };
 }
 function serialize(inventory) {
-  // The same API appears in four configurations. Store each complete semantic
+  // The same API appears in several configurations. Store each complete semantic
   // entry once and refer to its content hash; no signatures are discarded.
   const { surfaces, ...header } = inventory;
   const definitions = new Map();

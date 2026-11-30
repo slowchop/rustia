@@ -11,6 +11,7 @@ The workspace packages and their boundaries are documented in their package maps
 ## Subdirectories & System Boundaries
 
 - [`rustia`](./rustia/EGM.md): application-facing builder, execution, conversion, and embedding API.
+- [`rustia-build`](./rustia-build/EGM.md): Cargo declarations, immutable gameplay bundles and optional native development builds.
 - [`rustia-cli`](./rustia-cli/EGM.md): `rustia` command-line runner and REPL.
 - [`rustia-compiler`](./rustia-compiler/EGM.md): canonical source-bundle/static-module analysis, AST-to-bytecode compilation, and experimental Rust generation for numeric closures and captured host calls.
 - [`rustia-conformance`](./rustia-conformance/EGM.md): pinned-corpus runner and reporting library.

@@ -29,7 +29,7 @@ for (const example of ["embedding", "chunk_builder", "mutable_objects", "live_va
 }
 assert.equal(matches("cargo", ["fmt", "--manifest-path", "demos/web-live/Cargo.toml", "--", "--check"]).length, 1);
 assert.equal(matches("cargo", ["clippy", "--locked", "--manifest-path", "demos/web-live/Cargo.toml", "--target", "wasm32-unknown-unknown", "--all-targets", "--", "-D", "warnings"]).length, 1);
-for (const script of ["check-package-dry-runs", "verify-conformance-package", "check-external-facade", "check-facade-api"]) {
+for (const script of ["check-package-dry-runs", "verify-conformance-package", "check-external-facade", "check-facade-api", "check-gameplay-aot"]) {
   assert.equal(matches("node", [`tools/${script}.js`])[0].stage, "release");
 }
 for (const args of [["--stage", "typo"], ["--stage"], ["--skip-tests"]]) {

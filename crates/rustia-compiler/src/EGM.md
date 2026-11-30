@@ -22,6 +22,8 @@
 - [source_bundle.rs](./source_bundle.rs) accepts immutable canonical module keys and source bytes without file I/O. Its sorted path/NUL/decimal-length/NUL/source SHA-256 encoding preserves the accepted-source identity already shared by the live compiler and host. It separately fingerprints a dependency-first graph of top-level literal `require` declarations. Embedders may supply their resolver policy; graph ordering, validation, diagnostics, and identity stay compiler-owned.
 - `SourceBundle::stateless_function_graph[_with]` additionally requires every reachable module to return a function whose file-scope declarations are only literal scalars and direct imports. Function bodies may use locals, those immutable scalars, admitted imports, pure scalar builtins, and the bounded `math` operations implemented by the generated-Rust consumer. Mutable captures, host effects, indirect calls, nested closures, stateful initialization, and broader control flow reject with module identity and a source span.
 
+The [compiled-call backend](compiled_call.rs) emits a self-contained arithmetic scalar helper for linked or developer-compiled code. It admits only arithmetic on the argument and literal numbers. [Source bundles](source_bundle.rs) expose canonical immediate dependencies for host-driven discovery.
+
 ## Invariants
 
 - Source lines for calls follow the callee end or method name. Indexed stores retain the target location across RHS evaluation. Iterator callback lines identify the loop header.

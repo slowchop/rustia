@@ -218,7 +218,8 @@ pub const MAX_STATIC_MODULE_DEPTH: usize = 128;
 pub struct ContentDigest([u8; 32]);
 
 impl ContentDigest {
-    pub(crate) fn of_bytes(bytes: &[u8]) -> Self {
+    /// SHA-256 of exactly these bytes, without a bundle or graph envelope.
+    pub fn of_bytes(bytes: &[u8]) -> Self {
         let mut digest = Sha256::new();
         digest.update(bytes);
         Self(digest.finalize())
@@ -563,6 +564,18 @@ fn module_depth_error(imported_at: Option<(&str, Span)>) -> ModuleGraphError {
         Some((module, span)) => ModuleGraphError::graph(module, span, message),
         None => ModuleGraphError::entry(message),
     }
+}
+
+/// Immediate canonical targets used by the default static graph. A build script can
+/// discover and read reachable files once without granting the compiler filesystem I/O.
+pub fn static_dependencies(module: &str, source: &[u8]) -> Result<Vec<String>, ModuleGraphError> {
+    static_requires(module, source)?
+        .into_iter()
+        .map(|require| {
+            resolve_relative_module(module, &require.request)
+                .map_err(|message| ModuleGraphError::graph(module, require.span, message))
+        })
+        .collect()
 }
 
 fn static_requires(

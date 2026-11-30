@@ -2,6 +2,7 @@
 members = [
     "bench",
     "crates/rustia",
+    "crates/rustia-build",
     "crates/rustia-cli",
     "crates/rustia-compiler",
     "crates/rustia-conformance",
@@ -30,6 +31,7 @@ serde = { version = "1", features = ["derive"] }
 serde_path_to_error = "=0.1.20"
 smallvec = "1.15.2"
 rustia = { version = "0.0.1", path = "crates/rustia" }
+rustia-build = { version = "0.0.1", path = "crates/rustia-build" }
 rustia-compiler = { version = "0.0.1", path = "crates/rustia-compiler" }
 rustia-lexer = { version = "0.0.1", path = "crates/rustia-lexer" }
 rustia-parser = { version = "0.0.1", path = "crates/rustia-parser" }

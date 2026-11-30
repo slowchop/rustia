@@ -2,7 +2,7 @@
   "schema_version": 1,
   "source": "cargo package --list",
   "command": "node tools/check-package-files.js",
-  "package_count": 8,
+  "package_count": 9,
   "forbidden_path_segments": [
     "private",
     "target",
@@ -559,6 +559,32 @@
         "workloads/wasm/09_generic_iteration.wat",
         "workloads/wasm/10_stdlib_math_table.wat",
         "workloads/wasm/15_string_building.wat"
+      ]
+    },
+    {
+      "name": "rustia-build",
+      "version": "0.0.1",
+      "manifest": "crates/rustia-build/Cargo.toml",
+      "publish": false,
+      "file_count": 17,
+      "files": [
+        ".cargo_vcs_info.json",
+        "Cargo.lock",
+        "Cargo.toml",
+        "Cargo.toml.orig",
+        "EGM.md",
+        "LICENSE-APACHE",
+        "LICENSE-MIT",
+        "README.md",
+        "build.rs",
+        "src/EGM.md",
+        "src/dev.rs",
+        "src/dev_tests.rs",
+        "src/editable.rs",
+        "src/generate.rs",
+        "src/lib.rs",
+        "src/manifest.rs",
+        "src/tests.rs"
       ]
     },
     {
@@ -1458,7 +1484,7 @@
       "version": "0.0.1",
       "manifest": "crates/rustia-vm/Cargo.toml",
       "publish": false,
-      "file_count": 52,
+      "file_count": 54,
       "files": [
         ".cargo_vcs_info.json",
         "Cargo.lock",
@@ -1469,6 +1495,7 @@
         "LICENSE-MIT",
         "README.md",
         "src/EGM.md",
+        "src/bundled_program.rs",
         "src/byte_string.rs",
         "src/bytecode.rs",
         "src/diagnostic.rs",
@@ -1490,6 +1517,7 @@
         "src/tape.rs",
         "src/value.rs",
         "src/vm/EGM.md",
+        "src/vm/aot.rs",
         "src/vm/builtin_arguments.rs",
         "src/vm/bytecode_calls.rs",
         "src/vm/captures.rs",
@@ -1519,7 +1547,7 @@
       "version": "0.0.1",
       "manifest": "crates/rustia/Cargo.toml",
       "publish": false,
-      "file_count": 86,
+      "file_count": 89,
       "files": [
         ".cargo_vcs_info.json",
         "Cargo.lock",
@@ -1546,6 +1574,9 @@
         "examples/transferable.rs",
         "examples/typed_invocation.rs",
         "src/EGM.md",
+        "src/aot.rs",
+        "src/aot_bundle.rs",
+        "src/aot_tests.rs",
         "src/brand_contract.rs",
         "src/chunk.rs",
         "src/diagnostic.rs",

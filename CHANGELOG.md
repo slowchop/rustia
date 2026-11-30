@@ -7,7 +7,7 @@ Current unpublished workspace version: `0.0.1`.
 ## [Unreleased]
 
 On 20 November 2026, the experimental interpreter source became public. All eight
-workspace crates remain unpublished. The launch ran [hosted correctness CI](https://github.com/slowchop/rustia/actions/runs/44695193616)
+workspace crates at that launch had publishing disabled. The launch ran [hosted correctness CI](https://github.com/slowchop/rustia/actions/runs/44695193616)
 and [differential smoke](https://github.com/slowchop/rustia/actions/runs/44695193576).
 The benchmark workflows described in earlier entries ran in the private predecessor.
 
@@ -56,6 +56,12 @@ The benchmark workflows described in earlier entries ran in the private predeces
   value that is still being stored or passed to a function or object method.
 
 ### Added
+
+- Source builds can declare named Luau bundles with `rustia-build` and opt in
+  to `rustia/aot`. The game links eligible gameplay functions, shares immutable
+  code across VMs, and chooses editable helper paths per mount. The
+  [development example](https://github.com/slowchop/rustia/tree/main/demos/gameplay-aot)
+  preserves a running combat score when promoting an interpreted edit to native code.
 
 - Private acceptance checks execute one shared deterministic transcript on
   Linux x86-64, macOS arm64 and Node/V8, alongside the existing eight-target

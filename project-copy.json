@@ -59,8 +59,8 @@
       "iconImage": "/bevy-icon.png"
     },
     {
-      "title": "JIT and AOT research",
-      "description": "We’re exploring just-in-time (JIT) compilation in the background during development and ahead-of-time (AOT) compilation for bundled scripts. Today Rustia interprets Luau bytecode. [Follow the compilation work](https://github.com/slowchop/rustia/issues/89).",
+      "title": "Compiled gameplay",
+      "description": "The source checkout can ship native numeric gameplay functions and recompile eligible edits on the developer’s machine. [Run the two-match Cargo game](https://github.com/slowchop/rustia/tree/main/demos/gameplay-aot).",
       "icon": "🧪"
     },
     {

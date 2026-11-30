@@ -78,6 +78,9 @@
 //!
 //! # Cargo features
 //!
+//! - **`aot`** enables Cargo-generated gameplay bundles. See the [external
+//!   Cargo game](https://github.com/slowchop/rustia/tree/main/demos/gameplay-aot)
+//!   for build-time compilation, per-VM overrides and desktop development reload.
 //! - **`platform-adapters`** (default) provides system randomness and connects
 //!   browser builds to JavaScript clocks, randomness, and console output.
 //!   [`RustiaBuilder::standard()`] starts with repeatable inputs.
@@ -163,6 +166,10 @@
 //! [stateless decision example]: https://github.com/slowchop/rustia/blob/main/crates/rustia/examples/hardened_decision.rs
 //! [browse the Rust examples]: https://github.com/slowchop/rustia/tree/main/crates/rustia/examples
 
+#[cfg(feature = "aot")]
+mod aot;
+#[cfg(feature = "aot")]
+mod aot_bundle;
 #[cfg(doctest)]
 mod brand_contract;
 mod chunk;
@@ -197,6 +204,10 @@ use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 #[cfg(test)]
 extern crate self as rustia;
 
+#[cfg(feature = "aot")]
+pub use aot::{AotEdit, AotMount};
+#[cfg(feature = "aot")]
+pub use aot_bundle::{AotBundle, AotImport, AotModule, AotNative};
 pub use chunk::Chunk;
 pub use diagnostic::DiagnosticReason;
 pub use diagnostic::{

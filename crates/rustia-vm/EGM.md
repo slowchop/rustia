@@ -12,6 +12,8 @@ Package metadata: [Cargo.toml](./Cargo.toml).
 - `Vm` executes `Program` bytecode with explicit settings, services, fuel, and guest transactions. Rooted table, string and immutable vector constructors admit heap storage and external roots under the logical-live quota.
 - Public engine modules include bytecode, errors, extensions, instruction facts, liveness, numeric operations, profiles, and VM.
 
+The optional `bundled-program` feature reads and writes trusted compiled bytecode for the Cargo bundler. [Codec](src/bundled_program.rs)
+
 ## Invariants
 
 - One portable engine serves targets; no target-specific semantic engine is implied. The opt-in `send` feature changes ownership and bounds, not guest language policy; default local providers and payloads remain supported.

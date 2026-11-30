@@ -293,13 +293,13 @@ function checkBenchmark(progress, current) {
 
 function checkPublishability(current) {
   const publishability = readJson("design/publishability.json");
-  assertEqual(publishability.summary.package_count, 8, "publishability package count");
-  assertEqual(publishability.summary.publish_false_count, 8, "publishability publish=false count");
-  assertEqual(publishability.summary.blocked_count, 8, "publishability blocked count");
+  assertEqual(publishability.summary.package_count, 9, "publishability package count");
+  assertEqual(publishability.summary.publish_false_count, 9, "publishability publish=false count");
+  assertEqual(publishability.summary.blocked_count, 9, "publishability blocked count");
   requireIncludes(
     "design/CURRENT.md",
     current,
-    "all 8 blocked by publish=false",
+    "all 9 blocked by publish=false",
     "current publishability status",
   );
 }

@@ -18,6 +18,7 @@ publish.workspace = true
 default = ["platform-adapters"]
 platform-adapters = ["dep:getrandom", "dep:js-sys", "dep:wasm-bindgen", "getrandom/wasm_js"]
 send = ["rustia-vm/send"]
+aot = ["rustia-vm/aot", "rustia-vm/bundled-program"]
 
 [dependencies]
 getrandom = { version = "0.3.4", optional = true }

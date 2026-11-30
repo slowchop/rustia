@@ -1,5 +1,9 @@
 #![allow(clippy::too_many_arguments)]
 
+#[cfg(feature = "aot")]
+mod aot;
+#[cfg(feature = "aot")]
+pub use aot::AotCallback;
 mod builtin_arguments;
 mod bytecode_calls;
 mod captures;
@@ -251,6 +255,18 @@ impl ModuleResolver {
     #[inline]
     pub const fn deterministic(&self) -> bool {
         self.deterministic
+    }
+
+    /// Delegate an unmatched bundle request to the embedder's configured resolver.
+    #[cfg(feature = "aot")]
+    #[doc(hidden)]
+    pub fn resolve_fallback(
+        &self,
+        requested: &str,
+        referrer: Option<&str>,
+        profile: Profile,
+    ) -> Result<ResolvedModule> {
+        self.resolve(requested, referrer, profile)
     }
 
     fn resolve(
@@ -795,6 +811,8 @@ enum ClosureCallTestMode {
 }
 
 struct LoadedProgram {
+    #[cfg(feature = "aot")]
+    aot: Option<aot::AttachedCall>,
     program: Arc<Program>,
     constant_atoms: Vec<u32>,
     main_inline_caches: FunctionInlineCaches,
@@ -1134,6 +1152,8 @@ impl LoadedProgram {
             })
             .collect();
         Self {
+            #[cfg(feature = "aot")]
+            aot: None,
             program: Arc::new(program),
             constant_atoms,
             main_inline_caches,
@@ -4456,6 +4476,10 @@ impl Vm {
                     Vec::new()
                 };
                 self.validate_conformance_native_parameter_types(function, &registers)?;
+                #[cfg(feature = "aot")]
+                if let Some(result) = self.try_aot_frame(program_id, &context, args, fuel)? {
+                    return Ok(VmFlow::Return(result));
+                }
                 (registers, register_cells, varargs, 0usize, Vec::new(), None)
             };
             // A completed child may have changed shared local cells while the
