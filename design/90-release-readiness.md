@@ -1,17 +1,14 @@
 # Release Readiness Checklist
 
-This checklist tracks what must be true before any public rustia crate flips
-from `publish = false` to publishable. Updated 2026-10-19; the ordered runtime
-blockers below take precedence over packaging polish.
+This checklist tracks publication and supported-release gates. The ordered
+runtime blockers below take precedence over packaging polish.
 
 The first stable release target and its acceptance checklist are in
-[`92-first-release.md`](92-first-release.md). The current workspace remains
-unpublished; passing preflight does not by itself close this checklist.
+[`92-first-release.md`](92-first-release.md). Publication is disabled on
+`main`. Passing preflight is one of the supported-release gates.
 
-This checklist gates package publication and supported releases. Public source
-access launched on 2026-11-20. The [launch record](public-source-activation.md)
-covers visibility, CI and reporting. The package and supported-release checklist below
-remains open.
+Public source access launched on 2026-11-20. The
+[launch record](public-source-activation.md) covers visibility, CI and reporting.
 
 The active public-source profile runs hosted correctness and artifact checks.
 Public benchmark measurement and publication remain paused. The private maintainer
@@ -23,6 +20,39 @@ These gates protect memory safety, lifecycle, compatibility, and the environment
 caller. They do not make deterministic execution universal: `standard()` permits explicit nondeterministic
 providers/capabilities, and `live()` is a first-class intentionally non-reproducible builder preset. The same
 general embedding API must remain available to those users.
+
+## Rustia 0.2.0 interpreter preview
+
+The first Luau interpreter preview shipped on 28 November 2026 from
+[`release/0.2`](https://github.com/slowchop/rustia/tree/release/0.2) at
+[`c89abc121b5233d29353846217d2db95b93e8a34`](https://github.com/slowchop/rustia/commit/c89abc121b5233d29353846217d2db95b93e8a34).
+It requires Rust 1.95 or newer. The [GitHub prerelease](https://github.com/slowchop/rustia/releases/tag/v0.2.0)
+uses tag `v0.2.0` at the same commit. See the
+[versioned documentation](https://docs.rs/rustia/0.2.0/rustia/) and
+[release checklist](https://github.com/slowchop/rustia/issues/83).
+
+The crates.io index records these SHA-256 archive checksums in publication order.
+
+| Package | SHA-256 |
+| --- | --- |
+| [rustia-lexer](https://crates.io/crates/rustia-lexer/0.2.0) | `3a461f32ccad15b1c67f09c37f19f15a04dcd5356c1911411e0eefdf09dc1693` |
+| [rustia-parser](https://crates.io/crates/rustia-parser/0.2.0) | `e6b4869d5fcdc219f5c4f30f0cdb3ee589ebbc6be2cde54fb4a34d127bfc3d1f` |
+| [rustia-vm](https://crates.io/crates/rustia-vm/0.2.0) | `3a91eec1795722001ae9463af4ab34901af9187a750c6e266176843e7ad186fd` |
+| [rustia-compiler](https://crates.io/crates/rustia-compiler/0.2.0) | `c2dd5373725423fd1e616e640747c7b7f5418b55c6975143c6cecafd7934aa44` |
+| [rustia](https://crates.io/crates/rustia/0.2.0) | `fd0f6870721b50c0e4f69cf7999ff122e489fbc1e25a8a12e0a9bcd6a66382df` |
+| [rustia-cli](https://crates.io/crates/rustia-cli/0.2.0) | `cf9071aa83627ae9339a411dd7bd74560b1cc720da37309a501bcdb41463e6b6` |
+
+The [post-publication workflow run](https://github.com/slowchop/rustia/actions/runs/46109369868)
+verified the checksum and recorded commit of every archive. The existing tag and
+release were unchanged. Both README examples passed in a fresh Cargo project
+using the published library, and the installed CLI reported `rustia 0.2.0` and
+evaluated `print(40 + 2)` to `42`. The conformance runner and benchmark harness
+retain `publish = false`.
+
+The remaining gates below apply to supported releases. Full platform
+acceptance, controlled-client rollout, API stability and fresh performance
+evidence remain under the
+[supported-release tracker](https://github.com/slowchop/rustia/issues/34).
 
 ## Current Release Blockers (Ordered)
 
@@ -109,12 +139,14 @@ reviews remain required for this slice; wider semantic-tail work stays open.
 
 ## Current Policy
 
-- Keep all workspace crates `publish = false` until the P1 engine, conformance,
-  benchmark, and API gates below are complete.
+- Keep the development workspace on `main` at `publish = false`. Supported
+  releases require the P1 engine, conformance, benchmark, and API gates below.
+  The [0.2.0 interpreter preview](#rustia-020-interpreter-preview) was a
+  separately approved release from a dedicated branch.
 - Semver and API stability rules are defined in
   [`91-semver-policy.md`](91-semver-policy.md).
-- Keep `script-bench-harness` unpublished while it depends on unpublished
-  workspace path crates for the optional rustia adapter.
+- Keep `script-bench-harness` unpublished. Its optional Rustia adapter uses
+  the development workspace crates on `main` through path dependencies.
 - Use dual `MIT OR Apache-2.0` licensing for every public crate.
 - Keep public rustia APIs generic. Do not publish grabby-specific host types,
   effect catalogs, or integration code from this repository.
@@ -145,17 +177,18 @@ reviews remain required for this slice; wider semantic-tail work stays open.
   `design/publishability.json` and runs
   `cargo package --no-verify --allow-dirty` for the generated first publish
   candidates. The current candidates are `rustia-lexer` and `rustia-vm`.
-- Full-workspace packaging is still blocked until internal crates are published
-  in topological order. The current generated order is `rustia-lexer`,
+- Packaging the development workspace for publication requires publishing each
+  matching internal dependency version in topological order. The current generated order is `rustia-lexer`,
   `rustia-parser`, `rustia-vm`, `rustia-compiler`, `rustia`, `rustia-cli`,
   then `rustia-conformance`; `rustia-lexer` and `rustia-vm` are the first
   candidates after the policy flip because they have no internal dependencies.
   This generated workspace order includes conformance archive validation; the
   initial public publication order in `91-semver-policy.md` excludes conformance
   and benchmark tooling. Keep both tools unpublished unless separately selected.
-- The benchmark crate must either publish the `rustia-*` crates first, move the
-  rustia adapter into a git/path-only integration crate, or ship that adapter as
-  an example outside the core package.
+- Before publishing the benchmark crate, update its optional Rustia adapter to
+  use compatible registry versions, or move the adapter outside the published
+  package. The 0.2.0 preview does not satisfy the adapter’s current development
+  workspace dependencies.
 
 ## API Gate
 
@@ -303,8 +336,9 @@ registry installation, public release, or complete platform matrix is implied.
 
 ## Release Process Gate
 
-- `just release-preflight` and hosted CI invoke the same
-  `tools/run-release-preflight.js` driver before any publishability flip. It checks
+- Before enabling package publication, including for an interpreter preview,
+  run `just release-preflight`.
+  It invokes the same `tools/run-release-preflight.js` driver as hosted CI and checks
   formatting, strict workspace Clippy, strict Clippy for the builds only the
   benchmark host compiles, release notes, package file lists, generated progress
   HTML, benchmark result freshness, crate metadata, workflow policy, example
@@ -390,5 +424,5 @@ registry installation, public release, or complete platform matrix is implied.
 - README, `design/CURRENT.md`, `design/progress.json`, generated progress
   HTML, conformance TSVs, benchmark inventory, and current benchmark result
   JSON agree on conformance counts, benchmark state, and release status.
-- The crate graph has a documented semver policy before the first non-`0.0.x`
+- The crate graph has a documented semver policy before the first supported
   release.

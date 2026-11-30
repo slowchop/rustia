@@ -10,6 +10,8 @@ Design specifications, canonical project state, structured evidence, and a gener
   launch commit, completed hosted CI and differential runs, reporting policy and historical preparation.
 
 - Canonical state: [CURRENT.md](./CURRENT.md), kept to current contracts, permissions and links to the GitHub issue backlog.
+- [Release readiness](90-release-readiness.md) records the published 0.2.0
+  preview commit, tag and crate archive checksums alongside the supported-release gates.
 - Historical pre-compaction text: [CURRENT-2026-10-30-snapshot.md](./CURRENT-2026-10-30-snapshot.md). Its original authority statements are historical; it must never override CURRENT.
 - Architecture: [30-architecture.md](./30-architecture.md).
 - Memory benchmark protocol v2, historical v1 compatibility and pending measured acceptance: [57-memory-benchmarking.md](./57-memory-benchmarking.md).
