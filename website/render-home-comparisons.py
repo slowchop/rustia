@@ -67,12 +67,12 @@ def read_table(readme: str, header: str) -> list[list[str]]:
     return [rows[0], *rows[2:]]
 
 
-def render_table(headings: list[str], body_rows: list[list[str]], heading_id: str) -> str:
+def render_table(headings: list[str], body_rows: list[tuple[str, list[str]]], heading_id: str) -> str:
     titles = "".join(f'<th scope="col">{render_cell(cell)}</th>' for cell in headings)
     body = []
-    for name, *values in body_rows:
+    for project, (name, *values) in body_rows:
         cells = "".join(f"<td>{cell}</td>" for cell in values)
-        body.append(f'<tr><th scope="row">{name}</th>{cells}</tr>')
+        body.append(f'<tr data-comparison-project="{escape(project)}"><th scope="row">{name}</th>{cells}</tr>')
     return (
         f'<div class="home-table" role="region" aria-labelledby="{heading_id}" tabindex="0">\n'
         f'<table><thead><tr>{titles}</tr></thead><tbody>\n'
@@ -95,6 +95,7 @@ def render_platform_links(cell: str, project: str, row: int, variant: str) -> st
             continue
         platforms = dict(platform for icons, _, _ in checks for platform in icons)
         name = escape(f"{project} on {', '.join(platforms)}")
+        platform_keys = escape(','.join(platforms))
         badge_id = f"platform-evidence-{variant}-{row}-{index}"
         images = "".join(
             f'<img class="platform-icon" src="/icons/{asset}.svg" alt="">' for asset in platforms.values()
@@ -106,7 +107,8 @@ def render_platform_links(cell: str, project: str, row: int, variant: str) -> st
             evidence.append(f'<li><a href="{escape(target)}">{names}</a> · {escape(label)}</li>')
         buttons.append(
             f'<button type="button" class="platform-link preview-platform" popovertarget="{badge_id}" '
-            f'aria-expanded="false" aria-label="{name}" aria-describedby="{badge_id}-description">'
+            f'aria-expanded="false" aria-label="{name}" aria-describedby="{badge_id}-description" '
+            f'data-comparison-platforms="{platform_keys}" data-comparison-status="{status}">'
             f'{images}<sup aria-hidden="true">{status}</sup></button>'
             f'<div class="platform-evidence-popover" id="{badge_id}" popover="manual">'
             f'<strong>{escape(project)}</strong><p id="{badge_id}-description">{statuses[status]}</p>'
@@ -144,17 +146,17 @@ def render_luau_comparison(rows: list[list[str]]) -> str:
         project_name, links = render_project_links(name)
         fields = [render_cell(runs), render_cell(implementation)]
         behavior = [render_cell(reload), render_cell(replay)]
-        projects.append([
+        projects.append((project_name, [
             escape(project_name) + links, *fields,
             render_platform_links(platforms, project_name, row, "table"), *behavior,
-        ])
+        ]))
         mobile = [*fields, render_platform_links(platforms, project_name, row, "card"), *behavior]
         details = "".join(
             f"<div><dt>{render_cell(label)}</dt><dd>{value}</dd></div>"
             for label, value in zip(headings[1:], mobile)
         )
         cards.append(
-            f"<details><summary>{escape(project_name)}</summary><dl>"
+            f'<details data-comparison-project="{escape(project_name)}"><summary>{escape(project_name)}</summary><dl>'
             f"<div><dt>Project links</dt><dd>{links}</dd></div>{details}</dl></details>"
         )
     return (
@@ -232,13 +234,13 @@ def render_speed_chart(snapshot: dict) -> str:
             baseline_class = ' speed-baseline' if engine == "rustia" else ""
             sort_data = "".join(f' data-sort-{metric}="{value}"' for metric, value in values.items())
             items.append(
-                f'<li class="benchmark-engine{baseline_class}"{sort_data}><span>{name}</span>'
+                f'<li class="benchmark-engine{baseline_class}" data-benchmark-engine="{engine}"{sort_data}><span>{name}</span>'
                 f'<div class="benchmark-engine-measures">{bars}</div></li>'
             )
         for engine, reason in info.get("skipped", {}).items():
             name = escape(CHART_ENGINES[engine])
             items.append(
-                f'<li class="benchmark-engine benchmark-skipped"><span>{name}</span>'
+                f'<li class="benchmark-engine benchmark-skipped" data-benchmark-engine="{engine}"><span>{name}</span>'
                 f'<span class="benchmark-skip-reason">Skipped · {escape(reason)}</span></li>'
             )
         label = escape(info["label"])
@@ -298,6 +300,7 @@ def render_homepage(homepage: str) -> str:
     {evidence}
     <p><a href="/docs/api/rustia/#compare-luau-projects">Luau comparison sources and notes</a></p>
     <h3 id="speed-comparison">Runtime speed</h3>
+    <p id="comparison-platform-note" hidden>Platform filters use project badges. The charts show Linux x86-64 timings.</p>
     <p><strong>Lower is better.</strong> 1× is Rustia’s time for that task. Bars follow the selected measures in order. Each measure has its own scale. The array chart caps bars at {ARRAY_CAP}× and marks higher times with an arrow.</p>
 <fieldset class="benchmark-measures" id="benchmark-measures">
   <legend>Measures</legend>

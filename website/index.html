@@ -6,6 +6,7 @@
 <link rel="stylesheet" href="benchmark-charts.css">
 <script src="platform-evidence.mjs" type="module"></script>
 <script src="benchmark-measures.mjs" type="module"></script>
+<script src="comparison-filters.mjs" type="module"></script>
 <body class="home">
 <!-- site-header -->
 <main><section class="hero" aria-labelledby="title">
@@ -105,6 +106,37 @@
     <h2 id="comparison-title">How Rustia compares</h2>
     <p><em>Are we script yet?</em></p>
     <p>Compare Luau runtimes by platform and workflow, and see how Rustia performed alongside other scripting options for Rust.</p>
+    <fieldset id="comparison-filters" hidden>
+      <legend>Filter comparison</legend>
+      <label class="benchmark-sort">Runs <span class="benchmark-sort-control"><select id="comparison-runs"><option value="">All languages</option><option>Luau</option><option>Lua</option><option value="other">Other</option></select></span></label>
+      <label class="benchmark-sort">Written in <span class="benchmark-sort-control"><select id="comparison-implementation">
+        <option value="">All implementations</option>
+        <option value="rust">Rust</option>
+        <option value="native">C or C++</option>
+      </select></span></label>
+      <label class="benchmark-sort">Platform <span class="benchmark-sort-control"><select id="comparison-platform">
+        <option value="">All platforms</option>
+        <option>Linux</option><option>macOS</option><option>Windows</option>
+        <option>Web</option><option>iOS</option><option>Android</option>
+      </select></span></label>
+      <label><input class="benchmark-sr-only" type="checkbox" id="comparison-tested">
+        <span class="benchmark-toggle"><span class="benchmark-toggle-mark" aria-hidden="true"></span>Tested here</span>
+      </label>
+      <label><input class="benchmark-sr-only" type="checkbox" id="comparison-benchmarked">
+        <span class="benchmark-toggle"><span class="benchmark-toggle-mark" aria-hidden="true"></span>Benchmarked only</span>
+      </label>
+      <button type="button" id="comparison-reset">Reset</button>
+      <details id="comparison-project-picker">
+        <summary>Pick projects<span id="comparison-picks-count"></span></summary>
+        <fieldset class="comparison-project-options">
+          <legend class="benchmark-sr-only">Projects to compare</legend>
+          <p class="comparison-project-help">Leave all unchecked to show every matching project.</p>
+          <div id="comparison-project-options"></div>
+          <button type="button" id="comparison-clear-picks">Clear picks</button>
+        </fieldset>
+      </details>
+    </fieldset>
+    <p id="comparison-filter-status" role="status" hidden></p>
     <!-- home-comparisons -->
   </div>
 </section>
