@@ -12,12 +12,16 @@ and evidence. When an older status statement disagrees, this file wins.
 
 Rustia is a from-scratch Rust interpreter for pinned standalone **Luau 0.709**.
 The experimental interpreter became public on 20 November 2026 under MIT OR Apache-2.0.
-The workspace on `main` remains at **`0.0.1`** with **all 9 blocked by publish=false**. The six-crate **0.2.0 interpreter preview** was published
-from [release commit `c89abc1`](https://github.com/slowchop/rustia/commit/c89abc121b5233d29353846217d2db95b93e8a34).
+The workspace on `main` remains at **`0.0.1`** with **all 9 blocked by publish=false**.
+The **0.2.0 interpreter preview** shipped on 28 November 2026
+as six crates.io packages and a [GitHub prerelease](https://github.com/slowchop/rustia/releases/tag/v0.2.0).
+The tag and all six archives identify
+[release commit `c89abc1`](https://github.com/slowchop/rustia/commit/c89abc121b5233d29353846217d2db95b93e8a34).
 See the [published crate](https://crates.io/crates/rustia/0.2.0),
 [versioned API docs](https://docs.rs/rustia/0.2.0/rustia/), and
-[release tracker](https://github.com/slowchop/rustia/issues/83).
-Stable APIs, full Luau parity, consumer rollout and supported releases have separate acceptance gates.
+[publication record](90-release-readiness.md#rustia-020-interpreter-preview).
+The release freeze on `main` is lifted. Stable APIs, full Luau parity, consumer
+rollout and supported releases have separate acceptance gates.
 
 - **`slowchop/rustia-historic`** retains the original private evidence. The
   operations sibling **`rustia-ops`** and private benchmark infrastructure stay private.
@@ -35,6 +39,11 @@ Both use protected `main` policy, read-only hosted runners and exact candidate
 commits. Quick runs the early checks. Bulk stops after each failed stage: Quick
 first, portable and differential checks second, then the full platform and
 preflight suite. The private controller and repository settings remain inactive.
+
+The [manual GitHub release workflow](../.github/workflows/github-release.yml)
+checks the archive checksum and exact commit for every published crate before
+creating the Git tag and release. The [0.2.0 verification run](https://github.com/slowchop/rustia/actions/runs/46109369868)
+verified all six archives and left the existing tag and release unchanged.
 
 ## Website
 

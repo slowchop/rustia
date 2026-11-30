@@ -6,8 +6,45 @@ Current unpublished workspace version: `0.0.1`.
 
 ## [Unreleased]
 
-On 20 November 2026, the experimental interpreter source became public. All eight
-workspace crates at that launch had publishing disabled. The launch ran [hosted correctness CI](https://github.com/slowchop/rustia/actions/runs/44695193616)
+### Changed
+
+- The docs index separates the published API reference from the reference
+  built from `main`. The README uses the published crate, and the homepage has
+  an expanded runtime comparison.
+
+### Added
+
+- Source builds can declare named Luau bundles with `rustia-build` and opt in
+  to `rustia/aot`. The game links eligible gameplay functions, shares immutable
+  code across VMs, and chooses editable helper paths per mount. The
+  [development example](https://github.com/slowchop/rustia/tree/main/demos/gameplay-aot)
+  preserves a running combat score when promoting an interpreted edit to native code.
+
+- A manual workflow verifies all six published crate archives against an exact
+  commit before creating its GitHub tag and release.
+
+## [0.2.0] - 2026-11-28
+
+Rustia's first Luau interpreter preview is available on crates.io. It requires
+Rust 1.95 or newer. The API may change before 1.0.
+
+- Embed Luau in Rust games and tools. Edit scripts without rebuilding, carry
+  selected state across reloads, and opt into deterministic execution for
+  multiplayer and replays.
+- Expose Rust functions and typed objects, and set instruction and VM memory
+  limits. The `send` feature lets you move an idle interpreter to another
+  thread. The default `platform-adapters` feature supplies platform services.
+- Add the library with `cargo add rustia@0.2.0` or install the CLI with
+  `cargo install rustia-cli --version 0.2.0 --locked`.
+
+[GitHub prerelease][0.2.0] · [Versioned API docs](https://docs.rs/rustia/0.2.0/rustia/) ·
+[Publication record](design/90-release-readiness.md#rustia-020-interpreter-preview)
+
+## Development history through 0.2.0
+
+On 20 November 2026, the experimental interpreter source became public while
+all eight workspace crates still had publication disabled. The launch ran
+[hosted correctness CI](https://github.com/slowchop/rustia/actions/runs/44695193616)
 and [differential smoke](https://github.com/slowchop/rustia/actions/runs/44695193576).
 The benchmark workflows described in earlier entries ran in the private predecessor.
 
@@ -56,12 +93,6 @@ The benchmark workflows described in earlier entries ran in the private predeces
   value that is still being stored or passed to a function or object method.
 
 ### Added
-
-- Source builds can declare named Luau bundles with `rustia-build` and opt in
-  to `rustia/aot`. The game links eligible gameplay functions, shares immutable
-  code across VMs, and chooses editable helper paths per mount. The
-  [development example](https://github.com/slowchop/rustia/tree/main/demos/gameplay-aot)
-  preserves a running combat score when promoting an interpreted edit to native code.
 
 - Private acceptance checks execute one shared deterministic transcript on
   Linux x86-64, macOS arm64 and Node/V8, alongside the existing eight-target
@@ -1314,8 +1345,11 @@ The benchmark workflows described in earlier entries ran in the private predeces
 
 ## Release Policy
 
-- `0.0.x` is an unpublished/private-preview line.
-- The first public preview will start at `0.1.0` only after the release gates in
-  `design/90-release-readiness.md` are satisfied.
-- Breaking public-facade changes after `0.1.0` require migration notes here.
-- Semver and API stability rules are defined in `design/91-semver-policy.md`.
+- `0.0.x` is the unpublished development line.
+- The first Luau interpreter preview is `0.2.0`. The older `rustia 0.1.0`
+  package was the original game engine.
+- Document breaking public API changes in this changelog. See the
+  [SemVer policy](design/91-semver-policy.md) and the
+  [supported-release gates](design/90-release-readiness.md).
+
+[0.2.0]: https://github.com/slowchop/rustia/releases/tag/v0.2.0

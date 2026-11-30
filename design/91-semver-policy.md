@@ -1,25 +1,27 @@
 # Semver And API Policy
 
-This policy defines how rustia will move from the current unpublished `0.0.x`
-workspace to publishable public crates. It applies to the public rustia project
+This policy defines how Rustia moves from its development workspace to
+supported public releases. It applies to the public rustia project
 only; grabby-specific integration code remains outside this repository.
 
 Repository visibility is separate from package versions and publication.
-Rustia’s source is public for inspection and experimental use. The workspace
-remains unpublished and its API is still under development. The [launch record](public-source-activation.md)
-covers source access.
+Rustia’s source is public for inspection and experimental use. The
+[launch record](public-source-activation.md) covers source access.
+The API is still under development.
 
 ## Current Status
 
-- All public workspace crates are currently `0.0.1` and `publish = false`.
+- The development workspace on `main` remains at `0.0.1` with publication disabled.
+- The [0.2.0 interpreter preview](90-release-readiness.md#rustia-020-interpreter-preview)
+  shipped from a dedicated release branch with separate approval.
 - The 0.x milestone validates the API with controlled client applications.
-  Keep publication disabled; a public candidate or stable release needs a
-  separate publication decision. See [`92-first-release.md`](92-first-release.md).
+  A supported release candidate or stable release needs its own publication
+  decision. See [`92-first-release.md`](92-first-release.md).
 - `0.0.x` means implementation-preview only. APIs may still change while P1
   engine, conformance, benchmark, and release gates are open.
-- Until Rustia’s first published crate release, prefer the cleanest coherent long-term
-  API over compatibility with controlled clients. Treat necessary completeness
-  as part of the feature and migrate every active client in the same rollout.
+- Until Rustia’s first supported release, prefer a coherent long-term API over
+  compatibility with controlled clients. Treat completeness as part of the
+  feature and migrate every active client in the same rollout.
 - The public compatibility target is Luau 0.709 until `design/05-luau-target.md`
   is deliberately re-pinned and the conformance oracle is refreshed.
 - The minimum supported Rust version is the workspace `rust-version` in
@@ -32,7 +34,7 @@ covers source access.
   contract. Supporting lexer/parser/compiler/VM packages retain separately
   versioned 0.x APIs; conformance and benchmark tooling remain unpublished.
   Separate package versions and update uniform-version release checks when
-  preparing the first package release candidate.
+  preparing the first supported release candidate.
 
 ## Public Crate Roles
 
@@ -84,8 +86,8 @@ covers source access.
   and non-exhaustive enums for classifications expected to grow. Match
   non-exhaustive classifications with a fallback arm.
 
-Before the first candidate, record the complete facade API and run consumer
-compilation tests. After 1.0, compare proposed changes with that released API
+Before the first supported release candidate, record the complete facade API
+and run consumer compilation tests. After 1.0, compare proposed changes with that released API
 baseline in CI. Migration notes explain a breaking change; they do not make it
 compatible with 1.x. Replay/fuel/module ABI identifiers remain separately
 versioned and must be included in an application's replay identity.
@@ -126,8 +128,8 @@ Before a breaking public-facade change lands after `0.1.0`:
 
 ## Publish Order
 
-After a separate publication decision, publish the initial public packages in
-dependency order:
+The 0.2.0 preview used this dependency order. Use it for later coordinated
+publications after a separate publication decision:
 
 1. `rustia-lexer`
 2. `rustia-parser`
@@ -139,7 +141,6 @@ dependency order:
 Conformance and benchmark tooling are excluded from that initial publication.
 Publishing either tool later requires its own packaging and publication decision.
 
-The benchmark crate remains unpublished until the rustia adapter strategy is
-chosen: publish `rustia-*` first, move the adapter into a git/path-only
-integration crate, or keep it as an example adapter outside the core benchmark
-package.
+To publish the benchmark crate, update its optional Rustia adapter to use
+compatible registry versions, or move the adapter outside the published
+package. The adapter currently uses the `0.0.1` development workspace crates.
