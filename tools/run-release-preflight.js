@@ -218,7 +218,7 @@ run("cargo", ["test", "--locked", "-p", "rustia-build", "--features", "dev-nativ
 run("cargo", ["run", "--locked", "-p", "rustia-conformance", "--features", "aot-evidence", "--", "--check-aot-coverage", "."]);
 run("cargo", ["test", "--locked", "-p", "rustia-conformance", "--features", "compiled-corpus", "--lib", "compiled_corpus"]);
 run("python3", ["tools/check-compiled-corpus.py", "--jobs", "2"]);
-run("python3", ["tools/check-compiled-corpus.py", "--profile", "release", "--jobs", "2", "--case", "upstream.luau-0-709.calls", "--case", "upstream.luau-0-709.pcall", "--case", "upstream.luau-0-709.errors"]);
+run("python3", ["tools/check-compiled-corpus.py", "--profile", "release", "--jobs", "2", "--case", "upstream.luau-0-709.calls", "--case", "upstream.luau-0-709.coroutine", "--case", "upstream.luau-0-709.pcall", "--case", "upstream.luau-0-709.errors"]);
 run("cargo", ["run", "--release", "--locked", "-p", "rustia-conformance", "--", ".", "upstream.luau-0-709.calls"]);
 run("cargo", ["test", "--locked", "-p", "rustia", "--features", "aot-evidence", "--lib", "aot::tests"]);
 run("cargo", ["test", "--locked", "-p", "rustia", "--features", "aot", "--doc", "AotBundle::mount"]);
