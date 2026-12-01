@@ -6,6 +6,8 @@ This private module directory separates specialized VM call paths and host integ
 
 ## Interface
 
+- The optional AOT evidence window observes generated entries after VM guards and interpreter entries on fresh frames, resumes and specialized leaf calls. Host observation survives guest rollback. `Program::aot_body_len` shares the V1 bytecode admission rule across bundle inventory, attached callbacks and the idle numeric backend. [Evidence](../aot_evidence.rs) · [Execution](../vm.rs)
+
 - [aot.rs](./aot.rs) adds opt-in numeric callbacks on retained program prototypes. Ordinary bytecode frames check their original arguments, recursion and VM policy before a compiled body runs. Metered, memory-limited, instrumented and imminent-collection calls use bytecode. Successful calls advance the original instruction clock and expose an execution count. An idle host may replace a matching cached module function alongside captured aliases inside a guest transaction.
 
 - [builtin_arguments.rs](./builtin_arguments.rs): argument shape checks for specialized builtins.

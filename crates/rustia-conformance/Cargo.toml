@@ -13,6 +13,9 @@ description = "Conformance runner and coverage tools for rustia"
 publish.workspace = true
 include = ["src/**", "tests/**", "corpus/**", "LICENSE-*"]
 
+[features]
+aot-evidence = ["rustia-vm/aot-evidence"]
+
 [dependencies]
 rustia.workspace = true
 rustia-compiler.workspace = true

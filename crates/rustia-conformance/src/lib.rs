@@ -1,3 +1,6 @@
+#[cfg(feature = "aot-evidence")]
+pub mod aot_coverage;
+
 use rustia_compiler::{compile_with_options, BuiltinEnvironment, CompileOptions};
 use rustia_parser::{parse_source_bytes, SourceError};
 use rustia_vm::{Profile, Program, Value, ValueKind, Vm, VmSettings};
@@ -443,6 +446,11 @@ impl<'a> Case<'a> {
             self.profile,
             experimental_o2,
         );
+        self.check_outcome(&result)
+    }
+
+    fn check_outcome(&self, outcome: &std::result::Result<RunOutput, String>) -> Result<()> {
+        let result = outcome.as_ref();
         match self.expect {
             Expect::Pass => {
                 result.map_err(|error| {
@@ -617,6 +625,18 @@ fn compile_and_run_luau_conformance_with_o2(
     profile: Profile,
     experimental_o2: rustia_compiler::ExperimentalO2Options,
 ) -> std::result::Result<RunOutput, String> {
+    let program = compile_fixture(source, source_name, profile, experimental_o2)?;
+    let mut vm = fixture_vm(profile, harness_path);
+    install_luau_conformance_prelude(&mut vm, harness_path)?;
+    execute_fixture(&mut vm, &program).map_err(|e| e.to_string())
+}
+
+fn compile_fixture(
+    source: &[u8],
+    source_name: &str,
+    profile: Profile,
+    experimental_o2: rustia_compiler::ExperimentalO2Options,
+) -> std::result::Result<Program, String> {
     let chunk = parse_source_bytes(source).map_err(|error| error.to_string())?;
     let options = CompileOptions {
         builtins: BuiltinEnvironment::LuauConformance,
@@ -625,12 +645,15 @@ fn compile_and_run_luau_conformance_with_o2(
         ..CompileOptions::default()
     }
     .with_source_bytes(source_name, source);
-    let program = compile_with_options(&chunk, options).map_err(|error| error.to_string())?;
+    compile_with_options(&chunk, options).map_err(|error| error.to_string())
+}
+
+fn fixture_vm(profile: Profile, harness_path: &str) -> Vm {
     // No stdout sink is installed on purpose: upstream Luau's conformance harness silences
     // print globally (`lua_silence`, no tostring execution), and rustia's no-sink print is
     // the same no-op. An active capture sink would run `__tostring` metamethods where the
     // oracle runs nothing, diverging fixture behavior from the oracle.
-    let mut vm = Vm::with_settings(
+    Vm::with_settings(
         profile,
         VmSettings {
             enable_conformance_luau_call_limit: true,
@@ -660,12 +683,12 @@ fn compile_and_run_luau_conformance_with_o2(
                 || is_derived_0709_fixture(harness_path, "pcall_resumeerror_helper.luau"),
             ..VmSettings::default()
         },
-    );
-    install_luau_conformance_prelude(&mut vm, harness_path)?;
-    let value = vm.run(&program).map_err(|error| error.to_string())?;
-    let string = vm
-        .string_value_bytes(value)
-        .map_err(|error| error.to_string())?;
+    )
+}
+
+fn execute_fixture(vm: &mut Vm, program: &Program) -> rustia_vm::error::Result<RunOutput> {
+    let value = vm.run(program)?;
+    let string = vm.string_value_bytes(value)?;
     Ok(RunOutput { value, string })
 }
 
@@ -673,20 +696,25 @@ fn install_luau_conformance_prelude(
     vm: &mut Vm,
     source_name: &str,
 ) -> std::result::Result<(), String> {
+    if let Some(program) = conformance_prelude(source_name)? {
+        vm.run(&program).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+fn conformance_prelude(source_name: &str) -> std::result::Result<Option<Program>, String> {
     let source = luau_conformance_prelude_source(source_name);
     if source.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
-
     let chunk = parse_source_bytes(&source).map_err(|error| error.to_string())?;
     let options = CompileOptions {
         builtins: BuiltinEnvironment::LuauConformance,
         ..CompileOptions::default()
     }
     .with_source_bytes("rustia-conformance-preamble", &source);
-    let program = compile_with_options(&chunk, options).map_err(|error| error.to_string())?;
-    vm.run(&program)
-        .map(|_| ())
+    compile_with_options(&chunk, options)
+        .map(Some)
         .map_err(|error| error.to_string())
 }
 

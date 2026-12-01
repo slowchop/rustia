@@ -54,6 +54,8 @@ Cargo reports bundle errors while running the game's build script. If you spell 
 
 ## Coverage
 
+To see why the current game qualifies for partial AOT, run `cargo test --locked --features aot-evidence`. The tests run the same shipped counter with generated execution enabled and disabled. They also exercise the host-calling combat tick and identify the body that ran in the interpreter. The build writes `rustia-aot-inventory.json` in Cargo's `OUT_DIR`, including bodies that were never called.
+
 V1 links eligible arithmetic functions and bounded, single-capture numeric entries. Editable files are declared, directly imported one-argument helpers. A valid edit outside native coverage can keep running as bytecode. Undeclared files cannot replace modules through this mount. Guest tables, active stack frames and arbitrary module layouts require separate support. The mount accepts the unbranded Rustia VM and Luau table-construction semantics. Use the existing invocation API for branded host schemas. The VM uses the interpreter for calls that need its fuel, memory, instrumentation or collection behavior. Built-in compilation of player edits is tracked separately from the developer toolchain.
 
 Stock execution has been checked on Arm64 macOS, x86-64 macOS under translation, and WASI Preview 1. The native developer handoff has been exercised on Arm64 macOS and x86-64 macOS under translation using the installed Rust compiler for the matching target. Mobile devices and consoles need their own target evidence.

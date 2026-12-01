@@ -12,6 +12,9 @@ pub struct Program {
     constants: Arc<ConstantStorage>,
     pub functions: Vec<Function>,
     pub source_name: Option<Arc<str>>,
+    // Trusted packaging provenance is independent of guest-controlled debug names.
+    #[cfg(feature = "aot-evidence")]
+    pub(crate) packaged_module: Option<Arc<str>>,
     /// Host diagnostic source, accounted separately from guest heap quotas.
     pub diagnostic_source: Option<Arc<crate::diagnostic::SourceSnapshot>>,
     pub diagnostic_prefix_bytes: usize,
@@ -243,13 +246,34 @@ pub struct InstructionSource {
     pub span: Option<crate::diagnostic::DiagnosticSpan>,
 }
 
-#[repr(u8)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[cfg_attr(
-    feature = "bundled-program",
-    derive(serde::Serialize, serde::Deserialize)
-)]
-pub enum Opcode {
+// Keep the enum, its byte tags and the complete backend input inventory together.
+macro_rules! define_opcodes {
+    ($( $(#[$doc:meta])* $name:ident = $tag:literal, )+) => {
+        #[repr(u8)]
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        #[cfg_attr(feature = "bundled-program", derive(serde::Serialize, serde::Deserialize))]
+        pub enum Opcode {
+            $( $(#[$doc])* $name = $tag, )+
+        }
+
+        impl Opcode {
+            /// Every production opcode in ascending tag order. Census, disassembly,
+            /// fuzz coverage and the AOT build inventory share this array.
+            pub const ALL: [Opcode; [$($tag),+].len()] = [$(Opcode::$name),+];
+        }
+
+        // Both indexed lookup and serialized enum ordinals use this order.
+        const _: () = {
+            let mut index = 0;
+            while index < Opcode::ALL.len() {
+                assert!(Opcode::ALL[index] as usize == index);
+                index += 1;
+            }
+        };
+    };
+}
+
+define_opcodes! {
     Halt = 0,
     LoadConst = 1,
     Move = 2,
@@ -393,145 +417,6 @@ pub enum Opcode {
 }
 
 impl Opcode {
-    /// Every production opcode in ascending tag order.
-    ///
-    /// This is the canonical tag-to-opcode table for tooling (the opcode
-    /// census, disassembly, fuzz coverage). A unit test pins each entry to its
-    /// declared tag so the table cannot drift from the enum.
-    pub const ALL: [Opcode; 131] = [
-        Opcode::Halt,
-        Opcode::LoadConst,
-        Opcode::Move,
-        Opcode::Add,
-        Opcode::Sub,
-        Opcode::Mul,
-        Opcode::Div,
-        Opcode::Mod,
-        Opcode::Neg,
-        Opcode::Jump,
-        Opcode::JumpIfNot,
-        Opcode::JumpIf,
-        Opcode::Return,
-        Opcode::CallExtension,
-        Opcode::Assert,
-        Opcode::Equal,
-        Opcode::NotEqual,
-        Opcode::Not,
-        Opcode::Less,
-        Opcode::LessEqual,
-        Opcode::Greater,
-        Opcode::GreaterEqual,
-        Opcode::FloorDiv,
-        Opcode::Pow,
-        Opcode::Concat,
-        Opcode::ForPrep,
-        Opcode::ForLoop,
-        Opcode::ToNumber,
-        Opcode::NewArray,
-        Opcode::IpairsPrep,
-        Opcode::IpairsLoop,
-        Opcode::PairsPrep,
-        Opcode::PairsLoop,
-        Opcode::Len,
-        Opcode::GetIndex,
-        Opcode::SetIndex,
-        Opcode::TableConcat,
-        Opcode::ConcatArgs,
-        Opcode::ToString,
-        Opcode::NextKey,
-        Opcode::TypeOf,
-        Opcode::Abs,
-        Opcode::StringSub,
-        Opcode::StringLen,
-        Opcode::StringByte,
-        Opcode::StringUpper,
-        Opcode::StringLower,
-        Opcode::StringReverse,
-        Opcode::StringRep,
-        Opcode::StringFind,
-        Opcode::StringSplit,
-        Opcode::TableGetN,
-        Opcode::TableMaxN,
-        Opcode::MathFloor,
-        Opcode::MathCeil,
-        Opcode::MathRound,
-        Opcode::MathSign,
-        Opcode::MathClamp,
-        Opcode::MathMap,
-        Opcode::MathLerp,
-        Opcode::MathMin,
-        Opcode::MathMax,
-        Opcode::MathFmod,
-        Opcode::MathPow,
-        Opcode::MathSqrt,
-        Opcode::MathDeg,
-        Opcode::MathRad,
-        Opcode::MathIsNan,
-        Opcode::MathIsInf,
-        Opcode::MathIsFinite,
-        Opcode::MathSin,
-        Opcode::MathCos,
-        Opcode::MathTan,
-        Opcode::MathAsin,
-        Opcode::MathAcos,
-        Opcode::MathAtan,
-        Opcode::MathAtan2,
-        Opcode::MathSinh,
-        Opcode::MathCosh,
-        Opcode::MathTanh,
-        Opcode::MathExp,
-        Opcode::MathLog,
-        Opcode::MathLog10,
-        Opcode::MathLdexp,
-        Opcode::RawGet,
-        Opcode::RawSet,
-        Opcode::RawLen,
-        Opcode::TableFind,
-        Opcode::TableCreate,
-        Opcode::TableInsert,
-        Opcode::TableRemove,
-        Opcode::LoadFunction,
-        Opcode::Call,
-        Opcode::LoadCurrentFunction,
-        Opcode::GetGlobal,
-        Opcode::SetGlobal,
-        Opcode::GetLocalCell,
-        Opcode::SetLocalCell,
-        Opcode::GetUpvalue,
-        Opcode::SetUpvalue,
-        Opcode::ClearLocalCell,
-        Opcode::CallMulti,
-        Opcode::ReturnCall,
-        Opcode::CallExpand,
-        Opcode::LoadVarargs,
-        Opcode::ReturnVarargs,
-        Opcode::CallVarargs,
-        Opcode::ReturnCallVarargs,
-        Opcode::AppendVarargs,
-        Opcode::ReturnCallExpand,
-        Opcode::CallExpand2,
-        Opcode::CallExpandVarargs,
-        Opcode::ReturnCallExpand2,
-        Opcode::ReturnCallExpandVarargs,
-        Opcode::AppendCall,
-        Opcode::AppendCallVarargs,
-        Opcode::AppendCallExpand,
-        Opcode::ReturnCallExpand2Varargs,
-        Opcode::GenericCallPrep,
-        Opcode::GenericCallLoop,
-        Opcode::GeneralizedIterPrep,
-        Opcode::GeneralizedIterLoop,
-        Opcode::LoadConstWide,
-        Opcode::CallExpand3,
-        Opcode::CheckMethod,
-        Opcode::CoerceForNumber,
-        Opcode::GetImport,
-        Opcode::FastCall,
-        Opcode::GetTableKs,
-        Opcode::SetTableKs,
-        Opcode::NameCall,
-    ];
-
     /// Decodes a raw tag byte, or `None` for an unassigned tag.
     pub fn from_tag(tag: u8) -> Option<Opcode> {
         Self::ALL.get(usize::from(tag)).copied()
@@ -581,12 +466,66 @@ impl Instruction {
 }
 
 impl Program {
+    /// The bounded V1 trace that can attach to this prototype. Returns the
+    /// number of instructions through its first return. `None` selects the
+    /// scalar ABI; a capture name selects the numeric capture ABI.
+    #[cfg(feature = "aot")]
+    #[doc(hidden)]
+    pub fn aot_body_len(&self, prototype: usize, capture: Option<&str>) -> Option<usize> {
+        self.numeric_body_len(prototype, capture)
+    }
+
+    pub(crate) fn numeric_body_len(
+        &self,
+        prototype: usize,
+        capture: Option<&str>,
+    ) -> Option<usize> {
+        let f = self.functions.get(prototype)?;
+        let captures_ok = match capture {
+            None => f.upvalues.is_empty() && f.parameter_count == 1,
+            Some(name) => {
+                f.upvalues.len() == 1 && f.upvalue_name(0) == Some(name) && f.parameter_count <= 1
+            }
+        };
+        if !captures_ok
+            || !f.captured_registers.is_empty()
+            || f.is_vararg
+            || self.logical_units().is_some()
+        {
+            return None;
+        }
+        let end = f.code.iter().position(|i| i.op == Opcode::Return)?;
+        let returns = f.code[end].b;
+        if returns > 1 || (capture.is_none() && returns != 1) {
+            return None;
+        }
+        let eligible = f.code[..end].iter().all(|step| match step.op {
+            Opcode::LoadConst => matches!(
+                self.constants().get(usize::from(step.c)),
+                Some(Constant::Number(_))
+            ),
+            Opcode::Move
+            | Opcode::Add
+            | Opcode::Sub
+            | Opcode::Mul
+            | Opcode::Div
+            | Opcode::ClearLocalCell => true,
+            Opcode::GetUpvalue | Opcode::SetUpvalue => capture.is_some(),
+            _ => false,
+        });
+        eligible.then_some(end + 1)
+    }
+}
+
+impl Program {
     pub fn new(main: Function, constants: Vec<Constant>) -> Self {
         Self {
             main,
             constants: Arc::new(ConstantStorage::new(constants)),
             functions: Vec::new(),
             source_name: None,
+            #[cfg(feature = "aot-evidence")]
+            packaged_module: None,
             diagnostic_source: None,
             diagnostic_prefix_bytes: 0,
             diagnostic_mapped_length: None,
@@ -604,6 +543,8 @@ impl Program {
             constants: Arc::new(ConstantStorage::new(constants)),
             functions,
             source_name: None,
+            #[cfg(feature = "aot-evidence")]
+            packaged_module: None,
             diagnostic_source: None,
             diagnostic_prefix_bytes: 0,
             diagnostic_mapped_length: None,
@@ -613,6 +554,15 @@ impl Program {
 
     pub fn with_source_name(mut self, source_name: Option<String>) -> Self {
         self.source_name = source_name.map(Arc::from);
+        self
+    }
+
+    /// Mark a trusted, frozen package input for AOT acceptance reporting. The
+    /// caller supplies its package module key after compilation/optimization.
+    /// Runtime-provided source and display names do not acquire this mark.
+    #[cfg(feature = "aot-evidence")]
+    pub fn with_packaged_module(mut self, module: &str) -> Self {
+        self.packaged_module = Some(Arc::from(module));
         self
     }
 
@@ -1097,6 +1047,16 @@ mod tests {
 
         assert!(program.shared_string(0).is_none());
         assert!(program.shared_string(1).is_none());
+    }
+
+    #[cfg(feature = "bundled-program")]
+    #[test]
+    fn bundled_opcodes_keep_their_numeric_wire_tags() {
+        for opcode in Opcode::ALL {
+            let wire = postcard::to_allocvec(&(opcode as u32)).unwrap();
+            assert_eq!(postcard::to_allocvec(&opcode).unwrap(), wire);
+            assert_eq!(postcard::from_bytes::<Opcode>(&wire).unwrap(), opcode);
+        }
     }
 
     #[test]

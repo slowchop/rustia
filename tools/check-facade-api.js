@@ -303,6 +303,7 @@ function generate() {
     { name: 'native-bare', target: null, bare: true },
     { name: 'native-aot', target: null, aot: true },
     { name: 'wasm-aot', target: 'wasm32-unknown-unknown', aot: true },
+    { name: 'native-aot-evidence', target: null, evidence: true },
     { name: 'wasm-default', target: 'wasm32-unknown-unknown', bare: false },
     { name: 'wasm-bare', target: 'wasm32-unknown-unknown', bare: true },
   ];
@@ -311,6 +312,7 @@ function generate() {
     const args = ['rustdoc', '--locked', '-p', 'rustia', '--lib'];
     if (config.target) args.push('--target', config.target);
     if (config.aot) args.push('--features', 'aot');
+    if (config.evidence) args.push('--features', 'aot-evidence');
     if (config.bare) args.push('--no-default-features');
     args.push('--', '-Z', 'unstable-options', '--output-format', 'json', '--document-private-items', '--document-hidden-items');
     console.log(`Checking facade API: ${config.name}`);
@@ -318,7 +320,7 @@ function generate() {
     const location = path.join(metadata.target_directory, ...(config.target ? [config.target] : []), 'doc/rustia.json');
     surfaces[config.name] = analyze(JSON.parse(fs.readFileSync(location, 'utf8')));
   }
-  return { schema_version: 1, rust_toolchain: toolchain, rustdoc_format: FORMAT, configuration_scope: 'Native and browser-Wasm, default, bare and gameplay AOT features; implementation-only cfg(test) items excluded. Macros record declared patterns; their expansion behavior is covered by external-consumer tests.', surfaces };
+  return { schema_version: 1, rust_toolchain: toolchain, rustdoc_format: FORMAT, configuration_scope: 'Native and browser-Wasm default, bare and gameplay AOT features, plus native AOT execution evidence. Macros record declared patterns and external-consumer tests exercise their expansion.', surfaces };
 }
 function serialize(inventory) {
   // The same API appears in several configurations. Store each complete semantic

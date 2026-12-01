@@ -1,0 +1,26 @@
+format	rustia-aot-corpus-v1
+harness-limitedstack	true
+fixtures	default	736
+classification	default	expected-compile-rejection	1
+classification	default	outside-puc51	18
+classification	default	strict-gap/runtime-error	34
+classification	default	strict-gap/valid	683
+input-sha256	default	d183e16cdab2824ff5b953c5bc7662c40ef06db58b6f2f7cd9d0625089ea061d
+packaged-initializers	default	717
+packaged-prototypes	default	2250
+uncalled-packaged-prototypes	default	200
+fixtures-executing-runtime-source	default	17
+opcode-coverage	default	127	131
+opcodes-without-corpus-input	default	CallExtension,TableMaxN,TableFind,CheckMethod
+fixtures	reachability-exact	736
+classification	reachability-exact	expected-compile-rejection	1
+classification	reachability-exact	outside-puc51	18
+classification	reachability-exact	strict-gap/runtime-error	34
+classification	reachability-exact	strict-gap/valid	683
+input-sha256	reachability-exact	10299e9da8d18e894199b6679d9e6ba3deb29bb02968c80cce1bc199c046cff4
+packaged-initializers	reachability-exact	717
+packaged-prototypes	reachability-exact	2250
+uncalled-packaged-prototypes	reachability-exact	200
+fixtures-executing-runtime-source	reachability-exact	17
+opcode-coverage	reachability-exact	127	131
+opcodes-without-corpus-input	reachability-exact	CallExtension,TableMaxN,TableFind,CheckMethod

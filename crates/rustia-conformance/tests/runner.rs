@@ -1067,3 +1067,35 @@ fn assert_valid_oracle_command(command: &str, line_number: usize) {
         "provenance line {line_number} has unclassified oracle command {command:?}"
     );
 }
+
+#[cfg(feature = "aot-evidence")]
+#[test]
+fn aot_coverage_separates_rejections_uncalled_bodies_and_dynamic_chunks() {
+    let repo = FixtureRepo::new("aot-coverage");
+    repo.write_ref("test.aot\tstdlib\tupstream\tluau-0.709\tCorpus report control.");
+    repo.write_fixture("nested.luau", "local function never() return 1 end\nreturn assert(loadstring('return 42', '=nested.luau'))()");
+    repo.write_fixture("bad.luau", "return )");
+    repo.write_manifest_rows(&[
+        "case.nested\tstdlib\ttest.aot\tReproducibleStandard\tluau-0.709\tnumber:42\tconformance/fixtures/nested.luau",
+        "case.bad\tstdlib\ttest.aot\tReproducibleStandard\tluau-0.709\terror_contains:expression\tconformance/fixtures/bad.luau",
+    ]);
+    let report = rustia_conformance::aot_coverage::measure(repo.path(), true).unwrap();
+    assert!(report
+        .detail
+        .contains("input\tdefault\tcase.nested\t0\tfalse\t"));
+    assert!(report
+        .detail
+        .contains("execution\tdefault\tcase.nested\tenabled\tRuntimeSupplied\t"));
+    assert!(report
+        .summary
+        .contains("classification\tdefault\texpected-compile-rejection\t1\n"));
+    assert!(report
+        .summary
+        .contains("classification\tdefault\tstrict-gap/valid\t1\n"));
+    assert!(report
+        .summary
+        .contains("fixtures-executing-runtime-source\tdefault\t1\n"));
+    assert!(report
+        .summary
+        .contains("uncalled-packaged-prototypes\tdefault\t1\n"));
+}

@@ -102,6 +102,26 @@ Supported expectation atoms in the current harness:
 - `string_hex:<hex-bytes>`
 - `error_contains:<substring>`
 
+## Whole-program AOT coverage
+
+Run this check with the pinned toolchain and Cargo's default debug profile. Both VM runs use the same conformance prelude, profile, frozen source, and compiler settings as the ordinary corpus runner. The checked-in [summary](aot-coverage.tsv) records the baseline for the upstream limited-stack harness configuration. See [coverage notes](COVERAGE.md) for the release-profile distinction.
+
+```sh
+cargo run --locked -p rustia-conformance --features aot-evidence -- --check-aot-coverage .
+cargo run --locked -p rustia-conformance --features aot-evidence -- --aot-coverage . > aot-detail.tsv
+```
+
+The summary counts observed classifications; an absent class has zero fixtures. The input digest covers in-scope source bytes, per-body opcode order and manifest identities, profiles and outcomes. The detailed TSV has four row types in addition to the summary. Each row starts with its type and compiler configuration.
+
+- `case` gives the manifest ID, source path, VM profile and outcome. A valid chunk may raise an expected runtime error. An uncaught capability, hardened-surface, sealed-environment or host-dispatch policy error has its own class based on the structured VM error. A frontend rejection must match the manifest diagnostic. PUC, Rustia-only and pending fixtures appear outside the pinned Luau execution counts.
+- `input` gives a fixture, body ID (`initializer` or zero-based prototype), whether the enabled run entered it, and its ordered opcodes; a position in that list is the program counter. These are all compiled bodies, including uncalled functions, before comparing the two executions.
+- `execution` gives the fixture, execution mode, engine-assigned origin, escaped module name, body ID, generated entries and interpreter entries. The harness's injected Luau callbacks have their own packaged identity. Runtime-created bodies stay visible even if their debug name matches a packaged file. Dynamic chunks that share a display name and prototype key contribute to the same runtime counter. Shared VM or host operations contribute no guest body entries.
+- `opcode` gives the canonical opcode name and number of emitted instructions across the fixture inputs for that compiler configuration. Zero records an opcode without a corpus witness. Neither the opcode count nor a compiled prototype proves native execution.
+
+The runner verifies each lane against the manifest, then compares the observable return kind, primitive value (including number bits and string bytes), error text and instruction clock between lanes. For object returns the existing manifest only checks what the fixture asserts or exposes through that return kind. A strict pass also requires observed generated execution and zero interpreter entries in packaged code. The current corpus enters via the ordinary chunk initializer; the V1 callable bundle contract and its positive native execution control are exercised by the separate gameplay acceptance tests.
+
+The report includes the default public compiler configuration and its corpus-tested, experimental reachability-exact O2 configuration. It excludes experimental dead-clear elision, which has a known weak-root failure. To intentionally refresh the compact baseline, inspect the full report and write `--aot-summary .` to `conformance/aot-coverage.tsv`.
+
 ## PUC 5.1.5 Differential Fixture Workflow
 
 The `conformance/fixtures/puc51-compat/` corpus pins PUC Lua 5.1.5 behavior (spec Levels 1, 1.5, and 2:
