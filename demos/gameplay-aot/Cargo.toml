@@ -18,6 +18,7 @@ root = "counter"
 entry = "score.luau"
 
 [features]
+aot-evidence = ["rustia/aot-evidence"]
 native-dev = ["dep:libloading", "dep:rustia-build", "rustia-build/dev-native", "dep:tempfile"]
 
 [dependencies]

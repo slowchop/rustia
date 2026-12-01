@@ -78,6 +78,9 @@
 //!
 //! # Cargo features
 //!
+//! - **`aot-evidence`** adds per-VM diagnostics to `aot`. Observe the same
+//!   installed code with compiled execution enabled or forced through the
+//!   interpreter. Each observation identifies the module and function that ran.
 //! - **`aot`** enables Cargo-generated gameplay bundles. See the [external
 //!   Cargo game](https://github.com/slowchop/rustia/tree/main/demos/gameplay-aot)
 //!   for build-time compilation, per-VM overrides and desktop development reload.
@@ -170,6 +173,8 @@
 mod aot;
 #[cfg(feature = "aot")]
 mod aot_bundle;
+#[cfg(feature = "aot-evidence")]
+mod aot_evidence;
 #[cfg(doctest)]
 mod brand_contract;
 mod chunk;
@@ -208,6 +213,8 @@ extern crate self as rustia;
 pub use aot::{AotEdit, AotMount};
 #[cfg(feature = "aot")]
 pub use aot_bundle::{AotBundle, AotImport, AotModule, AotNative};
+#[cfg(feature = "aot-evidence")]
+pub use aot_evidence::{AotBodyExecution, AotExecutionEvidence, AotExecutionMode};
 pub use chunk::Chunk;
 pub use diagnostic::DiagnosticReason;
 pub use diagnostic::{

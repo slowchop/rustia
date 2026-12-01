@@ -14,6 +14,10 @@ Current unpublished workspace version: `0.0.1`.
 
 ### Added
 
+- The optional `rustia/aot-evidence` feature reports which packaged functions
+  ran as generated code and which entered the interpreter. Cargo bundle builds
+  also produce an inventory of initializers, nested functions and emitted instructions.
+
 - Source builds can declare named Luau bundles with `rustia-build` and opt in
   to `rustia/aot`. The game links eligible gameplay functions, shares immutable
   code across VMs, and chooses editable helper paths per mount. The

@@ -29,5 +29,9 @@ pub fn decode(image: &[u8], module: &str) -> Result<Program, String> {
             "unexpected trailing bytes in bundled program for {module}"
         ));
     }
-    Ok(Program::with_functions(main, constants, functions).with_source_name(Some(module.into())))
+    let program =
+        Program::with_functions(main, constants, functions).with_source_name(Some(module.into()));
+    #[cfg(feature = "aot-evidence")]
+    let program = program.with_packaged_module(module);
+    Ok(program)
 }

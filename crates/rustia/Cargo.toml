@@ -19,6 +19,7 @@ default = ["platform-adapters"]
 platform-adapters = ["dep:getrandom", "dep:js-sys", "dep:wasm-bindgen", "getrandom/wasm_js"]
 send = ["rustia-vm/send"]
 aot = ["dep:libc", "rustia-vm/aot", "rustia-vm/bundled-program"]
+aot-evidence = ["aot", "rustia-vm/aot-evidence"]
 
 [dependencies]
 getrandom = { version = "0.3.4", optional = true }

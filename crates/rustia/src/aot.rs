@@ -71,10 +71,11 @@ impl AotBundle {
         prefix
     }
     fn named_program(&self, module: &AotModule) -> Result<Program> {
-        Ok(module
-            .program()
-            .map_err(Error::embed)?
-            .with_source_name(Some(format!("{}{}", self.prefix(), module.path))))
+        let identity = format!("{}{}", self.prefix(), module.path);
+        let program = module.program().map_err(Error::embed)?;
+        #[cfg(feature = "aot-evidence")]
+        let program = program.with_packaged_module(&identity);
+        Ok(program.with_source_name(Some(identity)))
     }
     pub(crate) fn resolver(&'static self, fallback: Option<ModuleResolver>) -> ModuleResolver {
         let prefix = self.prefix();

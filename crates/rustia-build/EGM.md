@@ -16,7 +16,7 @@ Source and graph fingerprints, matching fallback bytecode and linked callbacks c
 
 ## Side effects
 
-The build step reads the consumer's Cargo manifest and reachable Luau modules, writes only to the supplied Cargo output directory, and tells Cargo which paths to watch. The optional developer worker has its own scratch directory.
+The build step reads the consumer's Cargo manifest and reachable Luau modules, writes only to the supplied Cargo output directory, and tells Cargo which paths to watch. Its build-only `rustia-aot-inventory.json` lists every emitted body and instruction alongside the range eligible for linked execution. The optional developer worker has its own scratch directory.
 
 ## Verification
 

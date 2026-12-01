@@ -5,6 +5,7 @@
 pub mod dev;
 mod editable;
 mod generate;
+mod inventory;
 mod manifest;
 
 use std::{
@@ -16,6 +17,8 @@ use std::{
 /// Read this package's `[package.metadata.rustia.bundles.NAME]` tables and write
 /// typed bundle definitions in `OUT_DIR`. Each declaration has `root`, `entry`
 /// and an optional array of `moddable` module keys relative to that root.
+/// The build also writes `rustia-aot-inventory.json` alongside generated code.
+/// Its module, prototype and PC entries describe build-time eligibility.
 pub fn from_manifest() -> Result<(), Box<dyn Error>> {
     let project = PathBuf::from(
         env::var_os("CARGO_MANIFEST_DIR").ok_or("Cargo did not set CARGO_MANIFEST_DIR")?,
@@ -35,10 +38,14 @@ fn generate_all(
     track(&manifest);
     let bundles = manifest::read(&std::fs::read_to_string(&manifest)?)?;
     let mut code = String::new();
+    let mut inventory = Vec::with_capacity(bundles.len());
     for (index, bundle) in bundles.iter().enumerate() {
-        generate::bundle(project, output, bundle, index, &mut code, &mut track)
-            .map_err(|e| format!("bundle {:?}: {e}", bundle.name))?;
+        inventory.push(
+            generate::bundle(project, output, bundle, index, &mut code, &mut track)
+                .map_err(|e| format!("bundle {:?}: {e}", bundle.name))?,
+        );
     }
+    inventory::write(output, &inventory)?;
     std::fs::write(output.join("rustia_bundles.rs"), code)?;
     Ok(())
 }

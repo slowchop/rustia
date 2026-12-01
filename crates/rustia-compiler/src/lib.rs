@@ -58,6 +58,8 @@ impl std::error::Error for CompileError {}
 
 pub type Result<T> = std::result::Result<T, CompileError>;
 
+#[doc(hidden)]
+pub mod aot_inventory;
 mod builtins;
 #[doc(hidden)]
 pub mod callback_source;

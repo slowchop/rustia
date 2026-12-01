@@ -1,4 +1,7 @@
-use crate::manifest::Declaration;
+use crate::{
+    inventory::{Bundle, Linked, Module},
+    manifest::Declaration,
+};
 use rustia_compiler::{
     callback_source::{select, Selection},
     compile_with_options,
@@ -23,7 +26,7 @@ pub(super) fn bundle(
     index: usize,
     code: &mut String,
     track: &mut impl FnMut(&Path),
-) -> Result<()> {
+) -> Result<Bundle> {
     let project = project.canonicalize()?;
     let root = project.join(&decl.root);
     let resolved = root
@@ -40,6 +43,7 @@ pub(super) fn bundle(
     let graph = frozen.static_module_graph(&[&decl.entry])?;
     let source = |key: &str| std::str::from_utf8(frozen.source(key).expect("frozen graph module"));
     let mut inputs = Vec::new();
+    let mut modules = Vec::new();
     let mut direct_targets = BTreeSet::new();
     for (i, module) in graph.modules.iter().enumerate() {
         let key = module.name.as_str();
@@ -53,11 +57,11 @@ pub(super) fn bundle(
         .map_err(|e| format!("{key}: {e}"))?;
         let image = rustia_vm::bundled_program::encode(&program)?;
         let image_name = format!("rustia-{index}-{i}.bin");
-        fs::write(output.join(&image_name), image)?;
+        fs::write(output.join(&image_name), &image)?;
         let native_module = format!("rustia_native_{index}_{i}");
-        let native = if let Ok(rust) = generate_arithmetic_helper(source) {
+        let linked = if let Ok(rust) = generate_arithmetic_helper(source) {
             writeln!(code, "mod {native_module} {{\n{rust}\n}}")?;
-            format!("__rustia::AotNative::Scalar({native_module}::run)")
+            Linked::Scalar
         } else if key == decl.entry {
             if let Ok((generated, _)) = generate_from_bundle(&frozen, key) {
                 writeln!(
@@ -65,13 +69,15 @@ pub(super) fn bundle(
                     "#[allow(unused_variables)] mod {native_module} {{\n{}\n}}",
                     generated.rust
                 )?;
-                format!("__rustia::AotNative::Numeric {{ capture: {:?}, call: {native_module}::compiled_call }}",generated.capture_name)
+                Linked::Numeric(generated.capture_name)
             } else {
-                "__rustia::AotNative::Bytecode".to_owned()
+                Linked::Bytecode
             }
         } else {
-            "__rustia::AotNative::Bytecode".to_owned()
+            Linked::Bytecode
         };
+        let native = linked.descriptor(&native_module);
+        modules.push(Module::new(key, &program, &image, &linked));
 
         let candidates = if key == decl.entry {
             if !matches!(chunk.statements.last(), Some(rustia_parser::Stmt::Return {
@@ -127,7 +133,19 @@ pub(super) fn bundle(
     )?;
     writeln!(code, "pub static {symbol}: __rustia::AotBundle = __rustia::AotBundle::from_generated({:?}, {:?}, {:?}, &__RUSTIA_MODULES_{index});",
         decl.entry, frozen.digest().as_bytes(), graph.digest.as_bytes())?;
-    Ok(())
+    for module in &mut modules {
+        module.set_binding(
+            module.path == decl.entry,
+            direct_targets.contains(&module.path),
+        );
+    }
+    Ok(Bundle {
+        name: decl.name.clone(),
+        entry: decl.entry.clone(),
+        source_sha256: frozen.digest().to_string(),
+        graph_sha256: graph.digest.to_string(),
+        modules,
+    })
 }
 
 fn import_list(
