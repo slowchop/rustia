@@ -1,0 +1,7 @@
+# Compiled corpus observations
+
+[The shard harness](../compiled_corpus.rs) freezes the fixture and its privileged setup, emits all body entries and checks the linked program against its independently compiled interpreter reference.
+
+[values.rs](values.rs) records ordered result values. Raw table traversal preserves cell identity, aliases, cycles and iteration order without calling guest metamethods.
+
+[edge.rs](edge.rs) exercises host and legacy bytecode operations that lack pinned source-corpus witnesses. This control is reported separately from both oracle denominators.

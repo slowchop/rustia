@@ -18,6 +18,9 @@
 - A case selector must match exactly one ID or source path.
 - Oracle status and cross-references are taken from the repository manifest/catalog, not inferred from a pass count.
 
+- [compiled_corpus.rs](compiled_corpus.rs) freezes the frontend Programs, uses the Cargo bundle emitter for every initializer and prototype, and checks a linked shard against a fresh interpreter. [Detail](compiled_corpus/EGM.md)
+- [emit_corpus.rs](emit_corpus.rs) writes a partition's Rust and program images to a caller-selected output directory. The [driver](../../../tools/check-compiled-corpus.py) compiles each shard against the matching conformance crate.
+
 ## Side Effects
 
 The library reads manifests, catalogs, and fixture source from disk and executes guest programs. The binary prints to stdout/stderr; its runner thread uses a 128 MiB stack.

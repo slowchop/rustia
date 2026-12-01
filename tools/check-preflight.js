@@ -22,6 +22,8 @@ assert(plan.every(entry => stages.has(entry.stage)));
 const matches = (command, args) => plan.filter(entry => entry.command === command && JSON.stringify(entry.args) === JSON.stringify(args));
 assert.equal(matches("cargo", ["test", "--locked", "--workspace"]).length, 1);
 assert.equal(matches("cargo", ["run", "--locked", "-p", "rustia-conformance", "--features", "aot-evidence", "--", "--check-aot-coverage", "."])[0].stage, "release");
+assert.equal(matches("python3", ["tools/check-compiled-corpus.py", "--jobs", "2"])[0].stage, "release");
+assert.equal(matches("cargo", ["test", "--locked", "-p", "rustia-conformance", "--features", "compiled-corpus", "--lib", "compiled_corpus"])[0].stage, "release");
 assert.equal(matches("node", ["--test", "bench/memory-protocol.test.js"]).length, 1);
 assert.equal(matches("node", ["tools/check-validated-push.js"]).length, 1);
 assert.equal(matches("cargo", ["test", "--locked", "-p", "rustia-compiler", "--lib"])[0].stage, "quick");

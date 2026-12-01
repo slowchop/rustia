@@ -6,6 +6,8 @@ This directory contains internal Node and shell tools for benchmark validation, 
 
 ## Interface
 
+- [check-compiled-corpus.py](check-compiled-corpus.py) builds production Rust entries in bounded shards, runs both optimizers against independent VM and manifest controls, and writes per-shard logs and an exact-denominator JSON report to the selected scratch directory.
+
 - Release preflight exercises the generated Cargo game's AOT controls and audits the opt-in evidence API in the native facade inventory.
 
 - [check-gameplay-aot.js](./check-gameplay-aot.js) rebuilds a changed Luau helper in an external Cargo game and runs the original and edited source-free packages. It also runs the compiled round initializer and its returned function from a separate executable and requires zero interpreter entries. The release stage runs the feature-gated VM admission tests and native developer integration tests. The facade inventory covers the gameplay feature on native and Wasm. The checks use the configured Cargo target directory and remove their temporary project.

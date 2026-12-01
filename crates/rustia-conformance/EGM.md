@@ -11,6 +11,7 @@ Package metadata: [Cargo.toml](./Cargo.toml).
 - [`src/EGM.md`](./src/EGM.md) documents library and CLI entry points.
 - `run_repository` runs the repository corpus; `run_repository_case` selects one case; `list_repository_pending` lists pending oracle/implementation cases.
 - The optional `aot-evidence` feature adds a strict corpus report which compares both execution modes, inventories the compiler inputs, and checks the packaged baseline.
+- The optional `compiled-corpus` feature emits static Rust shards and checks linked execution, guest results, body entry, instruction clocks and collection counts. [Driver](../../tools/check-compiled-corpus.py)
 - The crate bundles the corpus in its package archive.
 
 ## Invariants
