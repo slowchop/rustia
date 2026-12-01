@@ -6,7 +6,7 @@
 
 ## Interface
 
-- [aot_coverage.rs](aot_coverage.rs) compares the same fixture in independent interpreter-only and AOT-enabled VMs. It inventories initializer and prototype instructions with their post-lowering PCs, distinctly identifies runtime-supplied code, and classifies every manifest row.
+- [aot_coverage.rs](aot_coverage.rs) compares the same fixture in independent interpreter-only and AOT-enabled VMs. It inventories initializer and prototype instructions with their post-lowering PCs, records the harness prelude separately from packaged fixtures and runtime-supplied code, and includes the manifest's exact expectations in the input digest.
 - `run_repository` returns fixture and oracle-status counts.
 - `run_repository_with_experimental_o2` runs fixtures with explicit compiler rewrite options.
 - `run_repository_case` runs a unique fixture selector; `list_repository_pending` returns pending cases.

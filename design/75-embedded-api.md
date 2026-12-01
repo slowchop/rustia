@@ -586,10 +586,12 @@ contracts.
 
 Module-resolution ABI v3 lets module code yield inside a guest coroutine. The
 loading continuation retains its code, environment, and pending values until
-the caller resumes it. The cache publishes only after successful completion;
-zero or one return value is allowed. Failures and multiple-result modules are
-not cached. Resolution still runs before every cache lookup, so a host may
-cache expensive source retrieval separately.
+the caller resumes it. The cache publishes only after successful completion
+with zero or one result. Falling off the end of a module returns zero values.
+An explicit `return nil` returns one. A cache hit preserves that count.
+Failures and multiple-result modules leave the cache empty. Resolution still
+runs before every cache lookup, so a host may cache expensive source retrieval
+separately.
 
 Loading ownership belongs to the executing coroutine and cache cohort. A nested
 request for that owner's active identity reports a cycle. A different coroutine
