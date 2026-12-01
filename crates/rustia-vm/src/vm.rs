@@ -66,6 +66,8 @@ use crate::table_operations::{
 };
 use crate::tape::{FunctionTape, TapeComparison, TapeOp};
 use crate::value::{Value, ValueKind};
+#[cfg(feature = "aot-evidence")]
+use crate::{aot_evidence::Executor, AotEvidence, AotExecutionMode};
 use smallvec::SmallVec;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -629,6 +631,8 @@ pub struct Vm {
     host_function_bindings: Vec<HostFunctionBinding>,
     host_object_types: Vec<HostObjectTypeBinding>,
     dynamic_programs: LoadedPrograms,
+    #[cfg(feature = "aot-evidence")]
+    aot_evidence: Option<AotEvidence>,
     module_cohorts: BTreeMap<u32, ModuleCohort>,
     next_module_cohort: u32,
     call_stack: Vec<CallStackFrame>,
@@ -2679,6 +2683,8 @@ impl Vm {
             host_function_bindings: Vec::new(),
             host_object_types: Vec::new(),
             dynamic_programs: LoadedPrograms::default(),
+            #[cfg(feature = "aot-evidence")]
+            aot_evidence: None,
             module_cohorts: BTreeMap::from([(0, ModuleCohort::default())]),
             next_module_cohort: 1,
             call_stack: Vec::new(),
@@ -2799,6 +2805,38 @@ impl Vm {
     #[inline]
     pub const fn settings(&self) -> &VmSettings {
         &self.settings
+    }
+
+    /// Start a fresh host observation interval. This replaces prior evidence.
+    /// Interpreter-only observation suppresses registered generated callbacks.
+    #[cfg(feature = "aot-evidence")]
+    pub fn start_aot_evidence(&mut self, mode: AotExecutionMode) {
+        self.aot_evidence = Some(AotEvidence::new(mode));
+    }
+
+    /// Finish the observation interval and restore ordinary executor selection.
+    #[cfg(feature = "aot-evidence")]
+    pub fn take_aot_evidence(&mut self) -> Option<AotEvidence> {
+        self.aot_evidence.take()
+    }
+
+    #[cfg(feature = "aot-evidence")]
+    fn record_interpreter_entry(&mut self, program: &Program, prototype: Option<u32>) {
+        if let Some(evidence) = &mut self.aot_evidence {
+            evidence.record(program, prototype, Executor::Interpreter);
+        }
+    }
+
+    #[cfg(feature = "aot-evidence")]
+    fn record_loaded_body(&mut self, id: u32, prototype: Option<u32>, executor: Executor) {
+        if let Some(evidence) = &mut self.aot_evidence {
+            let program = &self
+                .dynamic_programs
+                .get(id)
+                .expect("executing loaded program")
+                .program;
+            evidence.record(program, prototype, executor);
+        }
     }
 
     /// Diagnostic-only census of which lane served each numeric array-slot
@@ -4533,6 +4571,10 @@ impl Vm {
                 }
                 (registers, register_cells, varargs, 0usize, Vec::new(), None)
             };
+            // Both fresh frames that passed AOT selection and resumed continuations
+            // enter the interpreter here, before the scalar, tape or HotIR lanes.
+            #[cfg(feature = "aot-evidence")]
+            self.record_interpreter_entry(program, context.prototype);
             // A completed child may have changed shared local cells while the
             // caller's registers were saved. Read them before applying results,
             // matching the ordinary inline call return order.
@@ -5666,6 +5708,8 @@ impl Vm {
                                         registers.len(),
                                         varargs.len(),
                                     );
+                                    #[cfg(feature = "aot-evidence")]
+                                    self.record_interpreter_entry(program, context.prototype);
                                     pc = 0;
                                     continue;
                                 }
@@ -6957,6 +7001,8 @@ impl Vm {
                                             registers.len(),
                                             varargs.len(),
                                         );
+                                        #[cfg(feature = "aot-evidence")]
+                                        self.record_interpreter_entry(program, context.prototype);
                                         pc = 0;
                                         continue;
                                     }
@@ -7075,6 +7121,8 @@ impl Vm {
                                         registers.len(),
                                         varargs.len(),
                                     );
+                                    #[cfg(feature = "aot-evidence")]
+                                    self.record_interpreter_entry(program, context.prototype);
                                     pc = 0;
                                     tail_call_count = 0;
                                     continue;
@@ -11211,6 +11259,8 @@ impl Vm {
         // unlike `try_closure_call_scalar`, which records on the caller's.
         #[cfg(any(test, feature = "executor-diagnostics"))]
         self.record_leaf_call_value_entry(program_id);
+        #[cfg(feature = "aot-evidence")]
+        self.record_loaded_body(program_id, Some(prototype), Executor::Interpreter);
         Ok(Some(leaf_outcome_return_values(outcome)))
     }
 
@@ -11319,6 +11369,12 @@ impl Vm {
         };
         #[cfg(any(test, feature = "executor-diagnostics"))]
         self.record_closure_call_fast_entry(caller_program);
+        #[cfg(feature = "aot-evidence")]
+        self.record_loaded_body(
+            callee_program,
+            Some(callee_prototype),
+            Executor::Interpreter,
+        );
         Ok(Some((outcome, may_attach_local_cells)))
     }
 
@@ -13166,6 +13222,14 @@ impl Vm {
                 let message = self.heap.intern_string_value_bytes(message.as_bytes());
                 return Ok(vec![Value::nil(), message]);
             }
+        };
+        #[cfg(feature = "aot-evidence")]
+        let program = {
+            // Even when a host compiler reuses a cached Program, this input
+            // came from the running guest. Its chunk name is diagnostic only.
+            let mut runtime_input = program;
+            runtime_input.packaged_module = None;
+            runtime_input
         };
         let environment = self.current_thread_environment();
         let module_cohort = self.current_module_cohort();
@@ -30089,6 +30153,24 @@ mod inline_cache_tests {
         assert_eq!(interpreted_loaded.closure_call_prototype_hits, 0);
         assert_eq!(interpreted_loaded.closure_call_fast_entries, 0);
         assert_eq!(interpreted_loaded.closure_call_guard_exits, 0);
+    }
+
+    #[cfg(feature = "aot-evidence")]
+    #[test]
+    fn evidence_counts_guest_leaf_executed_by_an_interpreter_fast_path() {
+        let program = closure_call_loop_program().with_packaged_module("iterator.luau");
+        let mut vm = Vm::new(Profile::ReproducibleStandard);
+        vm.closure_call_mode = ClosureCallTestMode::Force;
+        vm.start_aot_evidence(AotExecutionMode::Enabled);
+        vm.run(&program).unwrap();
+        assert_eq!(vm.dynamic_programs[0].closure_call_fast_entries, 16);
+        let report = vm.take_aot_evidence().unwrap();
+        let (_, counts) = report
+            .bodies()
+            .iter()
+            .find(|(body, _)| body.prototype == Some(0))
+            .unwrap();
+        assert_eq!((counts.interpreted, counts.generated), (16, 0));
     }
 
     #[test]

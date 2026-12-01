@@ -2470,6 +2470,8 @@ dependencies = [
  "rustia-compiler",
  "rustia-parser",
  "rustia-vm",
+ "serde",
+ "serde_json",
  "tempfile",
  "toml_edit",
 ]
