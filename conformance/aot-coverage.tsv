@@ -1,12 +1,13 @@
-format	rustia-aot-corpus-v1
+format	rustia-aot-corpus-v2
 harness-limitedstack	true
 fixtures	default	736
 classification	default	expected-compile-rejection	1
 classification	default	outside-puc51	18
 classification	default	strict-gap/runtime-error	34
 classification	default	strict-gap/valid	683
-input-sha256	default	d183e16cdab2824ff5b953c5bc7662c40ef06db58b6f2f7cd9d0625089ea061d
+input-sha256	default	fb0d97b7af4e62a5440bd7ea29f5de78ba5125beab07e85847e1525153ff8b3e
 packaged-initializers	default	717
+harness-initializers	default	717
 packaged-prototypes	default	2250
 uncalled-packaged-prototypes	default	200
 fixtures-executing-runtime-source	default	17
@@ -17,8 +18,9 @@ classification	reachability-exact	expected-compile-rejection	1
 classification	reachability-exact	outside-puc51	18
 classification	reachability-exact	strict-gap/runtime-error	34
 classification	reachability-exact	strict-gap/valid	683
-input-sha256	reachability-exact	10299e9da8d18e894199b6679d9e6ba3deb29bb02968c80cce1bc199c046cff4
+input-sha256	reachability-exact	f4c2381401c06dac83a2e773510fc8ad2bca4772dc1c40bf4abc1d34eb652ebc
 packaged-initializers	reachability-exact	717
+harness-initializers	reachability-exact	717
 packaged-prototypes	reachability-exact	2250
 uncalled-packaged-prototypes	reachability-exact	200
 fixtures-executing-runtime-source	reachability-exact	17
