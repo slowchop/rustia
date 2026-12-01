@@ -222,7 +222,6 @@ fn rejected_suspension_cleans_loads_before_discarding_frames() {
         Vec::new(),
         BytecodeContinuation::WriteFirst { register: 0 },
         Vec::new(),
-        0,
         CoroutineYield {
             yielded: Vec::new(),
             frames: vec![CoroutineFrame::Require(load)],

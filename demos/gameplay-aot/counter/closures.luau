@@ -58,4 +58,24 @@ local function bind_varargs(...)
     return b, a
 end
 
-return factory, choose, with_prefix, adjusted, nested, invoke_method, receive, descend, separate_cells, bind_varargs
+local function tail(n, inspect)
+    if n == 0 then return inspect() end
+    return tail(n - 1, inspect)
+end
+
+local function tail_without_results(n, inspect)
+    if n == 0 then inspect() return end
+    tail_without_results(n - 1, inspect)
+end
+
+local function protected_round()
+    local count = 0
+    local function bounded()
+        count += 1
+        if count < 3 then return pcall(bounded) end
+        return 7, nil
+    end
+    return bounded, function() return count end
+end
+
+return factory, choose, with_prefix, adjusted, nested, invoke_method, receive, descend, separate_cells, bind_varargs, tail, tail_without_results, protected_round

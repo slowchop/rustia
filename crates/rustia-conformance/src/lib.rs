@@ -1114,6 +1114,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn table_unpack_reserves_slots_for_its_explicit_arguments() {
+        let output = compile_and_run_luau_conformance(
+            br##"
+                local t = table.create(8000, 1)
+                assert(select("#", table.unpack(t, 1, 7997)) == 7997)
+                local ok, message = pcall(table.unpack, t, 1, 7998)
+                assert(not ok and string.find(message, "too many results to unpack"))
+                assert(select("#", table.unpack(t, 3)) == 7998)
+                assert(select("#", table.unpack(t, 1, 2, "ignored")) == 2)
+                assert(select("#", table.unpack(t, 2, 1, "ignored")) == 0)
+                ok, message = pcall(table.unpack, t, 1, 7997, "ignored")
+                return not ok and string.find(message, "too many results to unpack") ~= nil
+            "##,
+            "unpack-boundary",
+            "conformance/fixtures/rustia-only/unpack-boundary.luau",
+            Profile::ReproducibleStandard,
+        )
+        .expect("the guest can catch the stack reservation error");
+        assert_eq!(output.value.as_bool(), Some(true));
+    }
+
+    #[test]
     fn conformance_limitedstack_matches_debug_harness() {
         let output = compile_and_run_luau_conformance(
             b"return limitedstack == true",

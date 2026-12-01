@@ -9,7 +9,7 @@ The [parser inventory](upstream/luau-0.709/README.md#parser-tests), [compiler in
 
 The [corpus acceptance command](README.md#whole-program-aot-coverage) measures final frontend Programs and runs each packaged fixture initializer in independent interpreter-only and AOT-enabled VMs. A fixture's compiled prototype inventory includes uncalled functions. The current installation route executes ordinary chunks through the VM. The [external Cargo controls](../demos/gameplay-aot) link generated V1 functions and verify actual native execution. The separate [linked native corpus](README.md#linked-native-corpus) installs production-generated entries and checks every applicable manifest row against the interpreter and its pinned expectation. The [computed baseline](aot-coverage.tsv) identifies which emitted instructions have corpus witnesses and which strict gaps remain.
 
-The baseline uses the ordinary debug-profile harness, which sets upstream's `limitedstack` global. In an optimized release build that global is absent. On the unchanged interpreter the additional deep-argument recursion check in upstream `calls.luau` fails at line 244. The corpus command reports the oracle mismatch when run in that configuration. Release-profile conformance is tracked in [#174](https://github.com/slowchop/rustia/issues/174).
+The census uses the debug-profile harness, which sets upstream's `limitedstack` global. Release preflight also runs the unmodified upstream `calls.luau` without that global. Its deep vararg case checks stack capacity for native call arguments and expanded results. [Release conformance](https://github.com/slowchop/rustia/issues/174)
 
 ## Current Status
 

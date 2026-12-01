@@ -362,6 +362,7 @@ impl Vm {
             .map_err(|_| Error::new(ErrorKind::OutOfMemory).without_source_location())?;
         let environment = self.current_environment()?;
         self.call_stack.push(CallStackFrame {
+            thread_stack_top: self.current_thread_stack_top(),
             instruction: None,
             program: Some(program_id),
             function: None,
@@ -400,6 +401,7 @@ impl Vm {
             .map_err(|_| Error::new(ErrorKind::OutOfMemory).without_source_location())?;
         let environment = self.current_environment()?;
         self.call_stack.push(CallStackFrame {
+            thread_stack_top: self.current_thread_stack_top(),
             instruction: None,
             program: None,
             function: None,
@@ -605,6 +607,7 @@ impl Vm {
                 prototype: frame.prototype,
             },
             Some(ResumedFunctionState {
+                thread_stack_top: frame.thread_stack_top,
                 pc: frame.pc,
                 registers: frame.registers,
                 register_cells: frame.register_cells,
@@ -614,7 +617,6 @@ impl Vm {
                 resume_results: results,
                 resume_error: error,
                 stackless_self_calls: frame.stackless_self_calls,
-                tail_call_count: frame.tail_call_count,
             }),
             fuel,
         )
@@ -633,7 +635,6 @@ impl Vm {
         pending_return_prefixes: Vec<Value>,
         continuation: BytecodeContinuation,
         stackless_self_calls: Vec<StacklessSelfCallFrame>,
-        tail_call_count: usize,
         mut request: DeferredBytecodeCall,
     ) -> VmFlowResult<ReturnValues> {
         self.mutate_last_call_stack_frame(|frame| {
@@ -663,7 +664,6 @@ impl Vm {
             pending_return_prefixes,
             continuation,
             stackless_self_calls,
-            tail_call_count,
             CoroutineYield {
                 yielded: Vec::new(),
                 frames: std::mem::take(&mut request.callers),
@@ -691,7 +691,6 @@ impl Vm {
         pending_return_prefixes: Vec<Value>,
         state: ExpandedCallState,
         stackless_self_calls: Vec<StacklessSelfCallFrame>,
-        tail_call_count: usize,
         callee: Value,
         args: Vec<Value>,
     ) -> VmFlowResult<ReturnValues> {
@@ -710,6 +709,7 @@ impl Vm {
         let depth = state.depth;
         let call_site = state.call_site.clone();
         let caller = SuspendedBytecodeFrameStorage::try_new(SuspendedBytecodeFrame {
+            thread_stack_top: self.current_thread_stack_top(),
             program_id,
             prototype: context.prototype,
             current_function: context.current_function,
@@ -726,7 +726,6 @@ impl Vm {
             pending_return_prefixes,
             continuation: BytecodeContinuation::ExpandedCalls(state),
             stackless_self_calls,
-            tail_call_count,
         })?;
         let mut callers = Vec::new();
         callers
