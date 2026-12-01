@@ -36,6 +36,11 @@ root = "counter"
 entry = "closures.luau"
 mode = "strict-chunk"
 
+[package.metadata.rustia.bundles.suspension]
+root = "counter"
+entry = "suspension.luau"
+mode = "strict-chunk"
+
 [package.metadata.rustia.bundles.data]
 root = "counter"
 entry = "data.luau"

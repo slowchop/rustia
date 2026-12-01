@@ -8,6 +8,8 @@ A standalone, unpublished Cargo game using the public build and runtime APIs. [C
 
 The `round` strict bundle and [chunk host](src/chunk_main.rs) exercise compiled initialization, calls, loops and multiple live results. The package check also runs this binary without script inputs and requires generated execution throughout the round. The strict [closure bundle](counter/closures.luau) and its [downstream test](tests/closure_calls.rs) exercise untyped calls, environments, cells, coroutine suspension, result adjustment and recursion limits across generated and interpreter-only runs.
 
+The [suspension bundle](counter/suspension.luau) and [tests](tests/suspension.rs) check resumed guest frames, host effects, errors and calls through runtime-compiled source in two independent VMs.
+
 The [data fixture](counter/data.luau) checks table identity, mutation, metamethods and iterator suspension in strict chunk mode. The [data tests](src/data_tests.rs) compare the public generated and interpreter-only execution modes. The [library fixture](counter/library.luau) and [public API test](tests/library_operations.rs) check math, binary strings, buffers, vectors, a sort comparator and userdata metamethods, including their guest-visible side effects.
 
 [Module fixtures](modules/EGM.md) exercise computed selection and installation-scoped dependencies. The package check launches a separate executable that runs two VMs and their selected initializers after its source directory is removed.
