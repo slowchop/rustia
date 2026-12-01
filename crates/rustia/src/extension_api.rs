@@ -369,7 +369,9 @@ impl RustiaBuilder {
 
     /// Make a generated bundle's immutable modules available to its own imports.
     /// Register custom module resolution first if the application also serves other
-    /// sources. Separate bundles use distinct module identities.
+    /// sources. A computed relative request can select a declared package module.
+    /// Unmatched requests pass to the previously registered resolver. Each bundle
+    /// configuration has a distinct resolver identity and uses the VM's module cache.
     #[cfg(feature = "aot")]
     pub fn aot_bundle(mut self, bundle: &'static crate::AotBundle) -> Self {
         self.settings.module_resolver = Some(bundle.resolver(self.settings.module_resolver.take()));

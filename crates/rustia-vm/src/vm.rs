@@ -25,6 +25,7 @@ use native_continuations::NativeFrameStorage;
 mod program_entry;
 mod require;
 mod scoped_host;
+mod table_instructions;
 pub use captures::{CaptureStorage, FunctionInspection, InspectedFunctionKind, RetainedCapture};
 use host_objects::HostObjectTypeBinding;
 use require::{try_clone_module_load, try_clone_module_loads, ModuleLoad, SuspendedRequireFrame};
@@ -2472,7 +2473,6 @@ struct SuspendedBytecodeFrame {
     pending_return_prefixes: Vec<Value>,
     continuation: BytecodeContinuation,
     stackless_self_calls: Vec<StacklessSelfCallFrame>,
-    tail_call_count: usize,
 }
 
 /// One suspended frame behind fallibly allocated storage.
@@ -2536,11 +2536,11 @@ struct ResumedFunctionState {
     resume_results: Vec<Value>,
     resume_error: Option<Error>,
     stackless_self_calls: Vec<StacklessSelfCallFrame>,
-    tail_call_count: usize,
 }
 
 #[derive(Clone)]
 struct StacklessSelfCallFrame {
+    caller_depth: usize,
     thread_stack_top: usize,
     pc: usize,
     registers: RegisterValues,
@@ -2548,7 +2548,6 @@ struct StacklessSelfCallFrame {
     varargs: Vec<Value>,
     pending_return_prefixes: Vec<Value>,
     continuation: BytecodeContinuation,
-    tail_call_count: usize,
     root_mark: usize,
     debug_mark: StacklessDebugMark,
     debug_frame: StacklessDebugFrame,
@@ -2579,10 +2578,6 @@ enum BytecodeContinuation {
         register: u8,
     },
     WriteFixed {
-        base: usize,
-        count: usize,
-    },
-    PCallWriteFixed {
         base: usize,
         count: usize,
     },
@@ -4515,7 +4510,7 @@ impl Vm {
         program_id: Option<u32>,
         function: &crate::bytecode::Function,
         args: &[Value],
-        context: FunctionCallContext<'_>,
+        mut context: FunctionCallContext<'_>,
         resumed: Option<ResumedFunctionState>,
         fuel: &mut Execution<'_>,
     ) -> VmFlowResult<ReturnValues> {
@@ -4588,9 +4583,7 @@ impl Vm {
             let allow_stackless_self_calls = resumed.is_none();
             let mut resumed = resumed;
             let mut resumed_error = resumed.as_mut().and_then(|state| state.resume_error.take());
-            let stackless_recursion_limit = self.stackless_recursion_limit();
             let mut stackless_self_calls;
-            let mut tail_call_count;
             let (
                 mut registers,
                 mut register_cells,
@@ -4600,7 +4593,6 @@ impl Vm {
                 mut resumed_continuation,
             ) = if let Some(resumed) = resumed {
                 stackless_self_calls = resumed.stackless_self_calls;
-                tail_call_count = resumed.tail_call_count;
                 (
                     resumed.registers,
                     resumed.register_cells,
@@ -4611,7 +4603,6 @@ impl Vm {
                 )
             } else {
                 stackless_self_calls = Vec::new();
-                tail_call_count = 0usize;
                 let mut registers = RegisterValues::new();
                 registers.resize(function.max_registers, Value::nil());
                 let mut register_cells = RegisterCells::new();
@@ -4646,7 +4637,7 @@ impl Vm {
                 let body = self.enabled_generated_body(program, context.prototype)?;
                 // A continuation suspended in the interpreter can have compressed
                 // self-calls to unwind there if the host changes observation modes.
-                (stackless_self_calls.is_empty() && tail_call_count == 0).then_some((id, body))
+                stackless_self_calls.is_empty().then_some((id, body))
             });
             #[cfg(feature = "aot-evidence")]
             if generated.is_none() {
@@ -4666,6 +4657,7 @@ impl Vm {
                             return Ok(VmFlow::Return(returned));
                         };
                         let StacklessSelfCallFrame {
+                            caller_depth,
                             thread_stack_top,
                             pc: frame_pc,
                             registers: frame_registers,
@@ -4673,18 +4665,17 @@ impl Vm {
                             varargs: frame_varargs,
                             pending_return_prefixes: frame_pending_return_prefixes,
                             continuation,
-                            tail_call_count: frame_tail_call_count,
                             root_mark,
                             debug_mark,
                             debug_frame: _,
                         } = frame;
+                        context.depth = caller_depth;
                         self.set_thread_stack_top(thread_stack_top);
                         pc = frame_pc;
                         registers = frame_registers;
                         register_cells = frame_register_cells;
                         varargs = frame_varargs;
                         pending_return_prefixes = frame_pending_return_prefixes;
-                        tail_call_count = frame_tail_call_count;
                         self.truncate_stackless_self_call_debug_frames(debug_mark);
                         self.update_current_gc_roots(
                             &registers,
@@ -4720,83 +4711,8 @@ impl Vm {
                 }};
             }
 
-            macro_rules! unwind_stackless_error {
-                ($error:expr) => {{
-                    let error = attach_existing_instruction_source(program, function, $error);
-                    let error =
-                        self.capture_host_diagnostic(error, program_id, program, function, None);
-                    if error_is_uncatchable(&error, fuel) {
-                        return Err(error);
-                    }
-                    let mut error = Some(error);
-                    let mut caught = false;
-                    while let Some(frame) = stackless_self_calls.pop() {
-                        let StacklessSelfCallFrame {
-                            thread_stack_top,
-                            pc: frame_pc,
-                            registers: frame_registers,
-                            register_cells: frame_register_cells,
-                            varargs: frame_varargs,
-                            pending_return_prefixes: frame_pending_return_prefixes,
-                            continuation,
-                            tail_call_count: frame_tail_call_count,
-                            root_mark,
-                            debug_mark,
-                            debug_frame: _,
-                        } = frame;
-                        self.set_thread_stack_top(thread_stack_top);
-                        match continuation {
-                            BytecodeContinuation::PCallWriteFixed { base, count } => {
-                                pc = frame_pc;
-                                registers = frame_registers;
-                                register_cells = frame_register_cells;
-                                varargs = frame_varargs;
-                                pending_return_prefixes = frame_pending_return_prefixes;
-                                tail_call_count = frame_tail_call_count;
-                                self.truncate_stackless_self_call_debug_frames(debug_mark);
-                                self.update_current_gc_roots(
-                                    &registers,
-                                    &register_cells,
-                                    &varargs,
-                                    &pending_return_prefixes,
-                                );
-                                self.last_error_traceback = None;
-                                self.mark_control_memory_dirty();
-                                let error_value =
-                                    self.error_object(error.take().ok_or_else(|| {
-                                        Error::new(ErrorKind::InvalidProgram {
-                                            reason: "missing stackless protected-call error",
-                                        })
-                                    })?);
-                                write_call_results(
-                                    &mut registers,
-                                    base,
-                                    count,
-                                    &[Value::boolean(false), error_value],
-                                )?;
-                                self.truncate_stackless_self_call_roots(root_mark);
-                                caught = true;
-                                break;
-                            }
-                            _ => {
-                                self.truncate_stackless_self_call_debug_frames(debug_mark);
-                                self.truncate_stackless_self_call_roots(root_mark);
-                            }
-                        }
-                    }
-                    if !caught {
-                        return Err(error.ok_or_else(|| {
-                            Error::new(ErrorKind::InvalidProgram {
-                                reason: "missing propagated stackless error",
-                            })
-                        })?);
-                    }
-                }};
-            }
-
             'run_function_loop: loop {
                 if let Some(error) = resumed_error.take() {
-                    resumed_continuation = None;
                     // A transferred call failed after its opcode returned. Apply
                     // the same source boundary as the synchronous opcode path.
                     let stopped_pc = pc.saturating_sub(1);
@@ -4808,7 +4724,7 @@ impl Vm {
                         function,
                         Some(stopped_pc),
                     );
-                    unwind_stackless_error!(error);
+                    return Err(error);
                 }
                 if let Some((continuation, resume_results)) = resumed_continuation.take() {
                     // Deferred and yielded calls resume before fetching another
@@ -4842,8 +4758,7 @@ impl Vm {
                                         pc.saturating_sub(1),
                                         error,
                                     );
-                                    unwind_stackless_error!(error);
-                                    continue 'run_function_loop;
+                                    return Err(error);
                                 }
                             };
                             if let CallIteratorStep::Complete(advanced) = step {
@@ -4857,7 +4772,7 @@ impl Vm {
                                                 pc.saturating_sub(1),
                                                 error,
                                             );
-                                            unwind_stackless_error!(error);
+                                            return Err(error);
                                         }
                                     }
                                 }
@@ -4884,8 +4799,7 @@ impl Vm {
                                         pc.saturating_sub(1),
                                         error,
                                     );
-                                    unwind_stackless_error!(error);
-                                    continue 'run_function_loop;
+                                    return Err(error);
                                 }
                             };
                             match step {
@@ -4901,7 +4815,6 @@ impl Vm {
                                         std::mem::take(&mut pending_return_prefixes),
                                         next,
                                         std::mem::take(&mut stackless_self_calls),
-                                        tail_call_count,
                                         request,
                                     );
                                 }
@@ -4916,7 +4829,6 @@ impl Vm {
                                         std::mem::take(&mut pending_return_prefixes),
                                         next,
                                         std::mem::take(&mut stackless_self_calls),
-                                        tail_call_count,
                                         suspension,
                                     );
                                 }
@@ -4962,7 +4874,6 @@ impl Vm {
                                         std::mem::take(&mut pending_return_prefixes),
                                         BytecodeContinuation::Import { register, state },
                                         std::mem::take(&mut stackless_self_calls),
-                                        tail_call_count,
                                         request,
                                     );
                                 }
@@ -4981,8 +4892,7 @@ impl Vm {
                                     (BytecodeContinuation::WriteFirst { register }, results)
                                 }
                                 Err(error) => {
-                                    unwind_stackless_error!(error);
-                                    continue 'run_function_loop;
+                                    return Err(error);
                                 }
                             }
                         }
@@ -5010,7 +4920,6 @@ impl Vm {
                                         std::mem::take(&mut pending_return_prefixes),
                                         state,
                                         std::mem::take(&mut stackless_self_calls),
-                                        tail_call_count,
                                         callee,
                                         args,
                                     );
@@ -5027,7 +4936,6 @@ impl Vm {
                                         std::mem::take(&mut pending_return_prefixes),
                                         BytecodeContinuation::ExpandedCalls(state),
                                         std::mem::take(&mut stackless_self_calls),
-                                        tail_call_count,
                                         request,
                                     );
                                 }
@@ -5042,7 +4950,6 @@ impl Vm {
                                         std::mem::take(&mut pending_return_prefixes),
                                         BytecodeContinuation::ExpandedCalls(state),
                                         std::mem::take(&mut stackless_self_calls),
-                                        tail_call_count,
                                         suspension,
                                     );
                                 }
@@ -5063,14 +4970,13 @@ impl Vm {
                                             )?;
                                         }
                                         Err(error) => {
-                                            unwind_stackless_error!(error);
+                                            return Err(error);
                                         }
                                     }
                                     continue 'run_function_loop;
                                 }
                                 Err(error) => {
-                                    unwind_stackless_error!(error);
-                                    continue 'run_function_loop;
+                                    return Err(error);
                                 }
                             }
                         }
@@ -5094,8 +5000,7 @@ impl Vm {
                         }
                         Ok(None) => {}
                         Err(error) => {
-                            unwind_stackless_error!(error);
-                            continue 'run_function_loop;
+                            return Err(error);
                         }
                     }
                 }
@@ -5282,7 +5187,7 @@ impl Vm {
                                 &registers,
                                 &register_cells,
                                 &varargs,
-                                context.depth.saturating_add(stackless_self_calls.len()),
+                                context.depth,
                                 call_site,
                             )
                             .map_err(|e| attach_instruction_source(program, function, pc - 1, e))?;
@@ -5304,7 +5209,6 @@ impl Vm {
                                         std::mem::take(&mut pending_return_prefixes),
                                         state,
                                         std::mem::take(&mut stackless_self_calls),
-                                        tail_call_count,
                                         callee,
                                         args,
                                     );
@@ -5321,7 +5225,6 @@ impl Vm {
                                         std::mem::take(&mut pending_return_prefixes),
                                         BytecodeContinuation::ExpandedCalls(state),
                                         std::mem::take(&mut stackless_self_calls),
-                                        tail_call_count,
                                         request,
                                     );
                                 }
@@ -5336,7 +5239,6 @@ impl Vm {
                                         std::mem::take(&mut pending_return_prefixes),
                                         BytecodeContinuation::ExpandedCalls(state),
                                         std::mem::take(&mut stackless_self_calls),
-                                        tail_call_count,
                                         suspension,
                                     );
                                 }
@@ -5420,7 +5322,6 @@ impl Vm {
                                             std::mem::take(&mut pending_return_prefixes),
                                             BytecodeContinuation::Import { register, state },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -5461,7 +5362,6 @@ impl Vm {
                                                 register: instruction.a,
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -5501,7 +5401,6 @@ impl Vm {
                                         std::mem::take(&mut pending_return_prefixes),
                                         BytecodeContinuation::Discard,
                                         std::mem::take(&mut stackless_self_calls),
-                                        tail_call_count,
                                         request,
                                     );
                                 }
@@ -5629,7 +5528,6 @@ impl Vm {
                                                 register: instruction.a,
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -5661,7 +5559,6 @@ impl Vm {
                                                 register: instruction.a,
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -5697,7 +5594,6 @@ impl Vm {
                                                 register: instruction.a,
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -5786,10 +5682,9 @@ impl Vm {
                                 }
                                 let (args_start, argc) = unpack_return_call_aux(instruction.aux)
                                     .map_err(|e| e.at_pc(pc - 1))?;
-                                let callee =
-                                    get_register(&registers, instruction.c).map_err(|e| {
-                                        attach_instruction_source(program, function, pc - 1, e)
-                                    })?;
+                                get_register(&registers, instruction.c).map_err(|e| {
+                                    attach_instruction_source(program, function, pc - 1, e)
+                                })?;
                                 let args_start = usize::from(args_start);
                                 let args_end =
                                     args_start.checked_add(usize::from(argc)).ok_or_else(|| {
@@ -5804,88 +5699,6 @@ impl Vm {
                                         max: registers.len(),
                                     })
                                     .at_pc(pc - 1));
-                                }
-                                let current_function =
-                                    context.current_function.and_then(Value::as_function);
-                                if prefix_count == 0
-                                    && usize::from(argc) == 1
-                                    && self.value_is_native_function(callee, NativeFunction::PCall)
-                                    && current_function.is_some()
-                                    && get_register(
-                                        &registers,
-                                        u8::try_from(args_start).map_err(|_| {
-                                            Error::new(ErrorKind::InvalidProgram {
-                                                reason:
-                                                    "tail call argument register index overflow",
-                                            })
-                                            .at_pc(pc - 1)
-                                        })?,
-                                    )
-                                    .map_err(|e| e.at_pc(pc - 1))?
-                                    .as_function()
-                                        == current_function
-                                {
-                                    let result_count = (stackless_recursion_limit
-                                        .saturating_sub(context.depth)
-                                        / 2)
-                                    .max(2);
-                                    let mut results = Vec::with_capacity(result_count);
-                                    results.resize(result_count - 2, Value::boolean(true));
-                                    results.push(Value::boolean(false));
-                                    let error = attach_instruction_source(
-                                        program,
-                                        function,
-                                        pc - 1,
-                                        self.recursion_limit_error(),
-                                    );
-                                    if error_is_uncatchable(&error, fuel) {
-                                        return Err(error);
-                                    }
-                                    let error = self.error_object(error);
-                                    results.push(error);
-                                    return Ok(VmFlow::Return(finish_function_results(
-                                        &mut pending_return_prefixes,
-                                        results,
-                                    )));
-                                }
-                                if current_function.is_some()
-                                    && current_function == callee.as_function()
-                                {
-                                    tail_call_count = tail_call_count.saturating_add(1);
-                                    if self.recursion_depth_exceeded(
-                                        context.depth.saturating_add(tail_call_count),
-                                    ) {
-                                        return Err(attach_instruction_source(
-                                            program,
-                                            function,
-                                            pc - 1,
-                                            self.recursion_limit_error(),
-                                        ));
-                                    }
-                                    if prefix_count > 0 {
-                                        pending_return_prefixes.extend_from_slice(
-                                            &registers[prefix_first..prefix_end],
-                                        );
-                                    }
-                                    let tail_args = registers[args_start..args_end].to_vec();
-                                    reset_current_function_frame(
-                                        function,
-                                        &mut registers,
-                                        &mut register_cells,
-                                        &mut varargs,
-                                        &tail_args,
-                                    )
-                                    .map_err(|e| {
-                                        attach_instruction_source(program, function, pc - 1, e)
-                                    })?;
-                                    self.enter_stackless_thread_frame(
-                                        registers.len(),
-                                        varargs.len(),
-                                    );
-                                    #[cfg(feature = "aot-evidence")]
-                                    self.record_interpreter_entry(program, context.prototype);
-                                    pc = 0;
-                                    continue;
                                 }
                                 let synthetic_call = Instruction::with_aux(
                                     Opcode::Call,
@@ -5929,7 +5742,6 @@ impl Vm {
                                             std::mem::take(&mut pending_return_prefixes),
                                             continuation,
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -5948,7 +5760,6 @@ impl Vm {
                                             std::mem::take(&mut pending_return_prefixes),
                                             continuation,
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             suspension,
                                         );
                                     }
@@ -6014,7 +5825,6 @@ impl Vm {
                                                 invert,
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -6067,7 +5877,6 @@ impl Vm {
                                                 register: instruction.a,
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -6143,47 +5952,7 @@ impl Vm {
                                     })?;
                             }
                             Opcode::NewArray => {
-                                let first = instruction.b as usize;
-                                let len = instruction.c as usize;
-                                let end = first.checked_add(len).ok_or_else(|| {
-                                    Error::new(ErrorKind::InvalidProgram {
-                                        reason: "array literal register window overflow",
-                                    })
-                                    .at_pc(pc - 1)
-                                })?;
-                                if end > registers.len() {
-                                    return Err(Error::new(ErrorKind::RegisterOutOfBounds {
-                                        register: end,
-                                        max: registers.len(),
-                                    })
-                                    .at_pc(pc - 1));
-                                }
-                                // `compile_table_to` carries the constructor's
-                                // hash-field count in aux; only the PUC layout
-                                // consumes the pre-sizing hint.
-                                let table = if self.profile.is_puc51_compat() {
-                                    let hash_size =
-                                        usize::try_from(instruction.aux).map_err(|_| {
-                                            Error::new(ErrorKind::InvalidProgram {
-                                                reason: "negative table constructor hash hint",
-                                            })
-                                            .at_pc(pc - 1)
-                                        })?;
-                                    let values = &registers[first..end];
-                                    self.ensure_memory_growth(
-                                        VmCell::puc_table_live_bytes(values.len(), hash_size),
-                                        values,
-                                    )
-                                    .map_err(|error| error.at_pc(pc - 1))?;
-                                    self.heap
-                                        .try_alloc_puc_table_from_parts(values.to_vec(), hash_size)
-                                        .ok_or_else(|| {
-                                            Error::new(ErrorKind::OutOfMemory).at_pc(pc - 1)
-                                        })?
-                                } else {
-                                    self.heap.alloc_array_table(&registers[first..end])
-                                };
-                                set_register(&mut registers, instruction.a, Value::table(table))
+                                self.construct_table(&mut registers, instruction)
                                     .map_err(|e| e.at_pc(pc - 1))?;
                             }
                             Opcode::IpairsPrep => {
@@ -6270,7 +6039,6 @@ impl Vm {
                                             std::mem::take(&mut pending_return_prefixes),
                                             continuation,
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -6296,7 +6064,6 @@ impl Vm {
                                             std::mem::take(&mut pending_return_prefixes),
                                             continuation,
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             suspension,
                                         );
                                     }
@@ -6342,7 +6109,6 @@ impl Vm {
                                             std::mem::take(&mut pending_return_prefixes),
                                             continuation,
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -6368,7 +6134,6 @@ impl Vm {
                                             std::mem::take(&mut pending_return_prefixes),
                                             continuation,
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             suspension,
                                         );
                                     }
@@ -6399,7 +6164,6 @@ impl Vm {
                                             std::mem::take(&mut pending_return_prefixes),
                                             BytecodeContinuation::IteratorPrepare { instruction },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -6434,7 +6198,6 @@ impl Vm {
                                             std::mem::take(&mut pending_return_prefixes),
                                             continuation,
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -6461,7 +6224,6 @@ impl Vm {
                                             std::mem::take(&mut pending_return_prefixes),
                                             continuation,
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             suspension,
                                         );
                                     }
@@ -6508,7 +6270,6 @@ impl Vm {
                                             std::mem::take(&mut pending_return_prefixes),
                                             continuation,
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -6535,7 +6296,6 @@ impl Vm {
                                             std::mem::take(&mut pending_return_prefixes),
                                             continuation,
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             suspension,
                                         );
                                     }
@@ -6563,7 +6323,6 @@ impl Vm {
                                                 register: instruction.a,
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -6609,7 +6368,6 @@ impl Vm {
                                                 register: instruction.a,
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -6624,27 +6382,16 @@ impl Vm {
                                         attach_instruction_source(program, function, pc - 1, e)
                                     })?;
                                 let key = self
-                                    .instruction_string_key_value(
+                                    .load_table_key(
                                         program,
                                         program_id,
-                                        instruction.aux,
-                                        "negative table-key constant index",
-                                        "table-key constant must be a string",
+                                        instruction,
+                                        object,
+                                        &mut registers,
                                     )
                                     .map_err(|e| {
                                         attach_instruction_source(program, function, pc - 1, e)
                                     })?;
-                                let key = self.canonicalize_existing_string_key(
-                                    program_id,
-                                    instruction.aux,
-                                    key,
-                                );
-                                self.advance_fused_instruction_steps_with_root(1, object)?;
-                                if instruction.c != 0 {
-                                    set_register(&mut registers, instruction.c, key).map_err(
-                                        |e| attach_instruction_source(program, function, pc - 1, e),
-                                    )?;
-                                }
                                 let value = self
                                     .get_index_value_with_inline_cache_step(
                                         program,
@@ -6675,7 +6422,6 @@ impl Vm {
                                                 register: instruction.a,
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -6739,7 +6485,6 @@ impl Vm {
                                                 check: instruction.c == 1,
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -6820,7 +6565,6 @@ impl Vm {
                                         std::mem::take(&mut pending_return_prefixes),
                                         BytecodeContinuation::Discard,
                                         std::mem::take(&mut stackless_self_calls),
-                                        tail_call_count,
                                         request,
                                     );
                                 }
@@ -6841,43 +6585,17 @@ impl Vm {
                                     get_register(&registers, instruction.b).map_err(|e| {
                                         attach_instruction_source(program, function, pc - 1, e)
                                     })?;
-                                let expected_key = self
-                                    .instruction_string_key_value(
+                                let key = self
+                                    .store_table_key(
                                         program,
                                         program_id,
                                         instruction.aux,
-                                        "negative table-key constant index",
-                                        "table-key constant must be a string",
+                                        object,
+                                        preloaded_key,
                                     )
                                     .map_err(|e| {
                                         attach_instruction_source(program, function, pc - 1, e)
                                     })?;
-                                let key = if let Some(preloaded_key) = preloaded_key {
-                                    let matches = self
-                                        .raw_equal_values(preloaded_key, expected_key)
-                                        .map_err(|e| {
-                                            attach_instruction_source(program, function, pc - 1, e)
-                                        })?;
-                                    if !matches {
-                                        return Err(attach_instruction_source(
-                                            program,
-                                            function,
-                                            pc - 1,
-                                            Error::new(ErrorKind::InvalidProgram {
-                                                reason: "preloaded table-key register does not match the constant",
-                                            }),
-                                        ));
-                                    }
-                                    expected_key
-                                } else {
-                                    self.advance_fused_instruction_steps_with_root(1, object)?;
-                                    expected_key
-                                };
-                                let key = self.canonicalize_existing_string_key(
-                                    program_id,
-                                    instruction.aux,
-                                    key,
-                                );
                                 let step = self
                                     .set_index_value_with_inline_cache_step(
                                         program,
@@ -6905,7 +6623,6 @@ impl Vm {
                                         std::mem::take(&mut pending_return_prefixes),
                                         BytecodeContinuation::Discard,
                                         std::mem::take(&mut stackless_self_calls),
-                                        tail_call_count,
                                         request,
                                     );
                                 }
@@ -7112,75 +6829,6 @@ impl Vm {
                                     .map_err(|e| e.at_pc(pc - 1))?;
                             }
                             Opcode::Call | Opcode::FastCall => {
-                                if empty_return_follows(function, pc) {
-                                    let callee =
-                                        get_register(&registers, instruction.b).map_err(|e| {
-                                            attach_instruction_source(program, function, pc - 1, e)
-                                        })?;
-                                    let current_function =
-                                        context.current_function.and_then(Value::as_function);
-                                    if allow_stackless_self_calls
-                                        && current_function.is_some()
-                                        && current_function == callee.as_function()
-                                    {
-                                        tail_call_count = tail_call_count.saturating_add(1);
-                                        if self.recursion_depth_exceeded(
-                                            context.depth.saturating_add(tail_call_count),
-                                        ) {
-                                            return Err(attach_instruction_source(
-                                                program,
-                                                function,
-                                                pc - 1,
-                                                self.recursion_limit_error(),
-                                            ));
-                                        }
-                                        if instruction.aux < 0
-                                            || instruction.aux > i32::from(u8::MAX)
-                                        {
-                                            return Err(Error::new(ErrorKind::InvalidProgram {
-                                                reason: "invalid function call arity",
-                                            })
-                                            .at_pc(pc - 1));
-                                        }
-                                        let args_start = usize::from(instruction.c);
-                                        let args_end = args_start
-                                            .checked_add(instruction.aux as usize)
-                                            .ok_or_else(|| {
-                                                Error::new(ErrorKind::InvalidProgram {
-                                                    reason: "function argument window overflow",
-                                                })
-                                                .at_pc(pc - 1)
-                                            })?;
-                                        if args_end > registers.len() {
-                                            return Err(Error::new(
-                                                ErrorKind::RegisterOutOfBounds {
-                                                    register: args_end,
-                                                    max: registers.len(),
-                                                },
-                                            )
-                                            .at_pc(pc - 1));
-                                        }
-                                        let tail_args = registers[args_start..args_end].to_vec();
-                                        reset_current_function_frame(
-                                            function,
-                                            &mut registers,
-                                            &mut register_cells,
-                                            &mut varargs,
-                                            &tail_args,
-                                        )
-                                        .map_err(|e| {
-                                            attach_instruction_source(program, function, pc - 1, e)
-                                        })?;
-                                        self.enter_stackless_thread_frame(
-                                            registers.len(),
-                                            varargs.len(),
-                                        );
-                                        #[cfg(feature = "aot-evidence")]
-                                        self.record_interpreter_entry(program, context.prototype);
-                                        pc = 0;
-                                        continue;
-                                    }
-                                }
                                 let callee =
                                     get_register(&registers, instruction.b).map_err(|e| {
                                         attach_instruction_source(program, function, pc - 1, e)
@@ -7213,10 +6861,7 @@ impl Vm {
                                         })
                                         .at_pc(pc - 1));
                                     }
-                                    let next_depth = context
-                                        .depth
-                                        .saturating_add(stackless_self_calls.len())
-                                        .saturating_add(1);
+                                    let next_depth = context.depth.saturating_add(1);
                                     if self.recursion_depth_exceeded(next_depth) {
                                         return Err(attach_instruction_source(
                                             program,
@@ -7244,6 +6889,7 @@ impl Vm {
                                     let debug_mark =
                                         self.push_stackless_self_call_debug_frame(&debug_frame);
                                     let frame = StacklessSelfCallFrame {
+                                        caller_depth: context.depth,
                                         thread_stack_top: self.current_thread_stack_top(),
                                         pc,
                                         registers: std::mem::take(&mut registers),
@@ -7253,12 +6899,12 @@ impl Vm {
                                             &mut pending_return_prefixes,
                                         ),
                                         continuation,
-                                        tail_call_count,
                                         root_mark,
                                         debug_mark,
                                         debug_frame,
                                     };
                                     stackless_self_calls.push(frame);
+                                    context.depth = next_depth;
                                     registers = RegisterValues::new();
                                     registers.resize(function.max_registers, Value::nil());
                                     register_cells = RegisterCells::new();
@@ -7298,7 +6944,6 @@ impl Vm {
                                     #[cfg(feature = "aot-evidence")]
                                     self.record_interpreter_entry(program, context.prototype);
                                     pc = 0;
-                                    tail_call_count = 0;
                                     continue;
                                 }
                                 if instruction.op == Opcode::FastCall {
@@ -7391,7 +7036,6 @@ impl Vm {
                                                 register: instruction.a,
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -7409,7 +7053,6 @@ impl Vm {
                                                 register: instruction.a,
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             suspension,
                                         );
                                     }
@@ -7423,151 +7066,6 @@ impl Vm {
                             Opcode::CallMulti => {
                                 let call_site =
                                     instruction_source_location(program, function, pc - 1);
-                                let base = usize::from(instruction.a);
-                                let argc = usize::from(instruction.b);
-                                let result_count = usize::from(instruction.c);
-                                let args_start = base.checked_add(1).ok_or_else(|| {
-                                    Error::new(ErrorKind::InvalidProgram {
-                                        reason: "function argument window overflow",
-                                    })
-                                    .at_pc(pc - 1)
-                                })?;
-                                let args_end = args_start.checked_add(argc).ok_or_else(|| {
-                                    Error::new(ErrorKind::InvalidProgram {
-                                        reason: "function argument window overflow",
-                                    })
-                                    .at_pc(pc - 1)
-                                })?;
-                                let results_end =
-                                    base.checked_add(result_count).ok_or_else(|| {
-                                        Error::new(ErrorKind::InvalidProgram {
-                                            reason: "function result window overflow",
-                                        })
-                                        .at_pc(pc - 1)
-                                    })?;
-                                if args_end.max(results_end) > registers.len() {
-                                    return Err(Error::new(ErrorKind::RegisterOutOfBounds {
-                                        register: args_end.max(results_end),
-                                        max: registers.len(),
-                                    })
-                                    .at_pc(pc - 1));
-                                }
-                                let callee =
-                                    get_register(&registers, instruction.a).map_err(|e| {
-                                        attach_instruction_source(program, function, pc - 1, e)
-                                    })?;
-                                let protected_callee = registers
-                                    .get(args_start)
-                                    .copied()
-                                    .unwrap_or_else(Value::nil);
-                                let current_function =
-                                    context.current_function.and_then(Value::as_function);
-                                if allow_stackless_self_calls
-                                    && self.value_is_native_function(callee, NativeFunction::PCall)
-                                    && current_function.is_some()
-                                    && current_function == protected_callee.as_function()
-                                {
-                                    let next_depth = context
-                                        .depth
-                                        .saturating_add(stackless_self_calls.len())
-                                        .saturating_add(2);
-                                    if self.recursion_depth_exceeded(next_depth) {
-                                        let error = attach_instruction_source(
-                                            program,
-                                            function,
-                                            pc - 1,
-                                            self.recursion_limit_error(),
-                                        );
-                                        if error_is_uncatchable(&error, fuel) {
-                                            return Err(error);
-                                        }
-                                        let error = self.error_object(error);
-                                        write_call_results(
-                                            &mut registers,
-                                            base,
-                                            result_count,
-                                            &[Value::boolean(false), error],
-                                        )
-                                        .map_err(|e| e.at_pc(pc - 1))?;
-                                        continue;
-                                    }
-                                    let call_args = registers[args_start + 1..args_end].to_vec();
-                                    let continuation = BytecodeContinuation::PCallWriteFixed {
-                                        base,
-                                        count: result_count,
-                                    };
-                                    let root_mark = self.push_stackless_self_call_roots(
-                                        &registers,
-                                        &register_cells,
-                                        &varargs,
-                                        &pending_return_prefixes,
-                                        &continuation,
-                                    );
-                                    let debug_frame = stackless_self_call_debug_frame(
-                                        &context,
-                                        function,
-                                        call_site.clone(),
-                                    );
-                                    let debug_mark =
-                                        self.push_stackless_self_call_debug_frame(&debug_frame);
-                                    let frame = StacklessSelfCallFrame {
-                                        thread_stack_top: self.current_thread_stack_top(),
-                                        pc,
-                                        registers: std::mem::take(&mut registers),
-                                        register_cells: std::mem::take(&mut register_cells),
-                                        varargs: std::mem::take(&mut varargs),
-                                        pending_return_prefixes: std::mem::take(
-                                            &mut pending_return_prefixes,
-                                        ),
-                                        continuation,
-                                        tail_call_count,
-                                        root_mark,
-                                        debug_mark,
-                                        debug_frame,
-                                    };
-                                    stackless_self_calls.push(frame);
-                                    registers = RegisterValues::new();
-                                    registers.resize(function.max_registers, Value::nil());
-                                    register_cells = RegisterCells::new();
-                                    register_cells.resize(function.max_registers, None);
-                                    for (index, arg) in call_args
-                                        .iter()
-                                        .copied()
-                                        .take(function.parameter_count)
-                                        .enumerate()
-                                    {
-                                        let register = u8::try_from(index).map_err(|_| {
-                                            Error::new(ErrorKind::InvalidProgram {
-                                                reason:
-                                                    "function parameter register index overflow",
-                                            })
-                                            .at_pc(pc - 1)
-                                        })?;
-                                        set_register(&mut registers, register, arg)
-                                            .map_err(|e| e.at_pc(pc - 1))?;
-                                    }
-                                    varargs = if function.is_vararg
-                                        && call_args.len() > function.parameter_count
-                                    {
-                                        call_args[function.parameter_count..].to_vec()
-                                    } else {
-                                        Vec::new()
-                                    };
-                                    pending_return_prefixes = Vec::new();
-                                    self.validate_conformance_native_parameter_types(
-                                        function, &registers,
-                                    )
-                                    .map_err(|e| e.at_pc(pc - 1))?;
-                                    self.enter_stackless_thread_frame(
-                                        registers.len(),
-                                        varargs.len(),
-                                    );
-                                    #[cfg(feature = "aot-evidence")]
-                                    self.record_interpreter_entry(program, context.prototype);
-                                    pc = 0;
-                                    tail_call_count = 0;
-                                    continue;
-                                }
                                 match self
                                     .call_function_multi(
                                         program,
@@ -7595,7 +7093,6 @@ impl Vm {
                                                 count: usize::from(instruction.c),
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -7614,7 +7111,6 @@ impl Vm {
                                                 count: usize::from(instruction.c),
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             suspension,
                                         );
                                     }
@@ -7719,7 +7215,6 @@ impl Vm {
                                                 count: usize::from(instruction.c),
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -7738,7 +7233,6 @@ impl Vm {
                                                 count: usize::from(instruction.c),
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             suspension,
                                         );
                                     }
@@ -7813,7 +7307,6 @@ impl Vm {
                                             std::mem::take(&mut pending_return_prefixes),
                                             continuation,
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -7832,7 +7325,6 @@ impl Vm {
                                             std::mem::take(&mut pending_return_prefixes),
                                             continuation,
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             suspension,
                                         );
                                     }
@@ -7960,7 +7452,6 @@ impl Vm {
                                                     })?,
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -7986,7 +7477,6 @@ impl Vm {
                                                     })?,
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             suspension,
                                         );
                                     }
@@ -8096,7 +7586,6 @@ impl Vm {
                                                     })?,
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -8122,7 +7611,6 @@ impl Vm {
                                                     })?,
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             suspension,
                                         );
                                     }
@@ -8398,8 +7886,7 @@ impl Vm {
                     Ok(VmFlow::Call(request)) => return Ok(VmFlow::Call(request)),
                     Ok(VmFlow::Yield(suspension)) => return Ok(VmFlow::Yield(suspension)),
                     Err(error) => {
-                        unwind_stackless_error!(error);
-                        continue 'run_function_loop;
+                        return Err(error);
                     }
                 }
             }
@@ -8432,7 +7919,6 @@ impl Vm {
         pending_return_prefixes: Vec<Value>,
         continuation: BytecodeContinuation,
         stackless_self_calls: Vec<StacklessSelfCallFrame>,
-        tail_call_count: usize,
         mut suspension: CoroutineYield,
     ) -> VmFlowResult<ReturnValues> {
         let prepared = (|| {
@@ -8460,7 +7946,6 @@ impl Vm {
                 pending_return_prefixes,
                 continuation,
                 stackless_self_calls,
-                tail_call_count,
             })?;
             Ok(frame)
         })();
@@ -8528,13 +8013,6 @@ impl Vm {
             }
             BytecodeContinuation::WriteFixed { base, count } => {
                 write_call_results(registers, base, count, &results)?;
-                Ok(None)
-            }
-            BytecodeContinuation::PCallWriteFixed { base, count } => {
-                let mut protected_results = Vec::with_capacity(results.len() + 1);
-                protected_results.push(Value::boolean(true));
-                protected_results.append(&mut results);
-                write_call_results(registers, base, count, &protected_results)?;
                 Ok(None)
             }
             BytecodeContinuation::ReturnWithPrefix { mut prefix } => {
@@ -11130,13 +10608,6 @@ impl Vm {
             .map(VmFlow::Return)
     }
 
-    fn value_is_native_function(&mut self, value: Value, native: NativeFunction) -> bool {
-        let Some(handle) = value.as_function() else {
-            return false;
-        };
-        matches!(self.heap.function_kind(handle), Some(FunctionKind::Native(found)) if found == native)
-    }
-
     fn bytecode_protected_call_site(
         &mut self,
         callee: Value,
@@ -12251,14 +11722,6 @@ impl Vm {
             depth >= LUAU_CONFORMANCE_CALL_LIMIT.saturating_sub(1)
         } else {
             depth > self.settings.recursion_limit
-        }
-    }
-
-    fn stackless_recursion_limit(&self) -> usize {
-        if self.settings.enable_conformance_luau_call_limit {
-            LUAU_CONFORMANCE_CALL_LIMIT
-        } else {
-            self.settings.recursion_limit
         }
     }
 
@@ -14320,7 +13783,6 @@ impl Vm {
                 resume_results,
                 resume_error: None,
                 stackless_self_calls: frame.stackless_self_calls,
-                tail_call_count: frame.tail_call_count,
             }),
             fuel,
         )
@@ -14585,6 +14047,13 @@ impl Vm {
             .position(|coroutine| coroutine.handle == handle)
     }
 
+    fn protected_call_depth(&self, caller_depth: usize) -> Result<usize> {
+        // The pcall/xpcall frame must fit before it can catch errors from its target.
+        let depth = caller_depth.saturating_add(1);
+        self.check_recursion_depth(depth)?;
+        Ok(depth)
+    }
+
     fn native_pcall(
         &mut self,
         program: &Program,
@@ -14593,6 +14062,7 @@ impl Vm {
         call_site: Option<ErrorLocation>,
         fuel: &mut Execution<'_>,
     ) -> Result<Vec<Value>> {
+        let protected_depth = self.protected_call_depth(depth)?;
         let callee = args.first().copied().unwrap_or_else(Value::nil);
         let call_args = args.get(1..).unwrap_or(&[]);
         let protected_call_site = self.bytecode_protected_call_site(callee, call_site);
@@ -14600,7 +14070,7 @@ impl Vm {
             program,
             callee,
             call_args,
-            depth + 1,
+            protected_depth,
             protected_call_site,
             fuel,
         ) {
@@ -14628,6 +14098,7 @@ impl Vm {
         call_site: Option<ErrorLocation>,
         fuel: &mut Execution<'_>,
     ) -> VmFlowResult<Vec<Value>> {
+        let protected_depth = self.protected_call_depth(depth)?;
         let callee = args.first().copied().unwrap_or_else(Value::nil);
         let call_args = args.get(1..).unwrap_or(&[]);
         let protected_call_site = self.bytecode_protected_call_site(callee, call_site);
@@ -14635,7 +14106,7 @@ impl Vm {
             program,
             callee,
             call_args,
-            depth + 1,
+            protected_depth,
             protected_call_site,
             fuel,
         ) {
@@ -14671,6 +14142,7 @@ impl Vm {
         call_site: Option<ErrorLocation>,
         fuel: &mut Execution<'_>,
     ) -> Result<Vec<Value>> {
+        let protected_depth = self.protected_call_depth(depth)?;
         let callee = args.first().copied().unwrap_or_else(Value::nil);
         let handler = self.xpcall_handler(args)?;
         let call_args = args.get(2..).unwrap_or(&[]);
@@ -14680,7 +14152,7 @@ impl Vm {
             program,
             callee,
             call_args,
-            depth + 1,
+            protected_depth,
             protected_call_site,
             fuel,
         ) {
@@ -14700,7 +14172,7 @@ impl Vm {
                     program,
                     handler,
                     &[error_value],
-                    depth + 1,
+                    protected_depth,
                     traceback,
                     fuel,
                 ) {
@@ -14723,6 +14195,7 @@ impl Vm {
         call_site: Option<ErrorLocation>,
         fuel: &mut Execution<'_>,
     ) -> VmFlowResult<Vec<Value>> {
+        let protected_depth = self.protected_call_depth(depth)?;
         let callee = args.first().copied().unwrap_or_else(Value::nil);
         let handler = self.xpcall_handler(args)?;
         let call_args = args.get(2..).unwrap_or(&[]);
@@ -14732,7 +14205,7 @@ impl Vm {
             program,
             callee,
             call_args,
-            depth + 1,
+            protected_depth,
             protected_call_site,
             fuel,
         ) {
@@ -14808,7 +14281,7 @@ impl Vm {
                     program,
                     handler,
                     &[error_value],
-                    depth + 1,
+                    protected_depth,
                     traceback,
                     fuel,
                 ) {
@@ -23270,7 +22743,6 @@ fn shrink_bytecode_continuation_capacity(continuation: &mut BytecodeContinuation
         | BytecodeContinuation::NameCall { .. }
         | BytecodeContinuation::WriteFirst { .. }
         | BytecodeContinuation::WriteFixed { .. }
-        | BytecodeContinuation::PCallWriteFixed { .. }
         | BytecodeContinuation::AppendToTable { .. }
         | BytecodeContinuation::IteratorStep { .. } => {}
     }
@@ -23699,12 +23171,6 @@ fn try_clone_bytecode_continuation(
             base: *base,
             count: *count,
         },
-        BytecodeContinuation::PCallWriteFixed { base, count } => {
-            BytecodeContinuation::PCallWriteFixed {
-                base: *base,
-                count: *count,
-            }
-        }
         BytecodeContinuation::ReturnWithPrefix { prefix } => {
             BytecodeContinuation::ReturnWithPrefix {
                 prefix: try_copy_vec(prefix)?,
@@ -23734,6 +23200,7 @@ fn try_clone_stackless_self_call_frame(
     frame: &StacklessSelfCallFrame,
 ) -> Result<StacklessSelfCallFrame> {
     Ok(StacklessSelfCallFrame {
+        caller_depth: frame.caller_depth,
         thread_stack_top: frame.thread_stack_top,
         pc: frame.pc,
         registers: try_copy_register_values(&frame.registers)?,
@@ -23741,7 +23208,6 @@ fn try_clone_stackless_self_call_frame(
         varargs: try_copy_vec(&frame.varargs)?,
         pending_return_prefixes: try_copy_vec(&frame.pending_return_prefixes)?,
         continuation: try_clone_bytecode_continuation(&frame.continuation)?,
-        tail_call_count: frame.tail_call_count,
         root_mark: frame.root_mark,
         debug_mark: frame.debug_mark,
         debug_frame: try_clone_stackless_debug_frame(&frame.debug_frame)?,
@@ -23782,7 +23248,6 @@ fn try_clone_suspended_bytecode_frame(
         pending_return_prefixes: try_copy_vec(&frame.pending_return_prefixes)?,
         continuation: try_clone_bytecode_continuation(&frame.continuation)?,
         stackless_self_calls: try_clone_stackless_self_call_frames(&frame.stackless_self_calls)?,
-        tail_call_count: frame.tail_call_count,
     })
 }
 
@@ -24032,7 +23497,6 @@ fn add_continuation_memory(continuation: &BytecodeContinuation, usage: &mut Memo
         | BytecodeContinuation::NameCall { .. }
         | BytecodeContinuation::WriteFirst { .. }
         | BytecodeContinuation::WriteFixed { .. }
-        | BytecodeContinuation::PCallWriteFixed { .. }
         | BytecodeContinuation::AppendToTable { .. }
         | BytecodeContinuation::IteratorStep { .. } => {}
     }
@@ -25357,7 +24821,6 @@ fn extend_bytecode_continuation_roots(roots: &mut Vec<Value>, continuation: &Byt
         | BytecodeContinuation::WriteTruthy { .. }
         | BytecodeContinuation::WriteFirst { .. }
         | BytecodeContinuation::WriteFixed { .. }
-        | BytecodeContinuation::PCallWriteFixed { .. }
         | BytecodeContinuation::AppendToTable { .. }
         | BytecodeContinuation::IteratorStep { .. } => {}
     }
@@ -25381,7 +24844,6 @@ fn extend_bytecode_continuation_heap_roots(
         | BytecodeContinuation::WriteTruthy { .. }
         | BytecodeContinuation::WriteFirst { .. }
         | BytecodeContinuation::WriteFixed { .. }
-        | BytecodeContinuation::PCallWriteFixed { .. }
         | BytecodeContinuation::AppendToTable { .. }
         | BytecodeContinuation::IteratorStep { .. } => {}
     }
@@ -25418,43 +24880,6 @@ fn value_is_heap_backed_root(value: Value) -> bool {
             | ValueKind::Buffer
             | ValueKind::Vector
     )
-}
-
-fn reset_current_function_frame(
-    function: &Function,
-    registers: &mut [Value],
-    register_cells: &mut [Option<u32>],
-    varargs: &mut Vec<Value>,
-    args: &[Value],
-) -> Result<()> {
-    registers.fill(Value::nil());
-    register_cells.fill(None);
-    for (index, arg) in args
-        .iter()
-        .copied()
-        .take(function.parameter_count)
-        .enumerate()
-    {
-        let register = u8::try_from(index).map_err(|_| {
-            Error::new(ErrorKind::InvalidProgram {
-                reason: "function parameter register index overflow",
-            })
-        })?;
-        set_register(registers, register, arg)?;
-    }
-    if function.is_vararg && args.len() > function.parameter_count {
-        *varargs = args[function.parameter_count..].to_vec();
-    } else {
-        varargs.clear();
-    }
-    Ok(())
-}
-
-fn empty_return_follows(function: &Function, next_pc: usize) -> bool {
-    function
-        .code
-        .get(next_pc)
-        .is_some_and(|instruction| instruction.op == Opcode::Return && instruction.b == 0)
 }
 
 fn get_number(registers: &[Value], register: u8) -> Result<f64> {
@@ -28196,7 +27621,6 @@ mod unpack_stack_tests {
                 pending_return_prefixes: vec![],
                 continuation: BytecodeContinuation::WriteFixed { base: 0, count: 2 },
                 stackless_self_calls: vec![],
-                tail_call_count: 0,
             })
             .unwrap();
             let frames = vec![

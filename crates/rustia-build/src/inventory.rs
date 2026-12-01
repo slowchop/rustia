@@ -32,6 +32,8 @@ pub(super) struct Bundle {
     pub entry: String,
     pub source_sha256: String,
     pub graph_sha256: String,
+    pub registry_sha256: String,
+    pub declared_modules: Vec<String>,
     pub modules: Vec<Module>,
 }
 

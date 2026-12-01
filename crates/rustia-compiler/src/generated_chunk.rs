@@ -1,8 +1,10 @@
 //! Generate build-time Rust for complete bytecode bodies of a frozen chunk.
 //! Each body owns its branch destinations. Values and suspension stay in the VM.
+mod data;
 use crate::{CompileError, Result};
 use rustia_vm::{liveness::ControlFlowGraph, Function, Instruction, Opcode, Program};
 use std::fmt::Write;
+mod library;
 
 /// An instruction for which this backend cannot generate a complete body.
 pub struct Gap {
@@ -56,6 +58,12 @@ pub fn generate_body(program: &Program, prototype: Option<usize>) -> Result<Lowe
 }
 
 fn lower(ins: Instruction, next: usize) -> std::result::Result<Step, &'static str> {
+    if let Some(step) = data::lower(ins, next) {
+        return step;
+    }
+    if let Some(step) = library::lower(ins) {
+        return Ok(step);
+    }
     use Opcode::*;
     let Instruction { op, a, b, c, aux } = ins;
     let step = match op {
@@ -68,6 +76,32 @@ fn lower(ins: Instruction, next: usize) -> std::result::Result<Step, &'static st
         Move => Step::Plain(format!("copy({a}, {b})")),
         ClearLocalCell => Step::Plain(format!("clear_local({a})")),
         LoadFunction => Step::Plain(format!("load_function({a}, {aux})")),
+        LoadCurrentFunction => Step::Plain(format!("load_current_function({a})")),
+        GetLocalCell => Step::Plain(format!("get_local_cell({a}, {b})")),
+        SetLocalCell => Step::Plain(format!("set_local_cell({a}, {b})")),
+        GetUpvalue => Step::Plain(format!("get_upvalue({a}, {aux})")),
+        SetUpvalue => Step::Plain(format!("set_upvalue({a}, {aux})")),
+        LoadVarargs => Step::Plain(format!("load_varargs({a}, {b})")),
+        CheckMethod => Step::Plain(format!("check_method({a}, {b}, {c})")),
+        NameCall => Step::MaySuspend(format!("name_call({a}, {b}, {}, {aux})", c == 1)),
+        ReturnVarargs => Step::Exit(format!("ReturnVarargs {{ first: {a}, count: {b} }}")),
+        ReturnCall | ReturnCallVarargs => {
+            let args = u16::try_from(aux).map_err(|_| "invalid return-call argument window")?;
+            let start = args >> 8;
+            let count = args & 0xff;
+            let append_varargs = op == ReturnCallVarargs;
+            Step::Exit(format!("ReturnCall {{ next_pc: {next}, first: {a}, count: {b}, callee: {c}, args_start: {start}, args_len: {count}, append_varargs: {append_varargs} }}"))
+        }
+        CallVarargs => Step::Call(format!(
+            "CallVarargs {{ next_pc: {next}, base: {a}, fixed_args: {b}, count: {c} }}"
+        )),
+        CallExpand | CallExpand2 | CallExpand3 | CallExpandVarargs => {
+            Step::Call(format!("ExpandedCall {{ next_pc: {next} }}"))
+        }
+        ReturnCallExpand
+        | ReturnCallExpand2
+        | ReturnCallExpandVarargs
+        | ReturnCallExpand2Varargs => Step::Exit(format!("ExpandedCall {{ next_pc: {next} }}")),
         Not => Step::Plain(format!("not({a}, {b})")),
         CoerceForNumber => Step::Plain(format!("coerce_for_number({a}, {b}, {c})")),
         GetGlobal => Step::MaySuspend(format!("get_global({a}, {aux})")),

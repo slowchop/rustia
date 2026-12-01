@@ -243,6 +243,10 @@ Cargo also writes `rustia-aot-inventory.json` to `OUT_DIR`. It lists packaged in
 
 Cargo bundles may set `mode = "chunk"` or `"strict-chunk"` to build ordinary Luau initializers and nested functions. Generated Rust handles supported branches, loops and returns, and reenters the same VM frame after a helper call. Strict builds reject a missing operation even in an uncalled function. `AotBundle::run` returns every value from a fresh installation. The [round example](../demos/gameplay-aot/src/chunk_main.rs) runs its compiled initializer and returned function with its Luau files removed. [Chunk compiler scope](https://github.com/slowchop/rustia/issues/166)
 
+Generated chunks use the VM's table operations, captured values, library calls and iterator continuations. The [data fixture](../demos/gameplay-aot/counter/data.luau) checks all four constructor append forms, suspended iterators, read-only writes and instruction accounting. The [library fixture](../demos/gameplay-aot/counter/library.luau) checks a packaged sort comparator and userdata metamethods alongside numeric, binary-string, vector and buffer operations. Broader corpus execution and runtime policy acceptance remain tracked under [whole-program AOT](https://github.com/slowchop/rustia/issues/164).
+
+A bundle can declare extra canonical `modules` for computed relative imports. Cargo freezes every declared candidate and its direct relative literal imports, including those inside functions and conditional branches. Relative aliases share the requesting installation’s cached result. Unknown requests still use the game’s configured resolver. The [two-VM package](../demos/gameplay-aot/src/modules_main.rs) runs different selected initializers from the same source-free executable. [Module packaging](https://github.com/slowchop/rustia/issues/171)
+
 ## Validation and benchmark scope
 
 The executable corpus has **737 fixtures**, **526 refs**, **0 pending-oracle**

@@ -6,7 +6,7 @@ This directory implements the application API. [lib.rs](./lib.rs) privately comp
 
 ## Interface
 
-- [generated_frame.rs](generated_frame.rs) adapts Cargo-generated bodies to VM frame operations through register numbers and typed control-flow exits. `AotBundle::run` starts a fresh chunk environment and retains every returned value.
+- [generated_frame.rs](generated_frame.rs) adapts Cargo-generated bodies to VM frame operations through register numbers and typed control-flow exits. [Library operations](generated_frame/EGM.md) pass statically selected builtins through this boundary. Generated entries use VM-owned closure cells, method dispatch and vararg call continuations. `AotBundle::run` starts a fresh chunk environment and retains every returned value.
 
 - The optional [AOT evidence API](aot_evidence.rs) observes execution on one VM. It identifies packaged and runtime-supplied bodies and can disable generated calls for a reference run.
 
@@ -21,6 +21,8 @@ This directory implements the application API. [lib.rs](./lib.rs) privately comp
 - `Profile`, `GuestSurface`, `Settings`, facade errors, runtime errors, and diagnostic types expose application policy and reporting.
 - Other implementation modules: [extension_api.rs](./extension_api.rs) (builder/services and module-cohort cache contracts), [value.rs](./value.rs) and [serde_value.rs](./serde_value.rs) (conversions), [object_context.rs](./object_context.rs)/[object_method.rs](./object_method.rs) (typed method adapters), and [source_map.rs](./source_map.rs) (diagnostic mapping).
 - Remaining source roles: [chunk.rs](./chunk.rs) (chunk builder and terminals), [invocation.rs](./invocation.rs) (typed host schema and call journal), [diagnostic.rs](./diagnostic.rs) and [diagnostic_data.rs](./diagnostic_data.rs) (bounded reports/snapshots, documented byte/line units and source omission), [error.rs](./error.rs), [runtime_error.rs](./runtime_error.rs), and [source_error.rs](./source_error.rs) (facade error types and runtime failure/recovery guidance), [settings.rs](./settings.rs) and [profile.rs](./profile.rs) (configuration), [function.rs](./function.rs) and [host_function.rs](./host_function.rs) (script/host function handles), [live_value.rs](./live_value.rs) (live handles), [object.rs](./object.rs), [object_conversion.rs](./object_conversion.rs), and [object_context.rs](./object_context.rs) (typed Rust objects), [macros.rs](./macros.rs) (declarative sugar), [brand_contract.rs](./brand_contract.rs) (doctest contract), and [source_map.rs](./source_map.rs) (source mapping). [engine_boundary_tests.rs](./engine_boundary_tests.rs) contains tests only and is excluded from the production interface.
+
+A Cargo AOT bundle routes its static imports and declared relative module requests through its own immutable registry. Equivalent spellings share a canonical module identity. The next configured resolver handles unmatched requests. The requesting VM owns loading, suspension, rollback and cached values within its current installation cohort. [Bundle resolver](aot.rs)
 
 ## Invariants
 
