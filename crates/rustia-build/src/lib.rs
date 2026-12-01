@@ -16,7 +16,14 @@ use std::{
 
 /// Read this package's `[package.metadata.rustia.bundles.NAME]` tables and write
 /// typed bundle definitions in `OUT_DIR`. Each declaration has `root`, `entry`
-/// and an optional array of `moddable` module keys relative to that root.
+/// and an optional `mode`. The default `gameplay` mode accepts returned callbacks
+/// and an optional array of `moddable` helper paths relative to the root.
+/// Choose `chunk` to generate Rust for supported bodies and retain bytecode
+/// for the rest. Choose `strict-chunk` to reject any unsupported body anywhere
+/// in the static module graph, including uncalled nested functions.
+/// An optional `modules` array lists canonical keys for computed `require`.
+/// Cargo freezes their sources and static dependencies with the entry. Module
+/// execution and cache ownership stay with the requesting VM.
 /// The build also writes `rustia-aot-inventory.json` alongside generated code.
 /// Its module, prototype and PC entries describe build-time eligibility.
 pub fn from_manifest() -> Result<(), Box<dyn Error>> {

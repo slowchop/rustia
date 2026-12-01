@@ -7,6 +7,8 @@ pub struct AotBundle {
     pub(crate) source_digest: [u8; 32],
     pub(crate) graph_digest: [u8; 32],
     pub(crate) modules: &'static [AotModule],
+    pub(crate) registry: [u8; 32],
+    pub(crate) declared: &'static [&'static str],
 }
 
 impl AotBundle {
@@ -23,7 +25,21 @@ impl AotBundle {
             source_digest,
             graph_digest,
             modules,
+            registry: source_digest,
+            declared: &[],
         }
+    }
+
+    /// Generated resolver identity and sorted module keys eligible for computed requests.
+    #[doc(hidden)]
+    pub const fn with_registry(
+        mut self,
+        identity: [u8; 32],
+        declared: &'static [&'static str],
+    ) -> Self {
+        self.registry = identity;
+        self.declared = declared;
+        self
     }
 
     /// Entry module key relative to the declared bundle root.
@@ -74,6 +90,7 @@ pub struct AotModule {
     pub(crate) native: AotNative,
     pub(crate) imports: &'static [AotImport],
     image: &'static [u8],
+    bodies: Option<&'static [Option<crate::GeneratedBody>]>,
     program: OnceLock<Result<rustia_vm::Program, String>>,
 }
 
@@ -94,13 +111,39 @@ impl AotModule {
             imports,
             native,
             image,
+            bodies: None,
             program: OnceLock::new(),
         }
     }
 
+    /// Install one generated entry per body in the frozen image, initializer first.
+    #[doc(hidden)]
+    pub const fn with_generated_bodies(
+        mut self,
+        bodies: &'static [Option<crate::GeneratedBody>],
+    ) -> Self {
+        self.bodies = Some(bodies);
+        self
+    }
+
     pub(crate) fn program(&self) -> Result<rustia_vm::Program, String> {
         self.program
-            .get_or_init(|| rustia_vm::bundled_program::decode(self.image, self.path))
+            .get_or_init(|| {
+                let program = rustia_vm::bundled_program::decode(self.image, self.path)?;
+                let Some(bodies) = self.bodies else {
+                    return Ok(program);
+                };
+                let (main, functions) = bodies
+                    .split_first()
+                    .ok_or_else(|| format!("missing initializer descriptor for {:?}", self.path))?;
+                let functions = functions
+                    .iter()
+                    .map(|entry| entry.map(|body| body.0))
+                    .collect::<Vec<_>>();
+                program
+                    .with_generated_bodies(main.map(|body| body.0), &functions)
+                    .map_err(|error| error.to_string())
+            })
             .clone()
     }
 }

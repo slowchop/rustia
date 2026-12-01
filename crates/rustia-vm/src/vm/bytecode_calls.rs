@@ -37,7 +37,6 @@ impl Vm {
         if !matches!(initial, Ok(VmFlow::Call(_))) {
             return initial;
         }
-        let pending_slot = self.active_coroutine_frames.len();
         if self.active_coroutine_frames.try_reserve(1).is_err() {
             if let Ok(VmFlow::Call(request)) = &initial {
                 self.release_require_frames(&request.callers);
@@ -47,6 +46,18 @@ impl Vm {
             return Err(Error::new(ErrorKind::OutOfMemory).without_source_location());
         }
         self.active_coroutine_frames.push(Vec::new());
+        self.drive_pending_frames(initial, stack_base, fuel)
+    }
+
+    // Both a new transfer and a resumed coroutine run their VM-owned callers
+    // in the same order, with one visible header for each pending bytecode frame.
+    pub(super) fn drive_pending_frames(
+        &mut self,
+        initial: VmFlowResult<ReturnValues>,
+        stack_base: usize,
+        fuel: &mut Execution<'_>,
+    ) -> VmFlowResult<ReturnValues> {
+        let pending_slot = self.active_coroutine_frames.len() - 1;
         self.mark_control_memory_dirty();
         let mut flow = initial;
         let mut saved = SavedNativeCalls::default();
@@ -199,7 +210,8 @@ impl Vm {
                     }
                     while let Some(mut frame) = pending.pop() {
                         // A real suspension discards the active call headers.
-                        // The handler will resume in a fresh coroutine stack.
+                        // The receiving coroutine restores headers and rebases each handler;
+                        // its saved protection starts with a fresh native call depth.
                         match &mut frame {
                             CoroutineFrame::PCall { native } => *native = false,
                             CoroutineFrame::XPCall(frame) => {
@@ -605,7 +617,6 @@ impl Vm {
                 resume_results: results,
                 resume_error: error,
                 stackless_self_calls: frame.stackless_self_calls,
-                tail_call_count: frame.tail_call_count,
             }),
             fuel,
         )
@@ -624,7 +635,6 @@ impl Vm {
         pending_return_prefixes: Vec<Value>,
         continuation: BytecodeContinuation,
         stackless_self_calls: Vec<StacklessSelfCallFrame>,
-        tail_call_count: usize,
         mut request: DeferredBytecodeCall,
     ) -> VmFlowResult<ReturnValues> {
         self.mutate_last_call_stack_frame(|frame| {
@@ -654,7 +664,6 @@ impl Vm {
             pending_return_prefixes,
             continuation,
             stackless_self_calls,
-            tail_call_count,
             CoroutineYield {
                 yielded: Vec::new(),
                 frames: std::mem::take(&mut request.callers),
@@ -682,7 +691,6 @@ impl Vm {
         pending_return_prefixes: Vec<Value>,
         state: ExpandedCallState,
         stackless_self_calls: Vec<StacklessSelfCallFrame>,
-        tail_call_count: usize,
         callee: Value,
         args: Vec<Value>,
     ) -> VmFlowResult<ReturnValues> {
@@ -718,7 +726,6 @@ impl Vm {
             pending_return_prefixes,
             continuation: BytecodeContinuation::ExpandedCalls(state),
             stackless_self_calls,
-            tail_call_count,
         })?;
         let mut callers = Vec::new();
         callers

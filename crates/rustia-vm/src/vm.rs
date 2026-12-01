@@ -3,6 +3,9 @@
 #[cfg(feature = "aot")]
 mod aot;
 #[cfg(feature = "aot")]
+#[doc(hidden)]
+pub mod generated;
+#[cfg(feature = "aot")]
 pub use aot::AotCallback;
 mod builtin_arguments;
 mod bytecode_calls;
@@ -23,6 +26,7 @@ use native_continuations::NativeFrameStorage;
 mod program_entry;
 mod require;
 mod scoped_host;
+mod table_instructions;
 pub use captures::{CaptureStorage, FunctionInspection, InspectedFunctionKind, RetainedCapture};
 use host_objects::HostObjectTypeBinding;
 use require::{try_clone_module_load, try_clone_module_loads, ModuleLoad, SuspendedRequireFrame};
@@ -1298,6 +1302,10 @@ impl LoadedProgram {
     }
 
     fn leaf_call_plan(&self, prototype: u32) -> Option<LeafCallPlan> {
+        #[cfg(feature = "aot")]
+        if self.program.generated_body(Some(prototype)).is_some() {
+            return None;
+        }
         self.function_inline_caches
             .get(prototype as usize)?
             .leaf_call_plan
@@ -2301,7 +2309,6 @@ enum BufferFloatKind {
 
 #[derive(Clone)]
 struct CoroutineState {
-    suspended_caller_top: usize,
     handle: u32,
     callee: Value,
     thread_environment: u32,
@@ -2469,7 +2476,6 @@ struct SuspendedBytecodeFrame {
     pending_return_prefixes: Vec<Value>,
     continuation: BytecodeContinuation,
     stackless_self_calls: Vec<StacklessSelfCallFrame>,
-    tail_call_count: usize,
 }
 
 /// One suspended frame behind fallibly allocated storage.
@@ -2534,11 +2540,11 @@ struct ResumedFunctionState {
     resume_results: Vec<Value>,
     resume_error: Option<Error>,
     stackless_self_calls: Vec<StacklessSelfCallFrame>,
-    tail_call_count: usize,
 }
 
 #[derive(Clone)]
 struct StacklessSelfCallFrame {
+    caller_depth: usize,
     thread_stack_top: usize,
     pc: usize,
     registers: RegisterValues,
@@ -2546,7 +2552,6 @@ struct StacklessSelfCallFrame {
     varargs: Vec<Value>,
     pending_return_prefixes: Vec<Value>,
     continuation: BytecodeContinuation,
-    tail_call_count: usize,
     root_mark: usize,
     debug_mark: StacklessDebugMark,
     debug_frame: StacklessDebugFrame,
@@ -4167,6 +4172,48 @@ impl Vm {
         self.run_with_execution_in_environment(program, environment, module_cohort, &mut execution)
     }
 
+    /// Execute a mounted chunk and retain its exact return count, including zero.
+    #[cfg(feature = "aot")]
+    #[doc(hidden)]
+    pub fn run_installation_values_with_environment(
+        &mut self,
+        program: &Program,
+        environment: Value,
+        module_cohort: u32,
+    ) -> Result<Vec<Value>> {
+        let mut state = self.begin_execution();
+        self.run_installation_values_in_environment(
+            program,
+            environment,
+            module_cohort,
+            &mut state,
+            &mut RejectHostDispatcher,
+        )
+    }
+
+    #[cfg(feature = "aot")]
+    #[doc(hidden)]
+    pub fn run_installation_values_in_environment<F: VmHostDispatcher>(
+        &mut self,
+        program: &Program,
+        environment: Value,
+        module_cohort: u32,
+        state: &mut VmExecution,
+        host: &mut F,
+    ) -> Result<Vec<Value>> {
+        let environment = environment.as_table().ok_or_else(|| {
+            Error::new(ErrorKind::TypeError { expected: "table" }).without_source_location()
+        })?;
+        let mut execution = Execution { state, hosts: host };
+        self.run_values_with_execution_in_environment(
+            program,
+            environment,
+            module_cohort,
+            &mut execution,
+        )
+        .map(ReturnValues::into_vec)
+    }
+
     /// Executes a top-level program without retaining it in the VM.
     ///
     /// The caller must keep `program` alive for the call. Nested function
@@ -4266,6 +4313,22 @@ impl Vm {
         module_cohort: u32,
         execution: &mut Execution<'_>,
     ) -> Result<Value> {
+        self.run_values_with_execution_in_environment(
+            program,
+            environment,
+            module_cohort,
+            execution,
+        )
+        .map(first_result_or_nil)
+    }
+
+    fn run_values_with_execution_in_environment(
+        &mut self,
+        program: &Program,
+        environment: u32,
+        module_cohort: u32,
+        execution: &mut Execution<'_>,
+    ) -> Result<ReturnValues> {
         self.ensure_hardened_transaction(execution.state)?;
         self.prepare_guest_execution(program)?;
         let program_id = self.retain_dynamic_program_ref(program)?;
@@ -4298,7 +4361,7 @@ impl Vm {
                 return Err(non_yieldable_boundary_error());
             }
         };
-        Ok(first_result_or_nil(results))
+        Ok(results)
     }
 
     pub fn call_function(
@@ -4418,17 +4481,9 @@ impl Vm {
     // A resumed coroutine owns a separate value stack. Saved bytecode frames carry
     // their logical top because their callers' Rust frames may already have unwound.
     fn current_thread_stack_top(&self) -> usize {
-        let base = self
-            .running_coroutine_stack_bases
+        self.current_call_stack()
             .last()
-            .copied()
-            .unwrap_or(0);
-        if let Some(frame) = self.call_stack[base..].last() {
-            return frame.thread_stack_top;
-        }
-        self.running_coroutines
-            .last()
-            .map_or(0, |&running| self.coroutines[running].suspended_caller_top)
+            .map_or(0, |frame| frame.thread_stack_top)
     }
 
     fn set_thread_stack_top(&mut self, top: usize) {
@@ -4452,7 +4507,7 @@ impl Vm {
         program_id: Option<u32>,
         function: &crate::bytecode::Function,
         args: &[Value],
-        context: FunctionCallContext<'_>,
+        mut context: FunctionCallContext<'_>,
         resumed: Option<ResumedFunctionState>,
         fuel: &mut Execution<'_>,
     ) -> VmFlowResult<ReturnValues> {
@@ -4526,7 +4581,6 @@ impl Vm {
             let mut resumed = resumed;
             let mut resumed_error = resumed.as_mut().and_then(|state| state.resume_error.take());
             let mut stackless_self_calls;
-            let mut tail_call_count;
             let (
                 mut registers,
                 mut register_cells,
@@ -4536,7 +4590,6 @@ impl Vm {
                 mut resumed_continuation,
             ) = if let Some(resumed) = resumed {
                 stackless_self_calls = resumed.stackless_self_calls;
-                tail_call_count = resumed.tail_call_count;
                 (
                     resumed.registers,
                     resumed.register_cells,
@@ -4547,7 +4600,6 @@ impl Vm {
                 )
             } else {
                 stackless_self_calls = Vec::new();
-                tail_call_count = 0usize;
                 let mut registers = RegisterValues::new();
                 registers.resize(function.max_registers, Value::nil());
                 let mut register_cells = RegisterCells::new();
@@ -4577,10 +4629,17 @@ impl Vm {
                 }
                 (registers, register_cells, varargs, 0usize, Vec::new(), None)
             };
-            // Both fresh frames that passed AOT selection and resumed continuations
-            // enter the interpreter here, before the scalar, tape or HotIR lanes.
+            #[cfg(feature = "aot")]
+            let generated = program_id.and_then(|id| {
+                let body = self.enabled_generated_body(program, context.prototype)?;
+                // A continuation suspended in the interpreter can have compressed
+                // self-calls to unwind there if the host changes observation modes.
+                stackless_self_calls.is_empty().then_some((id, body))
+            });
             #[cfg(feature = "aot-evidence")]
-            self.record_interpreter_entry(program, context.prototype);
+            if generated.is_none() {
+                self.record_interpreter_entry(program, context.prototype);
+            }
             // A completed child may have changed shared local cells while the
             // caller's registers were saved. Read them before applying results,
             // matching the ordinary inline call return order.
@@ -4595,6 +4654,7 @@ impl Vm {
                             return Ok(VmFlow::Return(returned));
                         };
                         let StacklessSelfCallFrame {
+                            caller_depth,
                             thread_stack_top,
                             pc: frame_pc,
                             registers: frame_registers,
@@ -4602,18 +4662,17 @@ impl Vm {
                             varargs: frame_varargs,
                             pending_return_prefixes: frame_pending_return_prefixes,
                             continuation,
-                            tail_call_count: frame_tail_call_count,
                             root_mark,
                             debug_mark,
                             debug_frame: _,
                         } = frame;
+                        context.depth = caller_depth;
                         self.set_thread_stack_top(thread_stack_top);
                         pc = frame_pc;
                         registers = frame_registers;
                         register_cells = frame_register_cells;
                         varargs = frame_varargs;
                         pending_return_prefixes = frame_pending_return_prefixes;
-                        tail_call_count = frame_tail_call_count;
                         self.truncate_stackless_self_call_debug_frames(debug_mark);
                         self.update_current_gc_roots(
                             &registers,
@@ -4753,7 +4812,6 @@ impl Vm {
                                         std::mem::take(&mut pending_return_prefixes),
                                         next,
                                         std::mem::take(&mut stackless_self_calls),
-                                        tail_call_count,
                                         request,
                                     );
                                 }
@@ -4768,7 +4826,6 @@ impl Vm {
                                         std::mem::take(&mut pending_return_prefixes),
                                         next,
                                         std::mem::take(&mut stackless_self_calls),
-                                        tail_call_count,
                                         suspension,
                                     );
                                 }
@@ -4814,7 +4871,6 @@ impl Vm {
                                         std::mem::take(&mut pending_return_prefixes),
                                         BytecodeContinuation::Import { register, state },
                                         std::mem::take(&mut stackless_self_calls),
-                                        tail_call_count,
                                         request,
                                     );
                                 }
@@ -4861,7 +4917,6 @@ impl Vm {
                                         std::mem::take(&mut pending_return_prefixes),
                                         state,
                                         std::mem::take(&mut stackless_self_calls),
-                                        tail_call_count,
                                         callee,
                                         args,
                                     );
@@ -4878,7 +4933,6 @@ impl Vm {
                                         std::mem::take(&mut pending_return_prefixes),
                                         BytecodeContinuation::ExpandedCalls(state),
                                         std::mem::take(&mut stackless_self_calls),
-                                        tail_call_count,
                                         request,
                                     );
                                 }
@@ -4893,7 +4947,6 @@ impl Vm {
                                         std::mem::take(&mut pending_return_prefixes),
                                         BytecodeContinuation::ExpandedCalls(state),
                                         std::mem::take(&mut stackless_self_calls),
-                                        tail_call_count,
                                         suspension,
                                     );
                                 }
@@ -4947,6 +5000,23 @@ impl Vm {
                             return Err(error);
                         }
                     }
+                }
+
+                #[cfg(feature = "aot")]
+                if let Some((id, body)) = generated {
+                    return self.run_generated_frame(
+                        body,
+                        program,
+                        id,
+                        function,
+                        &context,
+                        pc,
+                        registers,
+                        register_cells,
+                        varargs,
+                        pending_return_prefixes,
+                        fuel,
+                    );
                 }
 
                 let loop_result = (|| -> VmFlowResult<ReturnValues> {
@@ -5090,60 +5160,19 @@ impl Vm {
                             // accounting and refreshed roots before deopt. Run
                             // only its semantic implementation below.
                         } else {
-                            // Folded logical instructions all have fuel cost
-                            // one, so the restored schedule is the
-                            // instruction's own cost plus its extra units.
-                            let extra_units =
-                                logical_unit_at(frame_logical_units, pc).saturating_sub(1);
-                            let own_cost = self
-                                .instruction_fuel_cost(instruction)
-                                .map_err(|e| e.at_pc(pc))?;
-                            let fuel_cost = own_cost.saturating_add(extra_units);
-                            // Registers are unchanged until this instruction's
-                            // own semantics run below, so one check against the
-                            // group's whole prospective distance covers every
-                            // charge in the loop beneath it: nothing about the
-                            // root snapshot's accuracy depends on how many of
-                            // those charges the fuel budget actually affords.
-                            let weak_collection_due = self.weak_collection_due_within(fuel_cost);
-                            if weak_collection_due
-                                || self.settings.memory_limit_bytes.is_some()
-                                || instruction_may_invoke_guest(&registers, instruction)
-                            {
-                                #[cfg(any(test, feature = "executor-diagnostics"))]
-                                self.note_root_refresh_trigger(instruction.op, false);
-                                self.update_current_gc_roots(
-                                    &registers,
-                                    &register_cells,
-                                    &varargs,
-                                    &pending_return_prefixes,
-                                );
-                            }
-                            // Charge one folded unit at a time -- each costs
-                            // exactly one fuel, by the invariant above -- with
-                            // its own `executed_instructions` advance and
-                            // `maybe_collect` call, so a budget that runs out
-                            // inside this group leaves the schedule exactly
-                            // where the unoptimized program would have left it
-                            // after charging that many folded instructions,
-                            // instead of discarding the whole group's
-                            // already-earned progress (design/58-vm-core2.md
-                            // §C2.3, "fuel exhaustion mid-group"). Real
-                            // dispatch below only ever runs once every unit in
-                            // the group -- folded and own -- has been charged.
-                            for _ in 0..extra_units {
-                                charge_fuel(&mut fuel.state.fuel, fuel.state.fuel_limit, 1)
-                                    .map_err(|error| error.at_pc(pc))?;
-                                self.executed_instructions =
-                                    self.executed_instructions.wrapping_add(1);
-                                self.maybe_collect()?;
-                            }
-                            charge_fuel(&mut fuel.state.fuel, fuel.state.fuel_limit, own_cost)
-                                .map_err(|error| error.at_pc(pc))?;
-                            self.executed_instructions = self.executed_instructions.wrapping_add(1);
-                            self.maybe_collect()?;
-                            self.record_coverage_hit(program_id, context.prototype, function, pc);
-                            self.record_opcode_execution(instruction.op);
+                            self.charge_frame_instruction(
+                                program_id,
+                                context.prototype,
+                                function,
+                                frame_logical_units,
+                                pc,
+                                instruction,
+                                &registers,
+                                &register_cells,
+                                &varargs,
+                                &pending_return_prefixes,
+                                fuel,
+                            )?;
                         }
 
                         pc += 1;
@@ -5155,7 +5184,7 @@ impl Vm {
                                 &registers,
                                 &register_cells,
                                 &varargs,
-                                context.depth.saturating_add(stackless_self_calls.len()),
+                                context.depth,
                                 call_site,
                             )
                             .map_err(|e| attach_instruction_source(program, function, pc - 1, e))?;
@@ -5177,7 +5206,6 @@ impl Vm {
                                         std::mem::take(&mut pending_return_prefixes),
                                         state,
                                         std::mem::take(&mut stackless_self_calls),
-                                        tail_call_count,
                                         callee,
                                         args,
                                     );
@@ -5194,7 +5222,6 @@ impl Vm {
                                         std::mem::take(&mut pending_return_prefixes),
                                         BytecodeContinuation::ExpandedCalls(state),
                                         std::mem::take(&mut stackless_self_calls),
-                                        tail_call_count,
                                         request,
                                     );
                                 }
@@ -5209,7 +5236,6 @@ impl Vm {
                                         std::mem::take(&mut pending_return_prefixes),
                                         BytecodeContinuation::ExpandedCalls(state),
                                         std::mem::take(&mut stackless_self_calls),
-                                        tail_call_count,
                                         suspension,
                                     );
                                 }
@@ -5293,7 +5319,6 @@ impl Vm {
                                             std::mem::take(&mut pending_return_prefixes),
                                             BytecodeContinuation::Import { register, state },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -5334,7 +5359,6 @@ impl Vm {
                                                 register: instruction.a,
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -5374,7 +5398,6 @@ impl Vm {
                                         std::mem::take(&mut pending_return_prefixes),
                                         BytecodeContinuation::Discard,
                                         std::mem::take(&mut stackless_self_calls),
-                                        tail_call_count,
                                         request,
                                     );
                                 }
@@ -5502,7 +5525,6 @@ impl Vm {
                                                 register: instruction.a,
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -5534,7 +5556,6 @@ impl Vm {
                                                 register: instruction.a,
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -5570,7 +5591,6 @@ impl Vm {
                                                 register: instruction.a,
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -5659,10 +5679,9 @@ impl Vm {
                                 }
                                 let (args_start, argc) = unpack_return_call_aux(instruction.aux)
                                     .map_err(|e| e.at_pc(pc - 1))?;
-                                let callee =
-                                    get_register(&registers, instruction.c).map_err(|e| {
-                                        attach_instruction_source(program, function, pc - 1, e)
-                                    })?;
+                                get_register(&registers, instruction.c).map_err(|e| {
+                                    attach_instruction_source(program, function, pc - 1, e)
+                                })?;
                                 let args_start = usize::from(args_start);
                                 let args_end =
                                     args_start.checked_add(usize::from(argc)).ok_or_else(|| {
@@ -5677,47 +5696,6 @@ impl Vm {
                                         max: registers.len(),
                                     })
                                     .at_pc(pc - 1));
-                                }
-                                let current_function =
-                                    context.current_function.and_then(Value::as_function);
-                                if current_function.is_some()
-                                    && current_function == callee.as_function()
-                                {
-                                    tail_call_count = tail_call_count.saturating_add(1);
-                                    if self.recursion_depth_exceeded(
-                                        context.depth.saturating_add(tail_call_count),
-                                    ) {
-                                        return Err(attach_instruction_source(
-                                            program,
-                                            function,
-                                            pc - 1,
-                                            self.recursion_limit_error(),
-                                        ));
-                                    }
-                                    if prefix_count > 0 {
-                                        pending_return_prefixes.extend_from_slice(
-                                            &registers[prefix_first..prefix_end],
-                                        );
-                                    }
-                                    let tail_args = registers[args_start..args_end].to_vec();
-                                    reset_current_function_frame(
-                                        function,
-                                        &mut registers,
-                                        &mut register_cells,
-                                        &mut varargs,
-                                        &tail_args,
-                                    )
-                                    .map_err(|e| {
-                                        attach_instruction_source(program, function, pc - 1, e)
-                                    })?;
-                                    self.enter_stackless_thread_frame(
-                                        registers.len(),
-                                        varargs.len(),
-                                    );
-                                    #[cfg(feature = "aot-evidence")]
-                                    self.record_interpreter_entry(program, context.prototype);
-                                    pc = 0;
-                                    continue;
                                 }
                                 let synthetic_call = Instruction::with_aux(
                                     Opcode::Call,
@@ -5761,7 +5739,6 @@ impl Vm {
                                             std::mem::take(&mut pending_return_prefixes),
                                             continuation,
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -5780,7 +5757,6 @@ impl Vm {
                                             std::mem::take(&mut pending_return_prefixes),
                                             continuation,
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             suspension,
                                         );
                                     }
@@ -5846,7 +5822,6 @@ impl Vm {
                                                 invert,
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -5899,7 +5874,6 @@ impl Vm {
                                                 register: instruction.a,
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -5975,47 +5949,7 @@ impl Vm {
                                     })?;
                             }
                             Opcode::NewArray => {
-                                let first = instruction.b as usize;
-                                let len = instruction.c as usize;
-                                let end = first.checked_add(len).ok_or_else(|| {
-                                    Error::new(ErrorKind::InvalidProgram {
-                                        reason: "array literal register window overflow",
-                                    })
-                                    .at_pc(pc - 1)
-                                })?;
-                                if end > registers.len() {
-                                    return Err(Error::new(ErrorKind::RegisterOutOfBounds {
-                                        register: end,
-                                        max: registers.len(),
-                                    })
-                                    .at_pc(pc - 1));
-                                }
-                                // `compile_table_to` carries the constructor's
-                                // hash-field count in aux; only the PUC layout
-                                // consumes the pre-sizing hint.
-                                let table = if self.profile.is_puc51_compat() {
-                                    let hash_size =
-                                        usize::try_from(instruction.aux).map_err(|_| {
-                                            Error::new(ErrorKind::InvalidProgram {
-                                                reason: "negative table constructor hash hint",
-                                            })
-                                            .at_pc(pc - 1)
-                                        })?;
-                                    let values = &registers[first..end];
-                                    self.ensure_memory_growth(
-                                        VmCell::puc_table_live_bytes(values.len(), hash_size),
-                                        values,
-                                    )
-                                    .map_err(|error| error.at_pc(pc - 1))?;
-                                    self.heap
-                                        .try_alloc_puc_table_from_parts(values.to_vec(), hash_size)
-                                        .ok_or_else(|| {
-                                            Error::new(ErrorKind::OutOfMemory).at_pc(pc - 1)
-                                        })?
-                                } else {
-                                    self.heap.alloc_array_table(&registers[first..end])
-                                };
-                                set_register(&mut registers, instruction.a, Value::table(table))
+                                self.construct_table(&mut registers, instruction)
                                     .map_err(|e| e.at_pc(pc - 1))?;
                             }
                             Opcode::IpairsPrep => {
@@ -6102,7 +6036,6 @@ impl Vm {
                                             std::mem::take(&mut pending_return_prefixes),
                                             continuation,
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -6128,7 +6061,6 @@ impl Vm {
                                             std::mem::take(&mut pending_return_prefixes),
                                             continuation,
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             suspension,
                                         );
                                     }
@@ -6174,7 +6106,6 @@ impl Vm {
                                             std::mem::take(&mut pending_return_prefixes),
                                             continuation,
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -6200,7 +6131,6 @@ impl Vm {
                                             std::mem::take(&mut pending_return_prefixes),
                                             continuation,
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             suspension,
                                         );
                                     }
@@ -6231,7 +6161,6 @@ impl Vm {
                                             std::mem::take(&mut pending_return_prefixes),
                                             BytecodeContinuation::IteratorPrepare { instruction },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -6266,7 +6195,6 @@ impl Vm {
                                             std::mem::take(&mut pending_return_prefixes),
                                             continuation,
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -6293,7 +6221,6 @@ impl Vm {
                                             std::mem::take(&mut pending_return_prefixes),
                                             continuation,
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             suspension,
                                         );
                                     }
@@ -6340,7 +6267,6 @@ impl Vm {
                                             std::mem::take(&mut pending_return_prefixes),
                                             continuation,
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -6367,7 +6293,6 @@ impl Vm {
                                             std::mem::take(&mut pending_return_prefixes),
                                             continuation,
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             suspension,
                                         );
                                     }
@@ -6395,7 +6320,6 @@ impl Vm {
                                                 register: instruction.a,
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -6441,7 +6365,6 @@ impl Vm {
                                                 register: instruction.a,
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -6456,27 +6379,16 @@ impl Vm {
                                         attach_instruction_source(program, function, pc - 1, e)
                                     })?;
                                 let key = self
-                                    .instruction_string_key_value(
+                                    .load_table_key(
                                         program,
                                         program_id,
-                                        instruction.aux,
-                                        "negative table-key constant index",
-                                        "table-key constant must be a string",
+                                        instruction,
+                                        object,
+                                        &mut registers,
                                     )
                                     .map_err(|e| {
                                         attach_instruction_source(program, function, pc - 1, e)
                                     })?;
-                                let key = self.canonicalize_existing_string_key(
-                                    program_id,
-                                    instruction.aux,
-                                    key,
-                                );
-                                self.advance_fused_instruction_steps_with_root(1, object)?;
-                                if instruction.c != 0 {
-                                    set_register(&mut registers, instruction.c, key).map_err(
-                                        |e| attach_instruction_source(program, function, pc - 1, e),
-                                    )?;
-                                }
                                 let value = self
                                     .get_index_value_with_inline_cache_step(
                                         program,
@@ -6507,7 +6419,6 @@ impl Vm {
                                                 register: instruction.a,
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -6571,7 +6482,6 @@ impl Vm {
                                                 check: instruction.c == 1,
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -6652,7 +6562,6 @@ impl Vm {
                                         std::mem::take(&mut pending_return_prefixes),
                                         BytecodeContinuation::Discard,
                                         std::mem::take(&mut stackless_self_calls),
-                                        tail_call_count,
                                         request,
                                     );
                                 }
@@ -6673,43 +6582,17 @@ impl Vm {
                                     get_register(&registers, instruction.b).map_err(|e| {
                                         attach_instruction_source(program, function, pc - 1, e)
                                     })?;
-                                let expected_key = self
-                                    .instruction_string_key_value(
+                                let key = self
+                                    .store_table_key(
                                         program,
                                         program_id,
                                         instruction.aux,
-                                        "negative table-key constant index",
-                                        "table-key constant must be a string",
+                                        object,
+                                        preloaded_key,
                                     )
                                     .map_err(|e| {
                                         attach_instruction_source(program, function, pc - 1, e)
                                     })?;
-                                let key = if let Some(preloaded_key) = preloaded_key {
-                                    let matches = self
-                                        .raw_equal_values(preloaded_key, expected_key)
-                                        .map_err(|e| {
-                                            attach_instruction_source(program, function, pc - 1, e)
-                                        })?;
-                                    if !matches {
-                                        return Err(attach_instruction_source(
-                                            program,
-                                            function,
-                                            pc - 1,
-                                            Error::new(ErrorKind::InvalidProgram {
-                                                reason: "preloaded table-key register does not match the constant",
-                                            }),
-                                        ));
-                                    }
-                                    expected_key
-                                } else {
-                                    self.advance_fused_instruction_steps_with_root(1, object)?;
-                                    expected_key
-                                };
-                                let key = self.canonicalize_existing_string_key(
-                                    program_id,
-                                    instruction.aux,
-                                    key,
-                                );
                                 let step = self
                                     .set_index_value_with_inline_cache_step(
                                         program,
@@ -6737,7 +6620,6 @@ impl Vm {
                                         std::mem::take(&mut pending_return_prefixes),
                                         BytecodeContinuation::Discard,
                                         std::mem::take(&mut stackless_self_calls),
-                                        tail_call_count,
                                         request,
                                     );
                                 }
@@ -6944,75 +6826,6 @@ impl Vm {
                                     .map_err(|e| e.at_pc(pc - 1))?;
                             }
                             Opcode::Call | Opcode::FastCall => {
-                                if empty_return_follows(function, pc) {
-                                    let callee =
-                                        get_register(&registers, instruction.b).map_err(|e| {
-                                            attach_instruction_source(program, function, pc - 1, e)
-                                        })?;
-                                    let current_function =
-                                        context.current_function.and_then(Value::as_function);
-                                    if allow_stackless_self_calls
-                                        && current_function.is_some()
-                                        && current_function == callee.as_function()
-                                    {
-                                        tail_call_count = tail_call_count.saturating_add(1);
-                                        if self.recursion_depth_exceeded(
-                                            context.depth.saturating_add(tail_call_count),
-                                        ) {
-                                            return Err(attach_instruction_source(
-                                                program,
-                                                function,
-                                                pc - 1,
-                                                self.recursion_limit_error(),
-                                            ));
-                                        }
-                                        if instruction.aux < 0
-                                            || instruction.aux > i32::from(u8::MAX)
-                                        {
-                                            return Err(Error::new(ErrorKind::InvalidProgram {
-                                                reason: "invalid function call arity",
-                                            })
-                                            .at_pc(pc - 1));
-                                        }
-                                        let args_start = usize::from(instruction.c);
-                                        let args_end = args_start
-                                            .checked_add(instruction.aux as usize)
-                                            .ok_or_else(|| {
-                                                Error::new(ErrorKind::InvalidProgram {
-                                                    reason: "function argument window overflow",
-                                                })
-                                                .at_pc(pc - 1)
-                                            })?;
-                                        if args_end > registers.len() {
-                                            return Err(Error::new(
-                                                ErrorKind::RegisterOutOfBounds {
-                                                    register: args_end,
-                                                    max: registers.len(),
-                                                },
-                                            )
-                                            .at_pc(pc - 1));
-                                        }
-                                        let tail_args = registers[args_start..args_end].to_vec();
-                                        reset_current_function_frame(
-                                            function,
-                                            &mut registers,
-                                            &mut register_cells,
-                                            &mut varargs,
-                                            &tail_args,
-                                        )
-                                        .map_err(|e| {
-                                            attach_instruction_source(program, function, pc - 1, e)
-                                        })?;
-                                        self.enter_stackless_thread_frame(
-                                            registers.len(),
-                                            varargs.len(),
-                                        );
-                                        #[cfg(feature = "aot-evidence")]
-                                        self.record_interpreter_entry(program, context.prototype);
-                                        pc = 0;
-                                        continue;
-                                    }
-                                }
                                 let callee =
                                     get_register(&registers, instruction.b).map_err(|e| {
                                         attach_instruction_source(program, function, pc - 1, e)
@@ -7045,10 +6858,7 @@ impl Vm {
                                         })
                                         .at_pc(pc - 1));
                                     }
-                                    let next_depth = context
-                                        .depth
-                                        .saturating_add(stackless_self_calls.len())
-                                        .saturating_add(1);
+                                    let next_depth = context.depth.saturating_add(1);
                                     if self.recursion_depth_exceeded(next_depth) {
                                         return Err(attach_instruction_source(
                                             program,
@@ -7076,6 +6886,7 @@ impl Vm {
                                     let debug_mark =
                                         self.push_stackless_self_call_debug_frame(&debug_frame);
                                     let frame = StacklessSelfCallFrame {
+                                        caller_depth: context.depth,
                                         thread_stack_top: self.current_thread_stack_top(),
                                         pc,
                                         registers: std::mem::take(&mut registers),
@@ -7085,12 +6896,12 @@ impl Vm {
                                             &mut pending_return_prefixes,
                                         ),
                                         continuation,
-                                        tail_call_count,
                                         root_mark,
                                         debug_mark,
                                         debug_frame,
                                     };
                                     stackless_self_calls.push(frame);
+                                    context.depth = next_depth;
                                     registers = RegisterValues::new();
                                     registers.resize(function.max_registers, Value::nil());
                                     register_cells = RegisterCells::new();
@@ -7130,7 +6941,6 @@ impl Vm {
                                     #[cfg(feature = "aot-evidence")]
                                     self.record_interpreter_entry(program, context.prototype);
                                     pc = 0;
-                                    tail_call_count = 0;
                                     continue;
                                 }
                                 if instruction.op == Opcode::FastCall {
@@ -7223,7 +7033,6 @@ impl Vm {
                                                 register: instruction.a,
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -7241,7 +7050,6 @@ impl Vm {
                                                 register: instruction.a,
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             suspension,
                                         );
                                     }
@@ -7282,7 +7090,6 @@ impl Vm {
                                                 count: usize::from(instruction.c),
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -7301,7 +7108,6 @@ impl Vm {
                                                 count: usize::from(instruction.c),
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             suspension,
                                         );
                                     }
@@ -7406,7 +7212,6 @@ impl Vm {
                                                 count: usize::from(instruction.c),
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -7425,7 +7230,6 @@ impl Vm {
                                                 count: usize::from(instruction.c),
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             suspension,
                                         );
                                     }
@@ -7500,7 +7304,6 @@ impl Vm {
                                             std::mem::take(&mut pending_return_prefixes),
                                             continuation,
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -7519,7 +7322,6 @@ impl Vm {
                                             std::mem::take(&mut pending_return_prefixes),
                                             continuation,
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             suspension,
                                         );
                                     }
@@ -7647,7 +7449,6 @@ impl Vm {
                                                     })?,
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -7673,7 +7474,6 @@ impl Vm {
                                                     })?,
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             suspension,
                                         );
                                     }
@@ -7783,7 +7583,6 @@ impl Vm {
                                                     })?,
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             request,
                                         );
                                     }
@@ -7809,7 +7608,6 @@ impl Vm {
                                                     })?,
                                             },
                                             std::mem::take(&mut stackless_self_calls),
-                                            tail_call_count,
                                             suspension,
                                         );
                                     }
@@ -8118,7 +7916,6 @@ impl Vm {
         pending_return_prefixes: Vec<Value>,
         continuation: BytecodeContinuation,
         stackless_self_calls: Vec<StacklessSelfCallFrame>,
-        tail_call_count: usize,
         mut suspension: CoroutineYield,
     ) -> VmFlowResult<ReturnValues> {
         let prepared = (|| {
@@ -8146,7 +7943,6 @@ impl Vm {
                 pending_return_prefixes,
                 continuation,
                 stackless_self_calls,
-                tail_call_count,
             })?;
             Ok(frame)
         })();
@@ -12769,38 +12565,19 @@ impl Vm {
             traceback.push_str(&String::from_utf8_lossy(&message));
             traceback.push('\n');
         }
-        if let Some(thread) = thread {
-            let entries = self.coroutine_debug_traceback_entries(thread);
-            for (location, debug_name) in entries.into_iter().skip(level) {
-                traceback.push_str(&location.source);
-                traceback.push(':');
-                traceback.push_str(&location.line.to_string());
-                if let Some(debug_name) = debug_name {
-                    traceback.push_str(" function ");
-                    traceback.push_str(&debug_name);
-                }
-                traceback.push('\n');
-            }
-            return Ok(self.heap.intern_string_value_bytes(traceback.as_bytes()));
-        }
-
-        if let Some(snapshot) = self.protected_error_traceback.as_ref() {
-            let entries = self.debug_traceback_entries_from_error_snapshot(snapshot);
-            for (location, debug_name) in entries.into_iter().skip(level.saturating_sub(1)) {
-                traceback.push_str(&location.source);
-                traceback.push(':');
-                traceback.push_str(&location.line.to_string());
-                if let Some(debug_name) = debug_name {
-                    traceback.push_str(" function ");
-                    traceback.push_str(&debug_name);
-                }
-                traceback.push('\n');
-            }
-            return Ok(self.heap.intern_string_value_bytes(traceback.as_bytes()));
-        }
-
-        let entries = self.debug_traceback_entries(call_site);
-        for (location, debug_name) in entries.into_iter().skip(level.saturating_sub(1)) {
+        let (entries, skip) = if let Some(thread) = thread {
+            (self.coroutine_debug_traceback_entries(thread), level)
+        } else {
+            let entries = match &self.protected_error_traceback {
+                Some(snapshot) => self.debug_traceback_entries_from_frames(
+                    &snapshot.frames,
+                    snapshot.top_location.clone(),
+                ),
+                None => self.debug_traceback_entries(call_site),
+            };
+            (entries, level.saturating_sub(1))
+        };
+        for (location, debug_name) in entries.into_iter().skip(skip) {
             traceback.push_str(&location.source);
             traceback.push(':');
             traceback.push_str(&location.line.to_string());
@@ -12831,7 +12608,7 @@ impl Vm {
         &self,
         call_site: Option<ErrorLocation>,
     ) -> Vec<(ErrorLocation, Option<String>)> {
-        self.debug_traceback_entries_from_frames(&self.call_stack, call_site)
+        self.debug_traceback_entries_from_frames(self.current_call_stack(), call_site)
     }
 
     fn debug_traceback_entries_from_frames(
@@ -12839,39 +12616,20 @@ impl Vm {
         frames: &[CallStackFrame],
         top_location: Option<ErrorLocation>,
     ) -> Vec<(ErrorLocation, Option<String>)> {
-        let frames = logical_debug_frames(frames);
+        // Each saved call site belongs to the caller. The innermost frame
+        // supplies its current PC separately; its call site locates the next frame.
+        let mut location = top_location;
         let mut entries = Vec::new();
-        if let Some(location) = top_location {
-            entries.push((
-                location,
-                frames.last().and_then(|frame| frame.debug_name.clone()),
-            ));
-        }
-        let skip_top_frame = !entries.is_empty();
-        for frame in frames.iter().rev().skip(if skip_top_frame { 1 } else { 0 }) {
-            if let Some(location) = &frame.call_site {
-                entries.push((location.clone(), frame.debug_name.clone()));
+        for frame in logical_debug_frames(frames).into_iter().rev() {
+            if let Some(site) = location {
+                entries.push((site, frame.debug_name));
             }
+            location = frame.call_site;
         }
-        entries
-    }
-
-    fn debug_traceback_entries_from_error_snapshot(
-        &self,
-        snapshot: &TracebackSnapshot,
-    ) -> Vec<(ErrorLocation, Option<String>)> {
-        let mut entries = Vec::new();
-        let frames = logical_debug_frames(&snapshot.frames);
-        if let Some(location) = &snapshot.top_location {
-            entries.push((
-                location.clone(),
-                frames.last().and_then(|frame| frame.debug_name.clone()),
-            ));
-        }
-        for frame in frames.iter().rev() {
-            if let Some(location) = &frame.call_site {
-                entries.push((location.clone(), frame.debug_name.clone()));
-            }
+        // A protected snapshot can stop at a caller whose call site is known
+        // but whose frame (and therefore function name) is outside the snapshot.
+        if let Some(site) = location {
+            entries.push((site, None));
         }
         entries
     }
@@ -12951,7 +12709,7 @@ impl Vm {
         }
 
         let (function, debug_name, location) = {
-            let frames = logical_debug_frames(&self.call_stack);
+            let frames = logical_debug_frames(self.current_call_stack());
             let Some(frame_index) = frames.len().checked_sub(level) else {
                 return Ok(None);
             };
@@ -13411,12 +13169,16 @@ impl Vm {
     }
 
     fn current_coroutine_frames(&self) -> Vec<CallStackFrame> {
+        clone_debug_snapshot_frames(self.current_call_stack())
+    }
+
+    fn current_call_stack(&self) -> &[CallStackFrame] {
         let base = self
             .running_coroutine_stack_bases
             .last()
             .copied()
             .unwrap_or(0);
-        clone_debug_snapshot_frames(self.call_stack.get(base..).unwrap_or(&[]))
+        &self.call_stack[base..]
     }
 
     fn with_diagnostic_reason(
@@ -13720,195 +13482,110 @@ impl Vm {
     fn resume_coroutine_frames(
         &mut self,
         coroutine: usize,
-        frames: Vec<CoroutineFrame>,
-        resume_results: Vec<Value>,
-        fuel: &mut Execution<'_>,
-    ) -> VmFlowResult<Vec<Value>> {
-        let active_frames = match try_clone_coroutine_frames(&frames) {
-            Ok(frames) => frames,
-            Err(error) => {
-                self.release_require_frames(&frames);
-                return Err(error);
-            }
-        };
-        let parent_non_yieldable_depth = std::mem::take(&mut self.non_yieldable_depth);
-        self.running_coroutines.push(coroutine);
-        self.running_coroutine_stack_bases
-            .push(self.call_stack.len());
-        self.running_coroutine_active_frame_bases
-            .push(self.active_coroutine_frames.len());
-        self.active_coroutine_frames.push(active_frames);
-        self.mark_control_memory_dirty();
-        let flow = self.resume_coroutine_frames_inner(frames, resume_results, fuel);
-        let active = self.active_coroutine_frames.pop();
-        debug_assert!(active.is_some());
-        let stack_base = self.running_coroutine_stack_bases.pop();
-        debug_assert_eq!(stack_base, Some(self.call_stack.len()));
-        let active_base = self.running_coroutine_active_frame_bases.pop();
-        debug_assert_eq!(active_base, Some(self.active_coroutine_frames.len()));
-        let running = self.running_coroutines.pop();
-        debug_assert_eq!(running, Some(coroutine));
-        debug_assert_eq!(self.non_yieldable_depth, 0);
-        self.non_yieldable_depth = parent_non_yieldable_depth;
-        self.mark_control_memory_dirty();
-        flow
-    }
-
-    fn resume_coroutine_error(
-        &mut self,
-        coroutine: usize,
-        frames: Vec<CoroutineFrame>,
-        error: Error,
-        fuel: &mut Execution<'_>,
-    ) -> VmFlowResult<Vec<Value>> {
-        let active_frames = match try_clone_coroutine_frames(&frames) {
-            Ok(frames) => frames,
-            Err(error) => {
-                self.release_require_frames(&frames);
-                return Err(error);
-            }
-        };
-        let parent_non_yieldable_depth = std::mem::take(&mut self.non_yieldable_depth);
-        self.running_coroutines.push(coroutine);
-        self.running_coroutine_stack_bases
-            .push(self.call_stack.len());
-        self.running_coroutine_active_frame_bases
-            .push(self.active_coroutine_frames.len());
-        self.active_coroutine_frames.push(active_frames);
-        self.mark_control_memory_dirty();
-        let flow = self.propagate_coroutine_error(frames, error, fuel);
-        let active = self.active_coroutine_frames.pop();
-        debug_assert!(active.is_some());
-        let stack_base = self.running_coroutine_stack_bases.pop();
-        debug_assert_eq!(stack_base, Some(self.call_stack.len()));
-        let active_base = self.running_coroutine_active_frame_bases.pop();
-        debug_assert_eq!(active_base, Some(self.active_coroutine_frames.len()));
-        let running = self.running_coroutines.pop();
-        debug_assert_eq!(running, Some(coroutine));
-        debug_assert_eq!(self.non_yieldable_depth, 0);
-        self.non_yieldable_depth = parent_non_yieldable_depth;
-        self.mark_control_memory_dirty();
-        flow
-    }
-
-    fn resume_coroutine_frames_inner(
-        &mut self,
         mut frames: Vec<CoroutineFrame>,
-        mut results: Vec<Value>,
+        resumed: Result<Vec<Value>>,
         fuel: &mut Execution<'_>,
     ) -> VmFlowResult<Vec<Value>> {
-        loop {
-            if frames.is_empty() {
-                return Ok(VmFlow::Return(results));
-            }
-            let frame = frames.remove(0);
-            let flow_result = match frame {
-                CoroutineFrame::Bytecode(frame) => {
-                    self.resume_suspended_bytecode_frame(frame.into_inner(), results, fuel)
-                }
-                CoroutineFrame::Require(frame) => self
-                    .finish_required_module(frame, results)
-                    .map(VmFlow::Return),
-                CoroutineFrame::Native(_) => {
-                    return Err(Error::new(ErrorKind::InvalidProgram {
-                        reason: "native completion escaped its driver",
-                    }));
-                }
-                CoroutineFrame::PCall { .. } => {
-                    let mut protected_results = Vec::with_capacity(results.len() + 1);
-                    protected_results.push(Value::boolean(true));
-                    protected_results.extend(results);
-                    results = protected_results;
-                    continue;
-                }
-                CoroutineFrame::XPCall(_) => {
-                    let mut protected_results = Vec::with_capacity(results.len() + 1);
-                    protected_results.push(Value::boolean(true));
-                    protected_results.extend(results);
-                    results = protected_results;
-                    continue;
-                }
-            };
-            let flow = match flow_result {
-                Ok(flow) => flow,
-                Err(error) => return self.propagate_coroutine_error(frames, error, fuel),
-            };
-            match flow {
-                VmFlow::Call(_) => return Err(escaped_deferred_call()),
-                VmFlow::Return(returned) => {
-                    results = returned;
-                }
-                VmFlow::Yield(mut suspension) => {
-                    if suspension.frames.try_reserve(frames.len()).is_err() {
-                        self.release_require_frames(&suspension.frames);
-                        self.release_require_frames(&frames);
-                        return Err(Error::new(ErrorKind::OutOfMemory).without_source_location());
-                    }
-                    suspension.frames.extend(frames);
-                    return Ok(VmFlow::Yield(suspension));
-                }
-            }
-        }
-    }
-
-    fn propagate_coroutine_error(
-        &mut self,
-        mut frames: Vec<CoroutineFrame>,
-        error: Error,
-        fuel: &mut Execution<'_>,
-    ) -> VmFlowResult<Vec<Value>> {
-        if error_is_uncatchable(&error, fuel) {
+        let base = self.call_stack.len();
+        if let Err(error) = self.restore_coroutine_headers(&mut frames) {
+            self.call_stack.truncate(base);
             self.release_require_frames(&frames);
+            self.mark_control_memory_dirty();
             return Err(error);
         }
-        loop {
-            if frames.is_empty() {
-                return Err(error);
+        let parent_boundary = std::mem::take(&mut self.non_yieldable_depth);
+        self.running_coroutines.push(coroutine);
+        self.running_coroutine_stack_bases.push(base);
+        self.running_coroutine_active_frame_bases
+            .push(self.active_coroutine_frames.len());
+        frames.reverse();
+        self.active_coroutine_frames.push(frames);
+        self.mark_control_memory_dirty();
+
+        // All suspended locals are rooted in the pending frames. Resume values
+        // or the injected guest error must also survive quota-triggered collection.
+        let roots = match &resumed {
+            Ok(values) => values.as_slice(),
+            Err(Error {
+                kind: ErrorKind::GuestError { value, .. },
+                ..
+            }) => std::slice::from_ref(value),
+            Err(_) => &[],
+        };
+        let admitted = self.ensure_memory_growth(0, roots);
+        let flow = match admitted {
+            Ok(()) => {
+                self.drive_pending_frames(resumed.map(|v| VmFlow::Return(v.into())), base, fuel)
             }
-            match frames.remove(0) {
-                CoroutineFrame::Bytecode(_) | CoroutineFrame::Native(_) => {}
-                CoroutineFrame::Require(frame) => self.release_module_load(&frame),
-                CoroutineFrame::PCall { .. } => {
-                    self.last_error_traceback = None;
-                    self.mark_control_memory_dirty();
-                    let error = self.error_object(error);
-                    return self.resume_coroutine_frames_inner(
-                        frames,
-                        vec![Value::boolean(false), error],
-                        fuel,
-                    );
-                }
-                CoroutineFrame::XPCall(frame) => {
-                    // No bytecode header is active while unwinding a resumed
-                    // coroutine. The handler still runs above the suspended caller.
-                    let caller_top = frames
-                        .iter()
-                        .find_map(|frame| match frame {
-                            CoroutineFrame::Bytecode(frame) => Some(frame.thread_stack_top),
-                            _ => None,
-                        })
-                        .unwrap_or(0);
-                    let running = *self
-                        .running_coroutines
-                        .last()
-                        .expect("resuming a coroutine");
-                    let saved_top = std::mem::replace(
-                        &mut self.coroutines[running].suspended_caller_top,
-                        caller_top,
-                    );
-                    let outcome = self.resume_xpcall_error_handler(frame, error, fuel);
-                    self.coroutines[running].suspended_caller_top = saved_top;
-                    let results = match outcome {
-                        Ok(results) => results,
-                        Err(error) => {
-                            self.release_require_frames(&frames);
-                            return Err(error);
-                        }
-                    };
-                    return self.resume_coroutine_frames_inner(frames, results, fuel);
-                }
+            Err(error) => {
+                let pending = self
+                    .active_coroutine_frames
+                    .pop()
+                    .expect("running coroutine frame stack");
+                self.release_require_frames(&pending);
+                self.call_stack.truncate(base);
+                Err(error)
             }
+        };
+        let stack_base = self.running_coroutine_stack_bases.pop();
+        debug_assert_eq!(stack_base, Some(self.call_stack.len()));
+        let active_base = self.running_coroutine_active_frame_bases.pop();
+        debug_assert_eq!(active_base, Some(self.active_coroutine_frames.len()));
+        let running = self.running_coroutines.pop();
+        debug_assert_eq!(running, Some(coroutine));
+        debug_assert_eq!(self.non_yieldable_depth, 0);
+        self.non_yieldable_depth = parent_boundary;
+        self.mark_control_memory_dirty();
+        flow.map(into_vec_flow)
+    }
+
+    fn restore_coroutine_headers(&mut self, frames: &mut [CoroutineFrame]) -> Result<()> {
+        let oom = |_| Error::new(ErrorKind::OutOfMemory).without_source_location();
+        let base = self.call_stack.len();
+        let header_count = frames
+            .iter()
+            .filter(|f| matches!(f, CoroutineFrame::Bytecode(_)))
+            .count();
+        self.call_stack.try_reserve(header_count).map_err(oom)?;
+        self.active_coroutine_frames.try_reserve(1).map_err(oom)?;
+        for saved in frames.iter_mut().rev() {
+            let saved = match saved {
+                CoroutineFrame::Bytecode(frame) => frame,
+                CoroutineFrame::XPCall(handler) => {
+                    handler.traceback_base = self.call_stack.len() - base;
+                    continue;
+                }
+                _ => continue,
+            };
+            let program = self.dynamic_program(saved.program_id)?;
+            let function = match saved.prototype {
+                Some(index) => program.functions.get(index as usize).ok_or_else(|| {
+                    Error::new(ErrorKind::InvalidProgram {
+                        reason: "suspended coroutine function prototype is missing",
+                    })
+                })?,
+                None => &program.main,
+            };
+            let mut header = CallStackFrame {
+                thread_stack_top: saved.thread_stack_top,
+                instruction: saved.pc.checked_sub(1).map(|pc| (saved.prototype, pc)),
+                program: Some(saved.program_id),
+                function: saved.current_function,
+                debug_name: try_clone_optional_string(function.debug_name.as_deref())?,
+                environment: saved.environment,
+                thread_environment: saved.thread_environment,
+                module_cohort: saved.module_cohort,
+                call_site: saved.call_site.clone(),
+                roots: Vec::new(),
+                stackless_roots: Vec::new(),
+                stackless_debug_frames: Vec::new(),
+            };
+            for activation in &saved.stackless_self_calls {
+                push_stackless_debug_frame_run(&mut header, &activation.debug_frame);
+            }
+            self.call_stack.push(header);
         }
+        Ok(())
     }
 
     fn resume_xpcall_error_handler(
@@ -13932,55 +13609,6 @@ impl Vm {
             error,
             fuel,
         )
-    }
-
-    fn resume_suspended_bytecode_frame(
-        &mut self,
-        frame: SuspendedBytecodeFrame,
-        resume_results: Vec<Value>,
-        fuel: &mut Execution<'_>,
-    ) -> VmFlowResult<Vec<Value>> {
-        let program = self.dynamic_program(frame.program_id)?;
-        let function = match frame.prototype {
-            Some(prototype) => program.functions.get(prototype as usize).ok_or_else(|| {
-                Error::new(ErrorKind::InvalidProgram {
-                    reason: "suspended coroutine function prototype is missing",
-                })
-            })?,
-            None => &program.main,
-        };
-        let captures = frame.captures;
-        self.run_function(
-            &program,
-            Some(frame.program_id),
-            function,
-            &[],
-            FunctionCallContext {
-                current_function: frame.current_function,
-                captures: &captures,
-                depth: frame.depth,
-                environment: frame.environment,
-                thread_environment: frame.thread_environment,
-                module_cohort: frame.module_cohort,
-                call_site: frame.call_site,
-                prototype: frame.prototype,
-            },
-            Some(ResumedFunctionState {
-                thread_stack_top: frame.thread_stack_top,
-                pc: frame.pc,
-                registers: frame.registers,
-                register_cells: frame.register_cells,
-                varargs: frame.varargs,
-                pending_return_prefixes: frame.pending_return_prefixes,
-                continuation: frame.continuation,
-                resume_results,
-                resume_error: None,
-                stackless_self_calls: frame.stackless_self_calls,
-                tail_call_count: frame.tail_call_count,
-            }),
-            fuel,
-        )
-        .map(into_vec_flow)
     }
 
     fn native_coroutine_resume(
@@ -14022,7 +13650,7 @@ impl Vm {
             return Ok(values);
         } else {
             let frames = std::mem::take(&mut self.coroutines[coroutine].frames);
-            self.resume_coroutine_frames(coroutine, frames, args[1..].to_vec(), fuel)
+            self.resume_coroutine_frames(coroutine, frames, Ok(args[1..].to_vec()), fuel)
         };
         let result = match flow {
             Ok(VmFlow::Call(_)) => return Err(escaped_deferred_call()),
@@ -14089,9 +13717,9 @@ impl Vm {
             // The upstream harness discards lua_resumeerror's status.
             return Ok(Vec::new());
         }
-        let frames = std::mem::take(&mut self.coroutines[coroutine].frames);
         let error = self.guest_error_from_value(args[1])?;
-        let flow = self.resume_coroutine_error(coroutine, frames, error, fuel);
+        let frames = std::mem::take(&mut self.coroutines[coroutine].frames);
+        let flow = self.resume_coroutine_frames(coroutine, frames, Err(error), fuel);
         let result = match flow {
             Ok(VmFlow::Call(_)) => return Err(escaped_deferred_call()),
             Ok(VmFlow::Return(_)) => {
@@ -14160,7 +13788,7 @@ impl Vm {
             self.resume_coroutine_frames(
                 coroutine,
                 frames,
-                args.get(1..).unwrap_or(&[]).to_vec(),
+                Ok(args.get(1..).unwrap_or(&[]).to_vec()),
                 fuel,
             )
         };
@@ -14226,7 +13854,6 @@ impl Vm {
             })
         })?;
         self.coroutines.push(CoroutineState {
-            suspended_caller_top: 0,
             handle,
             callee,
             thread_environment,
@@ -20016,6 +19643,75 @@ impl Vm {
         Ok(true)
     }
 
+    fn charge_frame_instruction(
+        &mut self,
+        program_id: Option<u32>,
+        prototype: Option<u32>,
+        function: &Function,
+        units: Option<&[u32]>,
+        pc: usize,
+        instruction: Instruction,
+        registers: &[Value],
+        register_cells: &[Option<u32>],
+        varargs: &[Value],
+        pending_return_prefixes: &[Value],
+        fuel: &mut Execution<'_>,
+    ) -> Result<()> {
+        // Folded logical instructions all have fuel cost
+        // one, so the restored schedule is the
+        // instruction's own cost plus its extra units.
+        let extra_units = logical_unit_at(units, pc).saturating_sub(1);
+        let own_cost = self
+            .instruction_fuel_cost(instruction)
+            .map_err(|e| e.at_pc(pc))?;
+        let fuel_cost = own_cost.saturating_add(extra_units);
+        // Registers are unchanged until this instruction's
+        // own semantics run below, so one check against the
+        // group's whole prospective distance covers every
+        // charge in the loop beneath it: nothing about the
+        // root snapshot's accuracy depends on how many of
+        // those charges the fuel budget actually affords.
+        let weak_collection_due = self.weak_collection_due_within(fuel_cost);
+        if weak_collection_due
+            || self.settings.memory_limit_bytes.is_some()
+            || instruction_may_invoke_guest(registers, instruction)
+        {
+            #[cfg(any(test, feature = "executor-diagnostics"))]
+            self.note_root_refresh_trigger(instruction.op, false);
+            self.update_current_gc_roots(
+                registers,
+                register_cells,
+                varargs,
+                pending_return_prefixes,
+            );
+        }
+        // Charge one folded unit at a time -- each costs
+        // exactly one fuel, by the invariant above -- with
+        // its own `executed_instructions` advance and
+        // `maybe_collect` call, so a budget that runs out
+        // inside this group leaves the schedule exactly
+        // where the unoptimized program would have left it
+        // after charging that many folded instructions,
+        // instead of discarding the whole group's
+        // already-earned progress (design/58-vm-core2.md
+        // §C2.3, "fuel exhaustion mid-group"). Real
+        // dispatch below only ever runs once every unit in
+        // the group -- folded and own -- has been charged.
+        for _ in 0..extra_units {
+            charge_fuel(&mut fuel.state.fuel, fuel.state.fuel_limit, 1)
+                .map_err(|error| error.at_pc(pc))?;
+            self.executed_instructions = self.executed_instructions.wrapping_add(1);
+            self.maybe_collect()?;
+        }
+        charge_fuel(&mut fuel.state.fuel, fuel.state.fuel_limit, own_cost)
+            .map_err(|error| error.at_pc(pc))?;
+        self.executed_instructions = self.executed_instructions.wrapping_add(1);
+        self.maybe_collect()?;
+        self.record_coverage_hit(program_id, prototype, function, pc);
+        self.record_opcode_execution(instruction.op);
+        Ok(())
+    }
+
     fn instruction_fuel_cost(&self, instruction: Instruction) -> Result<u64> {
         let cost = OPCODE_FUEL_OR_SPECIAL[instruction.op as usize];
         if cost != 0 {
@@ -23321,6 +23017,7 @@ fn try_clone_stackless_self_call_frame(
     frame: &StacklessSelfCallFrame,
 ) -> Result<StacklessSelfCallFrame> {
     Ok(StacklessSelfCallFrame {
+        caller_depth: frame.caller_depth,
         thread_stack_top: frame.thread_stack_top,
         pc: frame.pc,
         registers: try_copy_register_values(&frame.registers)?,
@@ -23328,7 +23025,6 @@ fn try_clone_stackless_self_call_frame(
         varargs: try_copy_vec(&frame.varargs)?,
         pending_return_prefixes: try_copy_vec(&frame.pending_return_prefixes)?,
         continuation: try_clone_bytecode_continuation(&frame.continuation)?,
-        tail_call_count: frame.tail_call_count,
         root_mark: frame.root_mark,
         debug_mark: frame.debug_mark,
         debug_frame: try_clone_stackless_debug_frame(&frame.debug_frame)?,
@@ -23369,7 +23065,6 @@ fn try_clone_suspended_bytecode_frame(
         pending_return_prefixes: try_copy_vec(&frame.pending_return_prefixes)?,
         continuation: try_clone_bytecode_continuation(&frame.continuation)?,
         stackless_self_calls: try_clone_stackless_self_call_frames(&frame.stackless_self_calls)?,
-        tail_call_count: frame.tail_call_count,
     })
 }
 
@@ -23417,7 +23112,6 @@ fn try_clone_coroutine_debug_snapshot(
 
 fn try_clone_coroutine_state(coroutine: &CoroutineState) -> Result<CoroutineState> {
     Ok(CoroutineState {
-        suspended_caller_top: coroutine.suspended_caller_top,
         handle: coroutine.handle,
         callee: coroutine.callee,
         thread_environment: coroutine.thread_environment,
@@ -25003,43 +24697,6 @@ fn value_is_heap_backed_root(value: Value) -> bool {
             | ValueKind::Buffer
             | ValueKind::Vector
     )
-}
-
-fn reset_current_function_frame(
-    function: &Function,
-    registers: &mut [Value],
-    register_cells: &mut [Option<u32>],
-    varargs: &mut Vec<Value>,
-    args: &[Value],
-) -> Result<()> {
-    registers.fill(Value::nil());
-    register_cells.fill(None);
-    for (index, arg) in args
-        .iter()
-        .copied()
-        .take(function.parameter_count)
-        .enumerate()
-    {
-        let register = u8::try_from(index).map_err(|_| {
-            Error::new(ErrorKind::InvalidProgram {
-                reason: "function parameter register index overflow",
-            })
-        })?;
-        set_register(registers, register, arg)?;
-    }
-    if function.is_vararg && args.len() > function.parameter_count {
-        *varargs = args[function.parameter_count..].to_vec();
-    } else {
-        varargs.clear();
-    }
-    Ok(())
-}
-
-fn empty_return_follows(function: &Function, next_pc: usize) -> bool {
-    function
-        .code
-        .get(next_pc)
-        .is_some_and(|instruction| instruction.op == Opcode::Return && instruction.b == 0)
 }
 
 fn get_number(registers: &[Value], register: u8) -> Result<f64> {
@@ -27781,7 +27438,6 @@ mod unpack_stack_tests {
                 pending_return_prefixes: vec![],
                 continuation: BytecodeContinuation::WriteFixed { base: 0, count: 2 },
                 stackless_self_calls: vec![],
-                tail_call_count: 0,
             })
             .unwrap();
             let frames = vec![
@@ -27796,7 +27452,7 @@ mod unpack_stack_tests {
             ];
             let error = vm.guest_error_from_value(error_table).unwrap();
             let flow = vm
-                .resume_coroutine_error(coroutine, frames, error, &mut fuel)
+                .resume_coroutine_frames(coroutine, frames, Err(error), &mut fuel)
                 .unwrap();
             let VmFlow::Return(values) = flow else {
                 panic!("the handler must finish synchronously")
@@ -27810,7 +27466,7 @@ mod unpack_stack_tests {
                     Some("error in error handling")
                 );
             }
-            assert_eq!(vm.coroutines[coroutine].suspended_caller_top, 0);
+            assert_eq!(vm.current_thread_stack_top(), 0);
         }
     }
 }
@@ -32005,7 +31661,6 @@ mod inline_cache_tests {
         let live_root = vm.retain_value(Value::userdata(live_handle)).unwrap();
         for handle in [live_handle, dead_handle] {
             vm.coroutines.push(CoroutineState {
-                suspended_caller_top: 0,
                 handle,
                 callee: Value::nil(),
                 thread_environment: vm.globals,
@@ -32061,7 +31716,6 @@ mod inline_cache_tests {
             first_debug_info_level: 0,
         };
         vm.coroutines.push(CoroutineState {
-            suspended_caller_top: 0,
             handle: first_handle,
             callee: Value::nil(),
             thread_environment: environment,
@@ -32072,7 +31726,6 @@ mod inline_cache_tests {
             debug_snapshot: Some(snapshot(Value::userdata(second_handle))),
         });
         vm.coroutines.push(CoroutineState {
-            suspended_caller_top: 0,
             handle: second_handle,
             callee: Value::nil(),
             thread_environment: environment,

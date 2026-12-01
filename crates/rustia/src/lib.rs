@@ -185,6 +185,8 @@ mod engine_boundary_tests;
 mod error;
 mod extension_api;
 mod function;
+#[cfg(feature = "aot")]
+mod generated_frame;
 mod host_function;
 mod invocation;
 mod live_value;
@@ -229,6 +231,12 @@ pub use extension_api::{
 };
 pub use function::{
     Exports, FromHostArgument, Function, IntoHostFunction, IntoHostReturn, IntoHostValue,
+};
+#[cfg(feature = "aot")]
+#[doc(hidden)]
+pub use generated_frame::{
+    AotGeneratedCode, GeneratedBody, GeneratedBuiltin, GeneratedError, GeneratedExit,
+    GeneratedFrame, GeneratedResult,
 };
 pub use host_function::{HostFunction, IntoHostFunctionDefinition};
 pub use invocation::{

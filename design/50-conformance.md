@@ -2,7 +2,7 @@
 
 > **HISTORICAL DESIGN INVENTORY; EXECUTABLE CORPUS IS AUTHORITATIVE (updated 2026-08-13).** This file began as
 > a 709-row model-assisted inventory, and its older body prose can still lag implementation. The live executable
-> ground truth is now **736 fixtures / 526 refs / 0 pending**: 718/508 are Luau 0.709 oracle-backed and 18/18
+> ground truth is now **737 fixtures / 526 refs / 0 pending**: 719/508 are Luau 0.709 oracle-backed and 18/18
 > are offline PUC 5.1.5 oracle-backed. The corpus is
 > enforced by project-status checks. The CORRECTIONS block below still supersedes contradictory historical rows;
 > that named executable denominator does not imply a one-to-one audit of every historical inventory row. New or

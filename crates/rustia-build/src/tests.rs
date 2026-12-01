@@ -11,6 +11,23 @@ const MANIFEST: &str = "[package.metadata.rustia.bundles.gameplay]\nroot='script
 fn typed_manifest_rejects_mistakes() {
     for (config, message) in [
         (MANIFEST.replace("moddable", "modable"), "unknown"),
+        (format!("{MANIFEST}\nmodules='choice.luau'"), "array"),
+        (
+            format!("{MANIFEST}\nmodules=['sub/../choice.luau']"),
+            "canonical",
+        ),
+        (
+            format!("{MANIFEST}\nmodules=['choice.luau','choice.luau']"),
+            "duplicate",
+        ),
+        (
+            format!("{MANIFEST}\nmodules=['damage.luau']"),
+            "direct callback",
+        ),
+        (format!("{MANIFEST}\nmode=123"), "mode"),
+        (format!("{MANIFEST}\nmode='stric-chunk'"), "mode"),
+        (format!("{MANIFEST}\nmode='chunk'"), "moddable paths"),
+        (format!("{MANIFEST}\nmode='strict-chunk'"), "moddable paths"),
         (MANIFEST.replace("score.luau", "../score.luau"), "canonical"),
         (
             MANIFEST.replace("['damage.luau']", "'damage.luau'"),
@@ -280,4 +297,101 @@ fn watches_directory_links_hidden_in_link_targets() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("inside the bundle root"), "{error}");
+}
+
+#[test]
+fn candidates_are_watched_frozen_once_and_deterministically_ordered() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let manifest = "[package.metadata.rustia.bundles.game]\nroot='.'\nentry='main.luau'\nmode='chunk'\nmodules=['b.luau','a.luau']";
+    fs::write(root.join("Cargo.toml"), manifest).unwrap();
+    fs::write(
+        root.join("main.luau"),
+        "local r = require(choice); return r",
+    )
+    .unwrap();
+    fs::write(
+        root.join("a.luau"),
+        "local d = require('./sub/inner'); return d",
+    )
+    .unwrap();
+    fs::write(root.join("b.luau"), "return 2").unwrap();
+    fs::create_dir(root.join("sub")).unwrap();
+    fs::write(root.join("sub/inner.luau"), "return 1").unwrap();
+    fs::write(root.join("unlisted.luau"), "invalid outside the graph!").unwrap();
+    let mut watched = Vec::new();
+    generate_all(&root, &root, |p| watched.push(p.to_owned())).unwrap();
+    watched.sort();
+    assert_eq!(
+        watched,
+        [
+            "Cargo.toml",
+            "a.luau",
+            "b.luau",
+            "main.luau",
+            "sub/inner.luau"
+        ]
+        .map(|p| root.join(p))
+    );
+    let output = || fs::read(root.join("rustia_bundles.rs")).unwrap();
+    let first = output();
+    fs::write(
+        root.join("Cargo.toml"),
+        manifest.replace("'b.luau','a.luau'", "'a.luau','b.luau'"),
+    )
+    .unwrap();
+    generate_all(&root, &root, |_| {}).unwrap();
+    assert_eq!(first, output());
+    fs::write(root.join("b.luau"), "return 3").unwrap();
+    generate_all(&root, &root, |_| {}).unwrap();
+    assert_ne!(first, output());
+    fs::remove_file(root.join("sub/inner.luau")).unwrap();
+    let error = generate_all(&root, &root, |_| {}).unwrap_err().to_string();
+    assert!(
+        error.contains("a.luau:18..31") && error.contains("sub/inner.luau"),
+        "{error}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn declared_aliases_that_resolve_to_one_file_identify_both_keys() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(root.join("Cargo.toml"), "[package.metadata.rustia.bundles.game]\nroot='.'\nentry='main.luau'\nmodules=['m.luau','alias.luau']\nmode='chunk'").unwrap();
+    fs::write(root.join("main.luau"), "return 0").unwrap();
+    fs::write(root.join("m.luau"), "return 1").unwrap();
+    std::os::unix::fs::symlink("m.luau", root.join("alias.luau")).unwrap();
+    let error = generate_all(root, root, |_| {}).unwrap_err().to_string();
+    assert!(
+        error.contains("ambiguous") && error.contains("m.luau") && error.contains("alias.luau"),
+        "{error}"
+    );
+}
+
+#[test]
+fn candidate_visibility_separates_registries_with_equal_frozen_sources() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let manifest =
+        "[package.metadata.rustia.bundles.game]\nroot='.'\nentry='entry.luau'\nmode='chunk'";
+    fs::write(
+        root.join("entry.luau"),
+        "local number = require('./value'); return number",
+    )
+    .unwrap();
+    fs::write(root.join("value.luau"), "return 8").unwrap();
+    let build = |manifest: &str| {
+        fs::write(root.join("Cargo.toml"), manifest).unwrap();
+        generate_all(root, root, |_| {}).unwrap();
+        let report: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join("rustia-aot-inventory.json")).unwrap())
+                .unwrap();
+        report["bundles"][0].clone()
+    };
+    let closed = build(manifest);
+    let open = build(&format!("{manifest}\nmodules=['value.luau']"));
+    assert_eq!(closed["source_sha256"], open["source_sha256"]);
+    assert_ne!(closed["registry_sha256"], open["registry_sha256"]);
+    assert_eq!(open["declared_modules"], serde_json::json!(["value.luau"]));
 }

@@ -5,11 +5,21 @@ use std::{
 };
 use toml_edit::{DocumentMut, Item, TableLike};
 
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum Mode {
+    Gameplay,
+    Chunk,
+    StrictChunk,
+}
+
 pub(super) struct Declaration {
+    pub mode: Mode,
     pub name: String,
     pub root: String,
     pub entry: String,
     pub moddable: BTreeSet<String>,
+    pub modules: BTreeSet<String>,
 }
 
 pub(super) fn read(manifest: &str) -> Result<Vec<Declaration>, String> {
@@ -43,7 +53,11 @@ pub(super) fn read(manifest: &str) -> Result<Vec<Declaration>, String> {
         let table = config
             .as_table_like()
             .ok_or_else(|| format!("bundle {name:?} must be a table"))?;
-        check_keys(table, &["root", "entry", "moddable"], name)?;
+        check_keys(
+            table,
+            &["root", "entry", "moddable", "modules", "mode"],
+            name,
+        )?;
         let string = |key: &str| {
             table
                 .get(key)
@@ -62,27 +76,33 @@ pub(super) fn read(manifest: &str) -> Result<Vec<Declaration>, String> {
         }
         let entry = string("entry")?;
         validate_module_key(entry).map_err(|e| format!("bundle {name:?} entry {entry:?}: {e}"))?;
-        let mut moddable = BTreeSet::new();
-        if let Some(paths) = table.get("moddable") {
-            for path in paths
-                .as_array()
-                .ok_or_else(|| format!("bundle {name:?} moddable must be an array of paths"))?
-            {
-                let key = path
-                    .as_str()
-                    .ok_or("every moddable path must be a string")?;
-                validate_module_key(key)
-                    .map_err(|e| format!("invalid moddable path {key:?}: {e}"))?;
-                if !moddable.insert(key.to_owned()) {
-                    return Err(format!("duplicate moddable module {key:?}"));
-                }
+        let moddable = paths(table, name, "moddable")?;
+        let modules = paths(table, name, "modules")?;
+        if let Some(key) = modules.intersection(&moddable).next() {
+            return Err(format!("bundle {name:?}: editable helper {key:?} needs a direct callback binding and cannot also be a computed module"));
+        }
+        let mode = match table.get("mode").map(Item::as_str) {
+            None | Some(Some("gameplay")) => Mode::Gameplay,
+            Some(Some("chunk")) => Mode::Chunk,
+            Some(Some("strict-chunk")) => Mode::StrictChunk,
+            _ => {
+                return Err(format!(
+                    "bundle {name:?} mode must be one of gameplay, chunk or strict-chunk"
+                ))
             }
+        };
+        if mode != Mode::Gameplay && !moddable.is_empty() {
+            return Err(format!(
+                "bundle {name:?} moddable paths require gameplay mode"
+            ));
         }
         declarations.push(Declaration {
+            mode,
             name: name.into(),
             root: root.into(),
             entry: entry.into(),
             moddable,
+            modules,
         });
     }
     declarations.sort_by(|a, b| a.name.cmp(&b.name));
@@ -99,4 +119,24 @@ fn check_keys(table: &dyn TableLike, keys: &[&str], context: &str) -> Result<(),
         }
     }
     Ok(())
+}
+
+fn paths(table: &dyn TableLike, name: &str, field: &str) -> Result<BTreeSet<String>, String> {
+    let mut keys = BTreeSet::new();
+    if let Some(value) = table.get(field) {
+        let paths = value
+            .as_array()
+            .ok_or_else(|| format!("bundle {name:?} {field} must be an array of paths"))?;
+        for path in paths {
+            let key = path
+                .as_str()
+                .ok_or_else(|| format!("bundle {name:?} every {field} path must be a string"))?;
+            validate_module_key(key)
+                .map_err(|e| format!("bundle {name:?} invalid {field} path {key:?}: {e}"))?;
+            if !keys.insert(key.to_owned()) {
+                return Err(format!("bundle {name:?} duplicate {field} path {key:?}"));
+            }
+        }
+    }
+    Ok(keys)
 }

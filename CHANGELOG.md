@@ -14,6 +14,14 @@ Current unpublished workspace version: `0.0.1`.
 
 ### Added
 
+- Cargo bundles may list extra `modules` for computed relative imports. Each
+  VM loads its selected module on first use and caches the result for that
+  installation. The executable can run these modules after removing the sources.
+
+- Source builds can compile ordinary Luau chunks containing supported operations.
+  A strict Cargo bundle reports unsupported instructions at build time, including
+  those in uncalled functions. `AotBundle::run` preserves all returned values.
+
 - The optional `rustia/aot-evidence` feature reports which packaged functions
   ran as generated code and which entered the interpreter. Cargo bundle builds
   also produce an inventory of initializers, nested functions and emitted instructions.

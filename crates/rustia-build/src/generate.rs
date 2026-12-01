@@ -1,12 +1,12 @@
 use crate::{
     inventory::{Bundle, Linked, Module},
-    manifest::Declaration,
+    manifest::{Declaration, Mode},
 };
 use rustia_compiler::{
     callback_source::{select, Selection},
     compile_with_options,
     compiled_call::{generate_arithmetic_helper, generate_from_bundle},
-    source_bundle::{static_dependencies, ContentDigest, SourceBundle, StaticModule},
+    source_bundle::{package_dependency_edges, ContentDigest, SourceBundle, StaticModule},
     CompileOptions,
 };
 use std::{
@@ -39,8 +39,15 @@ pub(super) fn bundle(
         )
         .into());
     }
-    let frozen = read_reachable(&project, &root, &resolved, &decl.entry, track)?;
-    let graph = frozen.static_module_graph(&[&decl.entry])?;
+    let roots: Vec<&str> = std::iter::once(decl.entry.as_str())
+        .chain(decl.modules.iter().map(String::as_str))
+        .collect();
+    let frozen = read_reachable(&project, &root, &resolved, &roots, track)?;
+    // The callback lowerer retains its eager graph admission and diagnostics.
+    if decl.mode == Mode::Gameplay {
+        frozen.static_module_graph(&roots)?;
+    }
+    let graph = frozen.package_module_graph(&roots)?;
     let source = |key: &str| std::str::from_utf8(frozen.source(key).expect("frozen graph module"));
     let mut inputs = Vec::new();
     let mut modules = Vec::new();
@@ -59,55 +66,78 @@ pub(super) fn bundle(
         let image_name = format!("rustia-{index}-{i}.bin");
         fs::write(output.join(&image_name), &image)?;
         let native_module = format!("rustia_native_{index}_{i}");
-        let linked = if let Ok(rust) = generate_arithmetic_helper(source) {
-            writeln!(code, "mod {native_module} {{\n{rust}\n}}")?;
-            Linked::Scalar
-        } else if key == decl.entry {
-            if let Ok((generated, _)) = generate_from_bundle(&frozen, key) {
-                writeln!(
-                    code,
-                    "#[allow(unused_variables)] mod {native_module} {{\n{}\n}}",
-                    generated.rust
-                )?;
-                Linked::Numeric(generated.capture_name)
+        let (native, generated_bodies, active, inventory) = if decl.mode == Mode::Gameplay {
+            let linked = if let Ok(rust) = generate_arithmetic_helper(source) {
+                writeln!(code, "mod {native_module} {{\n{rust}\n}}")?;
+                Linked::Scalar
+            } else if key == decl.entry {
+                if let Ok((generated, _)) = generate_from_bundle(&frozen, key) {
+                    writeln!(
+                        code,
+                        "#[allow(unused_variables)] mod {native_module} {{\n{}\n}}",
+                        generated.rust
+                    )?;
+                    Linked::Numeric(generated.capture_name)
+                } else {
+                    Linked::Bytecode
+                }
             } else {
                 Linked::Bytecode
-            }
-        } else {
-            Linked::Bytecode
-        };
-        let native = linked.descriptor(&native_module);
-        modules.push(Module::new(key, &program, &image, &linked));
+            };
 
-        let candidates = if key == decl.entry {
-            if !matches!(chunk.statements.last(), Some(rustia_parser::Stmt::Return {
+            let candidates = if key == decl.entry {
+                if !matches!(chunk.statements.last(), Some(rustia_parser::Stmt::Return {
                 value: Some(rustia_parser::Expr::Function {..}), extra_values, ..
             }) if extra_values.is_empty())
-            {
-                return Err(
-                    format!("entry {key:?} must export a returned callback function").into(),
-                );
-            }
-            match select(source, Selection::Returned) {
-                Ok(entry) => entry.direct_imports,
-                Err(_) if decl.moddable.is_empty() => Vec::new(),
-                Err(e) => return Err(format!("editable bundle entry {key:?}: {e}").into()),
-            }
+                {
+                    return Err(
+                        format!("entry {key:?} must export a returned callback function").into(),
+                    );
+                }
+                match select(source, Selection::Returned) {
+                    Ok(entry) => entry.direct_imports,
+                    Err(_) if decl.moddable.is_empty() => Vec::new(),
+                    Err(e) => return Err(format!("editable bundle entry {key:?}: {e}").into()),
+                }
+            } else {
+                Vec::new()
+            };
+            let active = crate::editable::active_imports(
+                decl,
+                module,
+                &chunk.statements,
+                &program,
+                &candidates,
+            )?;
+            (
+                linked.descriptor(&native_module),
+                String::new(),
+                active,
+                Module::new(key, &program, &image, &linked),
+            )
         } else {
-            Vec::new()
+            let mut inventory = Module::new(key, &program, &image, &Linked::Bytecode);
+            let descriptor = chunk_bodies(
+                decl.mode,
+                key,
+                &native_module,
+                &program,
+                code,
+                &mut inventory,
+            )?;
+            (
+                Linked::Bytecode.descriptor(&native_module),
+                descriptor,
+                Vec::new(),
+                inventory,
+            )
         };
-        let active = crate::editable::active_imports(
-            decl,
-            module,
-            &chunk.statements,
-            &program,
-            &candidates,
-        )?;
+        modules.push(inventory);
         let imports = import_list(module, &active, &mut direct_targets);
         let digest = ContentDigest::of_bytes(bytes);
         let moddable = decl.moddable.contains(key);
         inputs.push(format!(
-            "__rustia::AotModule::from_generated({key:?}, {:?}, {moddable}, &[{imports}], {native}, include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{image_name}\")))",
+            "__rustia::AotModule::from_generated({key:?}, {:?}, {moddable}, &[{imports}], {native}, include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{image_name}\"))){generated_bodies}",
             digest.as_bytes(),
         ));
     }
@@ -131,21 +161,87 @@ pub(super) fn bundle(
         inputs.len(),
         inputs.join(",\n")
     )?;
-    writeln!(code, "pub static {symbol}: __rustia::AotBundle = __rustia::AotBundle::from_generated({:?}, {:?}, {:?}, &__RUSTIA_MODULES_{index});",
-        decl.entry, frozen.digest().as_bytes(), graph.digest.as_bytes())?;
-    for module in &mut modules {
-        module.set_binding(
-            module.path == decl.entry,
-            direct_targets.contains(&module.path),
-        );
+    // Equal source bytes may be used by bundles with different computed-module
+    // visibility or execution modes. Their resolver namespaces must stay distinct.
+    let registry = ContentDigest::of_bytes(&serde_json::to_vec(&(
+        "rustia-cargo-registry-v1",
+        &decl.name,
+        &decl.entry,
+        decl.mode,
+        &decl.modules,
+        &decl.moddable,
+        frozen.digest().as_bytes(),
+        graph.digest.as_bytes(),
+    ))?);
+    writeln!(code, "pub static {symbol}: __rustia::AotBundle = __rustia::AotBundle::from_generated({:?}, {:?}, {:?}, &__RUSTIA_MODULES_{index}).with_registry({:?}, &{:?});",
+        decl.entry, frozen.digest().as_bytes(), graph.digest.as_bytes(), registry.as_bytes(), decl.modules.iter().collect::<Vec<_>>())?;
+    if decl.mode == Mode::Gameplay {
+        for module in &mut modules {
+            module.set_binding(
+                module.path == decl.entry,
+                direct_targets.contains(&module.path),
+            );
+        }
     }
     Ok(Bundle {
+        mode: decl.mode,
         name: decl.name.clone(),
+        declared_modules: decl.modules.iter().cloned().collect(),
+        registry_sha256: registry.to_string(),
         entry: decl.entry.clone(),
         source_sha256: frozen.digest().to_string(),
         graph_sha256: graph.digest.to_string(),
         modules,
     })
+}
+
+fn chunk_bodies(
+    mode: Mode,
+    key: &str,
+    module_name: &str,
+    program: &rustia_vm::Program,
+    code: &mut String,
+    inventory: &mut Module,
+) -> Result<String> {
+    use rustia_compiler::{
+        aot_inventory::bodies,
+        generated_chunk::{generate_body, LoweredBody},
+    };
+    let mut generated = String::new();
+    let mut slots = Vec::with_capacity(program.functions.len() + 1);
+    for (slot, (prototype, _)) in bodies(program).enumerate() {
+        let body = generate_body(program, prototype).map_err(|e| format!("{key}: {e}"))?;
+        match body {
+            LoweredBody::Generated(rust) => {
+                generated.push_str(&rust);
+                inventory.generated_body(slot, &[]);
+                slots.push(format!(
+                    "Some(__rustia::GeneratedBody::of::<{module_name}::Body{slot}>())"
+                ));
+            }
+            LoweredBody::Unsupported(gaps) => {
+                if mode == Mode::StrictChunk {
+                    let body = prototype
+                        .map_or_else(|| "initializer".into(), |i| format!("prototype {i}"));
+                    let gap = &gaps[0];
+                    return Err(format!(
+                        "strict-chunk module {key:?}, {body}, PC {} ({:?}): {}",
+                        gap.pc, gap.opcode, gap.reason
+                    )
+                    .into());
+                }
+                inventory.generated_body(slot, &gaps);
+                slots.push("None".into());
+            }
+        }
+    }
+    if !generated.is_empty() {
+        writeln!(
+            code,
+            "mod {module_name} {{ use super::__rustia;\n{generated}}}"
+        )?;
+    }
+    Ok(format!(".with_generated_bodies(&[{}])", slots.join(", ")))
 }
 
 fn import_list(
@@ -180,13 +276,18 @@ fn read_reachable(
     project: &Path,
     root: &Path,
     resolved_root: &Path,
-    entry: &str,
+    roots: &[&str],
     track: &mut impl FnMut(&Path),
 ) -> Result<SourceBundle> {
     let mut files = BTreeMap::new();
     let mut links = BTreeSet::new();
-    let mut pending = vec![entry.to_owned()];
-    while let Some(key) = pending.pop() {
+    let mut identities = BTreeMap::new();
+    let mut pending: Vec<_> = roots
+        .iter()
+        .rev()
+        .map(|key| ((*key).to_owned(), None::<String>))
+        .collect();
+    while let Some((key, imported_at)) = pending.pop() {
         if files.contains_key(&key) {
             continue;
         }
@@ -194,9 +295,13 @@ fn read_reachable(
         if path.to_string_lossy().contains(['\r', '\n']) {
             return Err("Cargo build input paths cannot contain line breaks".into());
         }
+        let source = imported_at.as_deref().unwrap_or("bundle declaration");
         let resolved = path
             .canonicalize()
-            .map_err(|e| format!("module {key:?}: {e}"))?;
+            .map_err(|e| format!("{source}: module {key:?}: {e}"))?;
+        if let Some(other) = identities.insert(resolved.clone(), key.clone()) {
+            return Err(format!("{source}: ambiguous module identities {key:?} and {other:?} resolve to the same file").into());
+        }
         if !resolved.starts_with(resolved_root) || !resolved.is_file() {
             return Err(
                 format!("module {key:?} must resolve to a file inside the bundle root").into(),
@@ -209,7 +314,16 @@ fn read_reachable(
             track(&resolved);
         }
         let bytes = fs::read(resolved).map_err(|e| format!("module {key:?}: {e}"))?;
-        pending.extend(static_dependencies(&key, &bytes)?);
+        pending.extend(
+            package_dependency_edges(&key, &bytes)?
+                .into_iter()
+                .map(|edge| {
+                    (
+                        edge.target,
+                        Some(format!("{key}:{}..{}", edge.span.start, edge.span.end)),
+                    )
+                }),
+        );
         files.insert(key, bytes);
     }
     Ok(SourceBundle::new(files)?)
@@ -261,4 +375,50 @@ fn track_links(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustia_vm::{Instruction, Opcode};
+
+    #[test]
+    fn unsupported_instruction_in_an_uncalled_prototype_is_reported_or_rejected() {
+        let ast =
+            rustia_parser::parse_source("local function unused() return 9 end; return 1").unwrap();
+        let mut program = rustia_compiler::compile(&ast).unwrap();
+        // Valid frontend bytecode now has a lowering for every opcode. Exercise
+        // the same admission/reporting path using an unrepresentable operand.
+        program.functions[0].code[0] = Instruction::with_aux(Opcode::LoadConstWide, 0, 0, 0, -1);
+        let mut inventory = Module::new("helper.luau", &program, &[], &Linked::Bytecode);
+        let slots = chunk_bodies(
+            Mode::Chunk,
+            "helper.luau",
+            "body",
+            &program,
+            &mut String::new(),
+            &mut inventory,
+        )
+        .unwrap();
+        assert_eq!(
+            slots,
+            ".with_generated_bodies(&[Some(__rustia::GeneratedBody::of::<body::Body0>()), None])"
+        );
+        let report = serde_json::to_value(inventory).unwrap();
+        let gap = &report["bodies"][1]["unsupported"][0];
+        assert_eq!(gap["pc"], 0);
+        assert_eq!(gap["opcode"], "LoadConstWide");
+        assert_eq!(gap["reason"], "negative wide constant index");
+        let mut inventory = Module::new("helper.luau", &program, &[], &Linked::Bytecode);
+        let error = chunk_bodies(
+            Mode::StrictChunk,
+            "helper.luau",
+            "body",
+            &program,
+            &mut String::new(),
+            &mut inventory,
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "strict-chunk module \"helper.luau\", prototype 0, PC 0 (LoadConstWide): negative wide constant index");
+    }
 }

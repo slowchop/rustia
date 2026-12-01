@@ -2,7 +2,7 @@
 
 ## Overview
 
-This host-side crate implements the Cargo build step for gameplay bundles. It reads package metadata, captures the reachable Luau files, and emits Rust and versioned bytecode images in Cargo's output directory. [Parent map](../EGM.md)
+This host-side crate implements the Cargo build step for gameplay callbacks and ordinary chunks. It reads package metadata, captures the entry, declared computed targets and their static dependencies, and emits Rust and versioned bytecode images in Cargo's output directory. [Parent map](../EGM.md)
 
 ## Interface
 
@@ -12,7 +12,7 @@ This host-side crate implements the Cargo build step for gameplay bundles. It re
 
 ## Invariants
 
-Source and graph fingerprints, matching fallback bytecode and linked callbacks come from the same frozen inputs. Source text is omitted from the bundle. Linked code is restricted to admitted numeric functions. The chosen bundle root encloses every imported file.
+Source and graph fingerprints, matching fallback bytecode and linked callbacks come from the same frozen inputs. Source text is omitted from the bundle. Gameplay links admitted numeric callbacks. Chunk mode links complete generated bodies and keeps unsupported bodies in bytecode. Strict chunk mode requires generated Rust for every body in the static graph, including unused closures. The chosen bundle root encloses every imported file.
 
 ## Side effects
 
