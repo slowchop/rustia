@@ -55,6 +55,8 @@ This directory contains internal Node and shell tools for benchmark validation, 
 
 - [`package-ios-test.py`](package-ios-test.py) packages one native iOS test executable in a new scratch app using an existing eligible device/profile/signing identity; the reproducible mobile execution and evidence rules are in [platform acceptance](../design/96-browser-platform-acceptance.md#reproduce-native-mobile-contracts). It creates no signing credentials and prints no identifiers.
 
+[check-gameplay-aot.js](check-gameplay-aot.js) runs the bundled round and two-VM module selection after removing the Cargo source tree.
+
 ## Invariants
 
 - `check-public-workflow-profile.js` also requires the fixed feature-gated executor

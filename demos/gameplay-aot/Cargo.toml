@@ -10,6 +10,10 @@ default-run = "rustia-gameplay-example"
 name = "rustia-chunk-example"
 path = "src/chunk_main.rs"
 
+[[bin]]
+name = "rustia-modules-example"
+path = "src/modules_main.rs"
+
 [workspace]
 resolver = "2"
 
@@ -31,6 +35,18 @@ mode = "strict-chunk"
 root = "counter"
 entry = "closures.luau"
 mode = "strict-chunk"
+
+[package.metadata.rustia.bundles.zones]
+root = "modules"
+entry = "router/entry.luau"
+mode = "strict-chunk"
+modules = ["router/record.luau", "zones/north.luau", "zones/south.luau"]
+
+[package.metadata.rustia.bundles.imports]
+root = "modules"
+entry = "import.luau"
+mode = "chunk"
+modules = ["state.luau"]
 
 [features]
 aot-evidence = ["rustia/aot-evidence"]

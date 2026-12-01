@@ -614,7 +614,7 @@
       "version": "0.0.1",
       "manifest": "crates/rustia-compiler/Cargo.toml",
       "publish": false,
-      "file_count": 41,
+      "file_count": 42,
       "files": [
         ".cargo_vcs_info.json",
         "Cargo.lock",
@@ -636,6 +636,7 @@
         "src/hosted_rust.rs",
         "src/lib.rs",
         "src/o2.rs",
+        "src/package_requires.rs",
         "src/repeat_condition.rs",
         "src/source_bundle.rs",
         "src/stateless_helper.rs",

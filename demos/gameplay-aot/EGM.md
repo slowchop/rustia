@@ -2,10 +2,12 @@
 
 ## Interface
 
-A standalone, unpublished Cargo game using the public build and runtime APIs. [Cargo.toml](Cargo.toml) declares combat and numeric counter bundles. [build.rs](build.rs) generates descriptors. The [gameplay sources](scripts) include the editable damage helper and host-calling combat tick. The [counter](counter/score.luau) retains numeric state. The [host](src/EGM.md) selects a directory and native development policy for each match. The [README](README.md) includes the copyable Cargo workflow.
+A standalone, unpublished Cargo game using the public build and runtime APIs. [Cargo.toml](Cargo.toml) declares combat, numeric counter, round and declared-module bundles. [build.rs](build.rs) generates descriptors. The [gameplay sources](scripts) include the editable damage helper and host-calling combat tick. The [counter](counter/score.luau) retains numeric state. The [host](src/EGM.md) selects a directory and native development policy for each match. The [README](README.md) includes the copyable Cargo workflow.
 
 ## Verification
 
 The `round` strict bundle and [chunk host](src/chunk_main.rs) exercise compiled initialization, calls, loops and multiple live results. The package check also runs this binary without script inputs and requires generated execution throughout the round. The strict [closure bundle](counter/closures.luau) and its [downstream test](tests/closure_calls.rs) exercise untyped calls, environments, cells, coroutine suspension, result adjustment and recursion limits across generated and interpreter-only runs.
+
+[Module fixtures](modules/EGM.md) exercise computed selection and installation-scoped dependencies. The package check launches a separate executable that runs two VMs and their selected initializers after its source directory is removed.
 
 From this directory run `cargo test --locked --features native-dev,aot-evidence`. The same linked callback runs in generated and interpreter-only modes, and a forced interpreter entry identifies the packaged module. The [package check](../../tools/check-gameplay-aot.js) executes source-free release packages. Build output belongs to Cargo's target directory. A development session reads only permitted override paths and writes compiler output to its scratch directory. [Demo map](../EGM.md)
