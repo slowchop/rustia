@@ -18688,7 +18688,7 @@ impl Vm {
     }
 
     fn table_unpack_bounds(&mut self, args: &[Value]) -> Result<(u32, i64, i64)> {
-        validate_native_arity(args, 1, 3, "table.unpack arguments")?;
+        validate_native_arity(args, 1, usize::MAX, "table.unpack arguments")?;
         let table = args[0]
             .as_table()
             .ok_or_else(|| Error::new(ErrorKind::TypeError { expected: "table" }))?;

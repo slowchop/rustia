@@ -1091,7 +1091,11 @@ mod tests {
                 assert(select("#", table.unpack(t, 1, 7997)) == 7997)
                 local ok, message = pcall(table.unpack, t, 1, 7998)
                 assert(not ok and string.find(message, "too many results to unpack"))
-                return select("#", table.unpack(t, 3)) == 7998
+                assert(select("#", table.unpack(t, 3)) == 7998)
+                assert(select("#", table.unpack(t, 1, 2, "ignored")) == 2)
+                assert(select("#", table.unpack(t, 2, 1, "ignored")) == 0)
+                ok, message = pcall(table.unpack, t, 1, 7997, "ignored")
+                return not ok and string.find(message, "too many results to unpack") ~= nil
             "##,
             "unpack-boundary",
             "conformance/fixtures/rustia-only/unpack-boundary.luau",
