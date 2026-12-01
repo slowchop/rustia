@@ -243,8 +243,8 @@ Cargo also writes `rustia-aot-inventory.json` to `OUT_DIR`. It lists packaged in
 
 ## Validation and benchmark scope
 
-The executable corpus has **736 fixtures**, **526 refs**, **0 pending-oracle**
-and **0 pending-impl**: 718 fixtures use Luau 0.709 and 18 use offline PUC Lua 5.1.5.
+The executable corpus has **737 fixtures**, **526 refs**, **0 pending-oracle**
+and **0 pending-impl**: 719 fixtures use Luau 0.709 and 18 use offline PUC Lua 5.1.5.
 This proves the named [coverage denominator](../conformance/COVERAGE.md), not the entire language.
 
 Retained-handle stateful fuzzing now checks replacement, rollback, collection and
