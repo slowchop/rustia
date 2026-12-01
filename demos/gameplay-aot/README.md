@@ -93,3 +93,90 @@ cargo test --locked --features native-dev -- --nocapture
 ```
 
 The combat test checks both matches at 30, then B at 50 using the interpreter and 70 through its rebuilt native helper. The same retained hit function also handles reverting to stock. Additional checks cover the compiler and invalidation cases. The repository's `node tools/check-gameplay-aot.js` check builds stock and edited releases from a disposable game source tree, removes it, and launches both packages with an empty tool search path. [V1 tracker](https://github.com/slowchop/rustia/issues/155)
+
+## Ship the compiled match
+
+Run the example from this Cargo project.
+
+```sh
+cargo run --locked --release --features aot-evidence --bin rustia-offline-match
+```
+
+For a standalone game, place your app beside a checkout named `rustia` at a revision with AOT support. Both Cargo dependencies below use that checkout. The published 0.2.0 preview predates this API.
+
+`Cargo.toml`
+
+```toml
+[package]
+name = "rules-game"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+rustia = { path = "../rustia/crates/rustia", features = ["aot"] }
+
+[build-dependencies]
+rustia-build = { path = "../rustia/crates/rustia-build" }
+
+[package.metadata.rustia.bundles.game]
+root = "scripts"
+entry = "main.luau"
+mode = "strict-chunk"
+modules = ["ranked.luau", "casual.luau"]
+```
+
+`build.rs`
+
+```rust
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    rustia_build::from_manifest()
+}
+```
+
+`src/main.rs`
+
+```rust
+rustia::bundles!(game_scripts);
+
+fn main() -> rustia::Result<()> {
+    let bundle = &game_scripts::GAME;
+    let mut vm = rustia::RustiaBuilder::standard().aot_bundle(bundle).build()?;
+    vm.insert_global("rules_path", "./ranked")?;
+    let values = bundle.run(&mut vm)?;
+    assert_eq!(values[0].as_number(&vm)?, Some(6.0));
+    Ok(())
+}
+```
+
+Put `return require(rules_path)` in `scripts/main.luau`, `return 6` in `scripts/ranked.luau`, and `return 3` in `scripts/casual.luau`. Run `cargo run --release`. Cargo compiles the declared rule modules and the entry. The one-line macro includes the generated bundle, and the VM selects the ranked module when it runs. Ship the resulting binary for your target. Use the optional `aot-evidence` feature in tests to check which bodies executed.
+
+The bundle contains the modules named in the manifest and their statically discovered dependencies. An unknown computed import goes to the host’s configured resolver or raises an error. Shipping editable Luau, installing a resolver for extra files and enabling reload are separate host choices. Runtime-supplied source uses the interpreter.
+
+Each VM selects its rules module at runtime. The entry returns a stored closure that resumes a combat coroutine. Luau keeps the score. Rust applies damage to that match’s opponent. The host checks the selected initializers at startup and the generated advance, tick and damage bodies on both turns. The game’s sources are build inputs. A developer can distribute editable source separately.
+
+From the repository root, run `node tools/check-gameplay-aot.js` to build the stock match, change the ranked damage multiplier from two to three and build again. The check deletes the game source tree and runs each delivered binary from an empty working directory with an empty tool search path. The ranked score changes from 14 to 21. Both casual matches finish at 7.
+
+### Run the package on another target
+
+Install the Rust target and its platform linker, then run the following commands from the repository root. The package directory must be new. The builder removes its temporary copy of the source and leaves a single executable per version.
+
+```sh
+node tools/package-offline-match.js wasm32-wasip1 ./match-wasi
+node tools/run-offline-match.js wasi ./match-wasi
+```
+
+Use `native` for a desktop binary. For the browser, install the pinned dependencies in `tools/browser` and its Playwright browser, then use `chromium` in place of `wasi`. The browser runs the delivered WASI module offline with an empty environment and only output and exit services. The Node WASI host provides no preopened directories.
+
+Every listed host returned the expected scores and damage. The dated receipt identifies all ten binaries by SHA-256 and records each host version, its isolation settings and the compiled bodies checked at startup and on each turn. [Execution receipt](../../design/offline-match-2026-12-01.json)
+
+| Executed host | Game target | Verified |
+| --- | --- | --- |
+| Arm64 macOS | Native Arm64 | Stock and rebuilt binaries |
+| Arm64 macOS | macOS x86-64 | Both binaries under translation |
+| Node WASI Preview 1 and offline Chromium | Wasm32 WASI | Both modules |
+| iOS 26.4.1 simulator | Arm64 iOS Simulator | Both installed app bundles |
+| Android 15 emulator, API 35 | Arm64 Android | Both installed APKs |
+
+For iOS, package `aarch64-apple-ios-sim` and pass the booted simulator identifier and package directory to `python3 tools/run-ios-offline-match.py`. For Android, package `aarch64-linux-android` with the NDK linker, then pass the booted emulator serial and package directory to `python3 tools/run-android-offline-match.py`. The Android verifier uses SDK platform 35, Build Tools 35.0.0 and a JDK. Both verifiers uninstall their test apps.
+
+The iOS run used the installed simulator app without an explicit network block. Physical iOS and Android devices, native Intel hardware, other desktop systems, and other browsers each need an execution receipt for this game. Console targets also need authorized SDK access, target integration and execution on authorized hardware before a support claim. [Offline package acceptance](https://github.com/slowchop/rustia/issues/173)
