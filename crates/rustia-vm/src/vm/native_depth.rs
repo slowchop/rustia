@@ -152,7 +152,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn xpcall_keeps_fault_depth_only_while_handling_the_error() {
+    fn xpcall_restores_the_fault_depth_only_for_an_active_native_target() {
         let mut vm = Vm::new(Profile::ReproducibleStandard);
         let handler = vm
             .register_host_function(HostFunctionOp::new(
@@ -160,9 +160,10 @@ mod tests {
                 1,
                 OpCapability::Pure,
                 Arc::new(|vm, _| {
-                    assert_eq!(vm.conformance_native_call_depth(), 201);
                     assert_ne!(vm.non_yieldable_depth, 0);
-                    Ok(vec![Value::boolean(true)])
+                    Ok(vec![Value::number(
+                        vm.conformance_native_call_depth() as f64
+                    )])
                 }),
             ))
             .unwrap();
@@ -178,25 +179,32 @@ mod tests {
         assert_eq!(fault.native_call_depth, LUAU_NATIVE_CALL_LIMIT);
         assert_eq!(fault.to_string(), "C stack overflow");
         vm.active_native_calls = 0;
+        let program_id = vm.retain_dynamic_program(program).unwrap();
         let mut state = vm.begin_execution();
         let mut dispatch = RejectHostDispatcher;
-        let results = vm
-            .handle_xpcall_error(
-                &program,
-                handler,
-                1,
-                0,
-                fault,
-                &mut Execution {
-                    state: &mut state,
-                    hosts: &mut dispatch,
-                },
-            )
-            .unwrap();
-        assert_eq!(results[0].as_bool(), Some(false));
-        assert_eq!(results[1].as_bool(), Some(true));
-        assert_eq!(vm.conformance_native_call_depth(), 1);
-        assert_eq!(vm.non_yieldable_depth, 0);
+        let mut fuel = Execution {
+            state: &mut state,
+            hosts: &mut dispatch,
+        };
+        for (native, expected_depth) in [(true, 201.), (false, 2.)] {
+            let results = vm
+                .resume_xpcall_error_handler(
+                    SuspendedXPCallFrame {
+                        native,
+                        program_id,
+                        handler,
+                        depth: 1,
+                        traceback_base: 0,
+                    },
+                    fault.clone(),
+                    &mut fuel,
+                )
+                .unwrap();
+            assert_eq!(results[0].as_bool(), Some(false));
+            assert_eq!(results[1].as_number(), Some(expected_depth));
+            assert_eq!(vm.conformance_native_call_depth(), 1);
+            assert_eq!(vm.non_yieldable_depth, 0);
+        }
     }
 
     #[test]
