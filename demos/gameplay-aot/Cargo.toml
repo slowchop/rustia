@@ -14,6 +14,10 @@ path = "src/chunk_main.rs"
 name = "rustia-modules-example"
 path = "src/modules_main.rs"
 
+[[bin]]
+name = "rustia-offline-match"
+path = "src/offline_main.rs"
+
 [workspace]
 resolver = "2"
 
@@ -51,6 +55,18 @@ root = "counter"
 entry = "library.luau"
 mode = "strict-chunk"
 
+[package.metadata.rustia.bundles.zones]
+root = "modules"
+entry = "router/entry.luau"
+mode = "strict-chunk"
+modules = ["router/record.luau", "zones/north.luau", "zones/south.luau"]
+
+[package.metadata.rustia.bundles.imports]
+root = "modules"
+entry = "import.luau"
+mode = "chunk"
+modules = ["state.luau"]
+
 [package.metadata.rustia.bundles.policy]
 root = "counter"
 entry = "policy.luau"
@@ -66,17 +82,11 @@ root = "counter"
 entry = "global_write.luau"
 mode = "strict-chunk"
 
-[package.metadata.rustia.bundles.zones]
-root = "modules"
-entry = "router/entry.luau"
+[package.metadata.rustia.bundles.match_game]
+root = "match"
+entry = "entry.luau"
 mode = "strict-chunk"
-modules = ["router/record.luau", "zones/north.luau", "zones/south.luau"]
-
-[package.metadata.rustia.bundles.imports]
-root = "modules"
-entry = "import.luau"
-mode = "chunk"
-modules = ["state.luau"]
+modules = ["ranked.luau", "casual.luau"]
 
 [features]
 aot-evidence = ["rustia/aot-evidence"]
