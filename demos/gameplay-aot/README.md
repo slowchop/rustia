@@ -58,9 +58,25 @@ The second match interprets the accepted edit on the next tick. Its developer wo
 5. Call `mount.reload(&mut vm, "damage.luau")` at an idle point when the host observes a save or polls the path. A newly accepted edit returns a build token. A matching original file or a removed override selects stock code. An unchanged accepted file starts no new build. Replacement files must be regular files of at most 256 KiB. The host can report a rejected edit while keeping the previous revision active.
 6. For native development, submit that token to `rustia_build::dev::DevCompiler`. Poll for completion between ticks, check the current token, validate the native artifact and activate its typed callable. Use a developer-controlled toolchain and private build directory. The standalone host owns dynamic library loading and keeps the library alive for every call. [Worker integration](src/developer.rs) · [Native host adapter](src/native.rs)
 
+## Select packaged modules at runtime
+
+List possible targets of a computed `require(path)` under `modules`. All keys are relative to the bundle root and end in `.luau`. Cargo follows direct relative literal imports in the entry and each listed module, including calls inside functions and conditional branches. It respects lexical shadowing. Calls through an alias of `require` use this same candidate list when the target is absent from the caller’s literal imports. The build neither runs the initializers nor scans the directory.
+
+```toml
+[package.metadata.rustia.bundles.zones]
+root = "modules"
+entry = "router/entry.luau"
+mode = "strict-chunk"
+modules = ["router/record.luau", "zones/north.luau", "zones/south.luau"]
+```
+
+Build each VM with `.aot_bundle(&ZONES)`, set its choice, then call `ZONES.run(&mut vm)`. From `router/entry.luau`, both `../zones/north` and `../zones/./north.luau` identify the same module. Its initializer runs on first use. Repeated imports in that installation share its result, including a table or closure. A fresh installation has its own cache. Unlisted computed targets pass to the host resolver configured before `.aot_bundle()`. With no host resolver, Rustia reports the missing request at its Luau call site. Editable V1 callbacks keep their direct bindings. [Two-VM example](src/modules_main.rs)
+
+Run `cargo run --locked --bin rustia-modules-example --features aot-evidence` to verify two VMs choose different zones and execute the selected initializers as generated Rust.
+
 ## Fix a bundle build error
 
-Cargo reports bundle errors while running the game's build script. If you spell `moddable` as `modable`, the error names the unknown key and lists `root`, `entry` and `moddable`. Correct the key in the bundle's Cargo table. If `require("./missing")` fails with `module "missing.luau"`, check the path relative to the importing module and include the file under the declared bundle root. For malformed Luau, use the reported module and source span to locate the syntax error, then rerun `cargo build`.
+Cargo reports bundle errors while running the game's build script. If you spell `moddable` as `modable`, the error names the unknown key and lists the accepted bundle keys. Correct the key in the bundle's Cargo table. If `require("./missing")` fails with `module "missing.luau"`, check the path relative to the importing module and include the file under the declared bundle root. For malformed Luau, use the reported module and source span to locate the syntax error, then rerun `cargo build`.
 
 ## Coverage
 
