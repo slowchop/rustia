@@ -94,54 +94,19 @@ impl Vm {
             return Ok(false);
         };
         let program = self.dynamic_program(program_id)?;
-        let Some(f) = program.functions.get(prototype as usize) else {
+        let capture = match &callback {
+            AotCallback::Scalar(_) => None,
+            AotCallback::Numeric { capture, .. } => Some(*capture),
+        };
+        let Some(instructions) = program.aot_body_len(prototype as usize, capture) else {
             return Ok(false);
         };
-        let captures_ok = match &callback {
-            AotCallback::Scalar(_) => f.upvalues.is_empty() && f.parameter_count == 1,
-            AotCallback::Numeric { capture, .. } => {
-                f.upvalues.len() == 1
-                    && f.upvalue_name(0) == Some(*capture)
-                    && f.parameter_count <= 1
-            }
-        };
-        if !captures_ok
-            || !f.captured_registers.is_empty()
-            || f.is_vararg
-            || program.logical_units().is_some()
-        {
-            return Ok(false);
-        }
-        let Some(end) = f.code.iter().position(|i| i.op == Opcode::Return) else {
-            return Ok(false);
-        };
-        let returns = f.code[end].b;
-        if returns > 1 || (matches!(callback, AotCallback::Scalar(_)) && returns != 1) {
-            return Ok(false);
-        }
-        let eligible = f.code[..end].iter().all(|step| match step.op {
-            Opcode::LoadConst => matches!(
-                program.constants().get(usize::from(step.c)),
-                Some(Constant::Number(_))
-            ),
-            Opcode::Move
-            | Opcode::Add
-            | Opcode::Sub
-            | Opcode::Mul
-            | Opcode::Div
-            | Opcode::ClearLocalCell => true,
-            Opcode::GetUpvalue | Opcode::SetUpvalue => {
-                matches!(callback, AotCallback::Numeric { .. })
-            }
-            _ => false,
-        });
-        if !eligible {
-            return Ok(false);
-        }
+        let f = &program.functions[prototype as usize];
+        let returns = f.code[instructions - 1].b;
         let attached = AttachedCall {
             callback,
             prototype,
-            instructions: end as u64 + 1,
+            instructions: instructions as u64,
             parameters: f.parameter_count,
             returns: returns != 0,
             calls: std::cell::Cell::new(0),
@@ -177,6 +142,14 @@ impl Vm {
         args: &[Value],
         fuel: &Execution<'_>,
     ) -> Result<Option<ReturnValues>> {
+        #[cfg(feature = "aot-evidence")]
+        if self
+            .aot_evidence
+            .as_ref()
+            .is_some_and(|e| e.mode == AotExecutionMode::InterpreterOnly)
+        {
+            return Ok(None);
+        }
         let Some(slot) = program_id
             .and_then(|id| self.dynamic_programs.get(id))
             .and_then(|p| p.aot.as_ref())
@@ -216,7 +189,15 @@ impl Vm {
         };
         let returns = slot.returns;
         let value = match slot.callback.clone() {
-            AotCallback::Scalar(call) => self.catch_host_callback("aot::scalar", || call(arg))?,
+            AotCallback::Scalar(call) => {
+                #[cfg(feature = "aot-evidence")]
+                self.record_loaded_body(
+                    program_id.expect("attached program"),
+                    context.prototype,
+                    Executor::Generated,
+                );
+                self.catch_host_callback("aot::scalar", || call(arg))?
+            }
             AotCallback::Numeric { call, .. } => {
                 let Some(&capture) = context.captures.first() else {
                     return Ok(None);
@@ -224,6 +205,12 @@ impl Vm {
                 let Some(current) = self.heap.capture_get(capture).and_then(valid_number) else {
                     return Ok(None);
                 };
+                #[cfg(feature = "aot-evidence")]
+                self.record_loaded_body(
+                    program_id.expect("attached program"),
+                    context.prototype,
+                    Executor::Generated,
+                );
                 let (next, value) =
                     self.catch_host_callback("aot::numeric", || call(current, arg))?;
                 if next.to_bits() != current.to_bits() {

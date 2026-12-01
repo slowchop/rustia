@@ -211,10 +211,12 @@ for (const example of ["embedding", "chunk_builder", "mutable_objects", "live_va
 const gameplayManifest = "demos/gameplay-aot/Cargo.toml";
 run("cargo", ["fmt", "--manifest-path", gameplayManifest, "--", "--check"]);
 run("cargo", ["clippy", "--locked", "--manifest-path", gameplayManifest,
-  "--all-targets", "--features", "native-dev", "--", "-D", "warnings"]);
-run("cargo", ["test", "--locked", "--manifest-path", gameplayManifest, "--features", "native-dev"]);
+  "--all-targets", "--features", "native-dev,aot-evidence", "--", "-D", "warnings"]);
+run("cargo", ["test", "--locked", "--manifest-path", gameplayManifest, "--features", "native-dev,aot-evidence"]);
+run("cargo", ["test", "--locked", "-p", "rustia-vm", "--features", "aot-evidence,bundled-program", "--lib"]);
 run("cargo", ["test", "--locked", "-p", "rustia-build", "--features", "dev-native", "--lib"]);
-run("cargo", ["test", "--locked", "-p", "rustia", "--features", "aot", "--lib", "aot::tests"]);
+run("cargo", ["run", "--locked", "-p", "rustia-conformance", "--features", "aot-evidence", "--", "--check-aot-coverage", "."]);
+run("cargo", ["test", "--locked", "-p", "rustia", "--features", "aot-evidence", "--lib", "aot::tests"]);
 run("cargo", ["test", "--locked", "-p", "rustia", "--features", "aot", "--doc", "AotBundle::mount"]);
 node("tools/check-gameplay-aot.js");
 run("cargo", ["test", "--locked", "--workspace"]);

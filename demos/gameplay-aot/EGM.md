@@ -6,4 +6,4 @@ A standalone, unpublished Cargo game using the public build and runtime APIs. [C
 
 ## Verification
 
-From this directory run `cargo test --locked --features native-dev`. The [package check](../../tools/check-gameplay-aot.js) executes source-free release packages. Build output belongs to Cargo's target directory. A development session reads only permitted override paths and writes compiler output to its scratch directory. [Demo map](../EGM.md)
+From this directory run `cargo test --locked --features native-dev,aot-evidence`. The same linked callback runs in generated and interpreter-only modes, and a forced interpreter entry identifies the packaged module. The [package check](../../tools/check-gameplay-aot.js) executes source-free release packages. Build output belongs to Cargo's target directory. A development session reads only permitted override paths and writes compiler output to its scratch directory. [Demo map](../EGM.md)

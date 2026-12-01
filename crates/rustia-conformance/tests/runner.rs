@@ -1067,3 +1067,84 @@ fn assert_valid_oracle_command(command: &str, line_number: usize) {
         "provenance line {line_number} has unclassified oracle command {command:?}"
     );
 }
+
+#[cfg(feature = "aot-evidence")]
+#[test]
+fn aot_coverage_separates_rejections_uncalled_bodies_and_dynamic_chunks() {
+    let repo = FixtureRepo::new("aot-coverage");
+    repo.write_ref("test.aot\tstdlib\tupstream\tluau-0.709\tCorpus report control.");
+    repo.write_fixture("nested.luau", "local function never() return 1 end\nreturn assert(loadstring('return 42', '=nested.luau'))()");
+    repo.write_fixture("bad.luau", "return )");
+    repo.write_manifest_rows(&[
+        "case.nested\tstdlib\ttest.aot\tReproducibleStandard\tluau-0.709\tnumber:42\tconformance/fixtures/nested.luau",
+        "case.bad\tstdlib\ttest.aot\tReproducibleStandard\tluau-0.709\terror_contains:expression\tconformance/fixtures/bad.luau",
+    ]);
+    let report = rustia_conformance::aot_coverage::measure(repo.path(), true).unwrap();
+    assert!(report
+        .detail
+        .contains("input\tdefault\tcase.nested\t0\tfalse\t"));
+    assert!(report
+        .detail
+        .contains("execution\tdefault\tcase.nested\tenabled\tRuntimeSupplied\t"));
+    assert!(report
+        .summary
+        .contains("classification\tdefault\texpected-compile-rejection\t1\n"));
+    assert!(report
+        .summary
+        .contains("classification\tdefault\tstrict-gap/valid\t1\n"));
+    assert!(report
+        .summary
+        .contains("fixtures-executing-runtime-source\tdefault\t1\n"));
+    assert!(report
+        .summary
+        .contains("uncalled-packaged-prototypes\tdefault\t1\n"));
+}
+
+#[cfg(feature = "aot-evidence")]
+#[test]
+fn aot_coverage_observes_harness_and_fingerprints_manifest_expectations() {
+    let repo = FixtureRepo::new("aot-coverage-harness");
+    repo.write_ref("test.aot\tstdlib\tupstream\tluau-0.709\tReport control.");
+    // The vector prelude installs is_native_if_supported in both build profiles.
+    let path = "conformance/upstream/luau-0.709/tests/conformance/vector.luau";
+    let fixture = repo.path().join(path);
+    fs::create_dir_all(fixture.parent().unwrap()).unwrap();
+    fs::write(fixture, "assert(is_native_if_supported())\nreturn assert(loadstring('return 42', '=@rustia/conformance-prelude'))()").unwrap();
+    let row = format!(
+        "case.harness\tstdlib\ttest.aot\tReproducibleStandard\tluau-0.709\tnumber:42\t{path}"
+    );
+    repo.write_manifest(&row);
+    let original = rustia_conformance::aot_coverage::measure(repo.path(), true).unwrap();
+    repo.write_manifest(&row.replace("number:42", "pass"));
+    let weakened = rustia_conformance::aot_coverage::measure(repo.path(), true).unwrap();
+    assert_eq!(original.detail, weakened.detail);
+    for mode in ["default", "reachability-exact"] {
+        for lane in ["off", "enabled"] {
+            let entry = format!("execution\t{mode}\tcase.harness\t{lane}\t");
+            for body in ["initializer", "0"] {
+                assert!(original.detail.contains(&format!(
+                    "{entry}Harness\t\"@rustia/conformance-prelude\"\t{body}\t0\t1\n"
+                )));
+            }
+            assert!(original.detail.contains(&format!(
+                "{entry}RuntimeSupplied\t\"@rustia/conformance-prelude\"\tinitializer\t0\t1\n"
+            )));
+            assert!(original.detail.contains(&format!("{entry}Packaged\t")));
+        }
+        assert!(original
+            .summary
+            .contains(&format!("harness-initializers\t{mode}\t1\n")));
+        assert!(original
+            .summary
+            .contains(&format!("packaged-initializers\t{mode}\t1\n")));
+        let prefix = format!("input-sha256\t{mode}\t");
+        let digest = |report: &str| {
+            report
+                .lines()
+                .find(|row| row.starts_with(&prefix))
+                .unwrap()
+                .to_owned()
+        };
+        assert_ne!(digest(&original.summary), digest(&weakened.summary));
+    }
+}

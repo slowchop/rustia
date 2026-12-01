@@ -14,6 +14,7 @@ Package metadata: [Cargo.toml](./Cargo.toml).
 - The experimental source-bundle boundary accepts canonical in-memory module keys and bytes, preserves the live compiler/host SHA-256 identity over sorted paths and exact source bytes, and derives a separate deterministic dependency-first graph fingerprint for top-level literal `require` declarations. File discovery and project-path policy remain embedder-owned.
 
 Cargo builds and the native developer compiler share the self-contained pure arithmetic lowering in [compiled_call](src/compiled_call.rs).
+The [backend inventory](src/aot_inventory.rs) visits all emitted function bodies for Cargo and conformance tooling.
 
 ## Invariants
 

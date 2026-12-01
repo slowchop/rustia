@@ -5,6 +5,12 @@ The declared behavior-topic catalog is `REFS.tsv`.
 
 The [parser inventory](upstream/luau-0.709/README.md#parser-tests), [compiler inventory](upstream/luau-0.709/README.md#compiler-tests) and [lexer inventory](upstream/luau-0.709/README.md#lexer-tests) map the pinned upstream frontend tests. The runtime fixture totals below come from the manifest.
 
+## Whole-program AOT evidence
+
+The [corpus acceptance command](README.md#whole-program-aot-coverage) measures final frontend Programs and runs each packaged fixture initializer in independent interpreter-only and AOT-enabled VMs. A fixture's compiled prototype inventory includes uncalled functions. The current installation route executes ordinary chunks through the VM. The [external Cargo controls](../demos/gameplay-aot) link generated V1 functions and verify actual native execution. Future whole-chunk installation must connect to the same corpus lane before whole-program AOT can pass. The [computed baseline](aot-coverage.tsv) identifies which emitted instructions have corpus witnesses and which strict gaps remain.
+
+The baseline uses the ordinary debug-profile harness, which sets upstream's `limitedstack` global. In an optimized release build that global is absent. On the unchanged interpreter the additional deep-argument recursion check in upstream `calls.luau` fails at line 244. The corpus command reports the oracle mismatch when run in that configuration. Release-profile conformance is tracked in [#174](https://github.com/slowchop/rustia/issues/174).
+
 ## Current Status
 
 - The current manifest contains 736 fixtures and 526 refs: 718 executable `luau-0.709` fixtures, 0

@@ -9,9 +9,11 @@ The [parent package](../EGM.md) exposes Cargo build integration and optional com
 - [lib.rs](lib.rs) reads Cargo paths and coordinates one output file for all declared bundles.
 - [manifest.rs](manifest.rs) validates typed bundle declarations, canonical module keys, and exported Rust identifiers.
 - [generate.rs](generate.rs) discovers reachable static imports, passes frozen bytes to Rustia's compiler, and writes each bytecode image and native function.
+- [inventory.rs](inventory.rs) writes `OUT_DIR/rustia-aot-inventory.json` for each successful build. Version 1 includes the VM opcode catalog, input and graph digests per bundle, each module's bytecode digest and mounted binding candidate, and the instructions of every emitted body. A null prototype identifies the chunk. Other prototype indexes match the bundled program. Array positions in `opcodes` are PCs. Values below `generated_prefix_len` are eligible for the linked callback if runtime admission succeeds. The remaining PCs are bytecode. This file records build coverage independently of runtime execution counts.
 - [editable.rs](editable.rs) checks that each editable helper is captured by the returned callback and can be rebound on reload.
 - [dev.rs](dev.rs) runs one native compiler per editable mount. A queue keeps the newest accepted revision for each module. Successful replies carry the edit token inside the artifact. [dev_tests.rs](dev_tests.rs) checks queue order and superseded revisions across two modules.
 - [tests.rs](tests.rs) checks declaration errors, discovery, source omission, and bytecode behavior.
+- [inventory_tests.rs](inventory_tests.rs) decodes the generated images and compares every reported body and PC, including unused closures, an unbound linked helper, and changed PCs after an optimizing compiler pass.
 
 ## Invariants
 

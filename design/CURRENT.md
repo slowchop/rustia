@@ -239,6 +239,8 @@ The source workspace's `rustia-build` crate and opt-in `rustia/aot` feature supp
 
 The [standalone Cargo game](../demos/gameplay-aot/README.md) calls a Rust damage operation from a Luau combat tick and checks the same score closure through interpreted edits, native activation and restoration. The surrounding combat tick executes as bytecode. Eligible arithmetic helpers and bounded numeric entries can execute natively. Profile, budget and collection guards retain the interpreter at observably sensitive boundaries. The published 0.2.0 preview has a separate API surface. [V1 tracking issue](https://github.com/slowchop/rustia/issues/155)
 
+Cargo also writes `rustia-aot-inventory.json` to `OUT_DIR`. It lists packaged initializers, nested prototypes, emitted opcodes and the extent of eligible V1 code. The optional `aot-evidence` feature observes which packaged or runtime-supplied bodies actually entered generated code or the interpreter. A strict report requires a positive generated entry and rejects an interpreted packaged body. The [corpus baseline](../conformance/aot-coverage.tsv) and the two controls in the Cargo game measure the remaining work under [whole-program AOT](https://github.com/slowchop/rustia/issues/164).
+
 ## Validation and benchmark scope
 
 The executable corpus has **736 fixtures**, **526 refs**, **0 pending-oracle**

@@ -8,6 +8,8 @@
 
 - Public modules: `bytecode`, `diagnostic`, `error`, `extension`, `instruction_facts`, `liveness`, `number`, `profile`, and `vm`.
 - `Value` is the sealed runtime value; `Program`, `Function`, `Instruction`, and `Opcode` describe bytecode.
+- The opcode declaration generates the enum and exhaustive `Opcode::ALL` catalog. A compile-time check ties every explicit wire tag to its array position. The bundled-program tests round-trip every serialized opcode against its numeric tag.
+- With `aot-evidence`, [aot_evidence.rs](./aot_evidence.rs) groups executor entries by program origin, module and prototype. Trusted bundle decoding marks package inputs. Runtime source keeps its own origin even when given a package's debug name. [Tests](./aot_evidence_tests.rs) cover native dispatch, interpreter controls, suspension, failed transactions and reset.
 - `Function::upvalue_names` holds optional lexical capture metadata alongside descriptors. `upvalue_name` returns no name when metadata is absent or its length differs from the descriptor count; it does not infer names for hand-authored bytecode. Program memory accounting includes name vectors and string allocations.
 - `Vm` exposes explicit `run`, call, retention, transaction, reset, and settings/service APIs. `RetainedValue` is checked against VM ownership and decision epoch.
 - `Vm::retain_program_entry` constructs a callable main function with an exact rooted environment without executing code. Program/function/root growth is quota-admitted together; its ordinary call path retains source metadata, parameters and validation. This does not replace builtin require policy or create a new execution budget.
