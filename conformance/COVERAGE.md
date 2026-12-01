@@ -7,7 +7,7 @@ The [parser inventory](upstream/luau-0.709/README.md#parser-tests), [compiler in
 
 ## Current Status
 
-- The current manifest contains 736 fixtures and 526 refs: 718 executable `luau-0.709` fixtures, 0
+- The current manifest contains 737 fixtures and 526 refs: 719 executable `luau-0.709` fixtures, 0
   `pending-oracle` P1 smoke fixtures, 18 `puc-lua-5.1.5` PUC 5.1.5 compat fixtures, and 0 whole upstream
   Luau 0.709 conformance scripts as `pending-impl` inventory.
 - The `puc-lua-5.1.5` rows are the `Puc51Compat` differential corpus: expectations were captured offline
