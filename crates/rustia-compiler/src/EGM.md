@@ -26,6 +26,8 @@ The [compiled-call backend](compiled_call.rs) emits a self-contained arithmetic 
 
 ## Invariants
 
+Falling off a source chunk emits a zero-count `Return`, the same implicit result count as a nested function. The embedded runtime can observe this count when calling a loaded chunk.
+
 [aot_inventory.rs](aot_inventory.rs) enumerates the initializer and every nested prototype in final bytecode order for build and conformance reports. A body's index and instruction PCs refer to the supplied compilation mode.
 
 [generated_chunk.rs](generated_chunk.rs) emits a Rust entry for a whole initializer or prototype. Generated blocks branch directly on Luau truthiness and numeric loop decisions. Call sites use the runtime callee and support fixed and variable argument and result windows. Captured locals and upvalues, method lookups and suspended argument expansion use the VM frame. Every instruction charges a checkpoint before its effects. [Operation lowerers](generated_chunk/EGM.md) select the table, iterator and library frame methods. The compiler reports each unsupported PC to the build helper, which decides whether to use bytecode or reject the bundle.

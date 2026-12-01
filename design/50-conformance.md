@@ -2,7 +2,7 @@
 
 > **HISTORICAL DESIGN INVENTORY; EXECUTABLE CORPUS IS AUTHORITATIVE (updated 2026-08-13).** This file began as
 > a 709-row model-assisted inventory, and its older body prose can still lag implementation. The live executable
-> ground truth is now **736 fixtures / 526 refs / 0 pending**: 718/508 are Luau 0.709 oracle-backed and 18/18
+> ground truth is now **737 fixtures / 526 refs / 0 pending**: 719/508 are Luau 0.709 oracle-backed and 18/18
 > are offline PUC 5.1.5 oracle-backed. The corpus is
 > enforced by project-status checks. The CORRECTIONS block below still supersedes contradictory historical rows;
 > that named executable denominator does not imply a one-to-one audit of every historical inventory row. New or
@@ -314,7 +314,7 @@ no portable contract outside its representable domain; see
 | `table.pack(...)` | specified | Returns new table with args at 1..n and field `n` = arg count (counts trailing nils). | Same incl. `.n`; implemented in the P1 VM native stdlib subset. | both | SPECIFIED. |
 | `table.unpack(t, i, j)` defaults | specified | `i` defaults 1, `j` defaults `#t`. | Same; implemented in the P1 VM native stdlib subset. | both | SPECIFIED. Default `j=#t` inherits border ambiguity for hole-y tables. |
 | `table.unpack` empty range `j<i` | specified | Returns nothing. | Returns nothing; implemented in the P1 VM native stdlib subset. | both | SPECIFIED. |
-| `table.unpack` too-large range | error | Raises `"too many results to unpack"`. | Raises same; P1 matches the Luau 0.709 7,999/8,000 result boundary. | both | ERROR. |
+| `table.unpack` too-large range | error | Raises `"too many results to unpack"`. | Reserves arguments plus results within the Luau 0.709 8,000-slot native call limit (7,999 results for one argument). The active coroutine must also have room under the 67,108,864-slot thread limit. The exact failing recursion depth can differ because Rustia counts its guest register windows and varargs, while Luau also checks the size of its next stack allocation when doubling capacity. | both | ERROR. |
 | `table.move(a1,f,e,t,a2)` | specified | Copies `a1[f..e]` to `a2[t..]`; handles overlap by direction; `e<f` is a no-op; returns `a2`. | Same; implemented in the P1 VM native stdlib subset. | both | SPECIFIED. |
 | `table.move` table argument type errors | error | Non-table source or explicit destination raises an error containing `"table expected"`. | Same wording implemented for the P1 VM native stdlib subset. | both | ERROR. Match wording for `pcall`/`string.find` observability. |
 | `table.move` integer/overflow bounds | error | Errors on out-of-range/overflow destination indices. | Same too-many/wrap-around error classes implemented. | both | ERROR. |

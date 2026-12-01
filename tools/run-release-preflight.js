@@ -216,6 +216,7 @@ run("cargo", ["test", "--locked", "--manifest-path", gameplayManifest, "--featur
 run("cargo", ["test", "--locked", "-p", "rustia-vm", "--features", "aot-evidence,bundled-program", "--lib"]);
 run("cargo", ["test", "--locked", "-p", "rustia-build", "--features", "dev-native", "--lib"]);
 run("cargo", ["run", "--locked", "-p", "rustia-conformance", "--features", "aot-evidence", "--", "--check-aot-coverage", "."]);
+run("cargo", ["run", "--release", "--locked", "-p", "rustia-conformance", "--", ".", "upstream.luau-0-709.calls"]);
 run("cargo", ["test", "--locked", "-p", "rustia", "--features", "aot-evidence", "--lib", "aot::tests"]);
 run("cargo", ["test", "--locked", "-p", "rustia", "--features", "aot", "--doc", "AotBundle::mount"]);
 node("tools/check-gameplay-aot.js");
