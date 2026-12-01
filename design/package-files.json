@@ -668,7 +668,7 @@
       "version": "0.0.1",
       "manifest": "crates/rustia-conformance/Cargo.toml",
       "publish": false,
-      "file_count": 772,
+      "file_count": 773,
       "files": [
         ".cargo_vcs_info.json",
         "Cargo.lock",
@@ -1380,6 +1380,7 @@
         "corpus/conformance/upstream/luau-0.709/README.md",
         "corpus/conformance/upstream/luau-0.709/compiler-cases.tsv",
         "corpus/conformance/upstream/luau-0.709/lexer-cases.tsv",
+        "corpus/conformance/upstream/luau-0.709/oracle-results.tsv",
         "corpus/conformance/upstream/luau-0.709/parser-cases.tsv",
         "corpus/conformance/upstream/luau-0.709/tests/Conformance.test.cpp",
         "corpus/conformance/upstream/luau-0.709/tests/conformance/apicalls.luau",
