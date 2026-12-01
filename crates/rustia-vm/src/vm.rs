@@ -5681,10 +5681,9 @@ impl Vm {
                                 }
                                 let (args_start, argc) = unpack_return_call_aux(instruction.aux)
                                     .map_err(|e| e.at_pc(pc - 1))?;
-                                let callee =
-                                    get_register(&registers, instruction.c).map_err(|e| {
-                                        attach_instruction_source(program, function, pc - 1, e)
-                                    })?;
+                                get_register(&registers, instruction.c).map_err(|e| {
+                                    attach_instruction_source(program, function, pc - 1, e)
+                                })?;
                                 let args_start = usize::from(args_start);
                                 let args_end =
                                     args_start.checked_add(usize::from(argc)).ok_or_else(|| {
