@@ -13,6 +13,8 @@ Package metadata: [Cargo.toml](./Cargo.toml).
 - The opt-in captured-host-call driver emits Rust for a bounded callback using host-owned handles.
 - The experimental source-bundle boundary accepts canonical in-memory module keys and bytes, preserves the live compiler/host SHA-256 identity over sorted paths and exact source bytes, and derives a separate deterministic dependency-first graph fingerprint for top-level literal `require` declarations. File discovery and project-path policy remain embedder-owned.
 
+Cargo builds and the native developer compiler share the self-contained pure arithmetic lowering in [compiled_call](src/compiled_call.rs).
+
 ## Invariants
 
 - The compiler discovers captured locals and syntactic global writes before final lowering.

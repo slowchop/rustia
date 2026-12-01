@@ -14,6 +14,7 @@ const expectedPackages = [
   "rustia-parser",
   "rustia-vm",
   "rustia-compiler",
+  "rustia-build",
   "rustia",
   "rustia-cli",
   "rustia-conformance",

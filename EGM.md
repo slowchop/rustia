@@ -29,7 +29,7 @@ The [launch decision](design/public-source-activation.md) describes the release.
 The [3 July 2026 status page](status-report.html) archives the early implementation plan. [SECURITY.md](SECURITY.md) identifies
 the private vulnerability reporting route.
 
-The [workspace manifest](./Cargo.toml) contains seven runtime/tooling crates and the
+The [workspace manifest](./Cargo.toml) contains eight runtime/tooling crates and the
 benchmark harness. Follow these maps from the root toward the file being edited:
 
 | Boundary | Map | Responsibility |
@@ -38,7 +38,7 @@ benchmark harness. Follow these maps from the root toward the file being edited:
 | Benchmark sources and artifacts | [bench](./bench/EGM.md) | Workloads, engine adapters, memory protocols, analysis, and report generation. |
 | Repository tooling | [tools](./tools/EGM.md) | Validation, release/package audits, pinned oracle tooling, and controlled benchmark operations. |
 | Fuzzing | [fuzz](./fuzz/EGM.md) | Separate workspace for bounded frontend/VM, stateful embedding, and differential fuzzing. |
-| Browser examples | [demos](./demos/EGM.md) | Bare-Wasm standard demo, wasm-bindgen services recipe, and a recorded native/WebKit race replay. |
+| Embedding examples | [demos](./demos/EGM.md) | Cargo gameplay bundles and native development reload, bare Wasm, and wasm-bindgen services. |
 | Static website | [website](./website/EGM.md) | Browser homepage, playground and static build. |
 | Historical experiments | [spikes](./spikes/EGM.md) | Isolated architecture experiments, outside production workspace guarantees. |
 | Design support code | [design](./design/EGM.md) | Progress renderer and navigation to authoritative specifications. |

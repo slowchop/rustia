@@ -1,0 +1,47 @@
+//! Build a game's declared Luau bundles on the developer's machine.
+//! Call [`from_manifest`] from Cargo's build script and include the result
+//! with `rustia::bundles!(game_scripts)`.
+#[cfg(all(feature = "dev-native", not(target_family = "wasm")))]
+pub mod dev;
+mod editable;
+mod generate;
+mod manifest;
+
+use std::{
+    env,
+    error::Error,
+    path::{Path, PathBuf},
+};
+
+/// Read this package's `[package.metadata.rustia.bundles.NAME]` tables and write
+/// typed bundle definitions in `OUT_DIR`. Each declaration has `root`, `entry`
+/// and an optional array of `moddable` module keys relative to that root.
+pub fn from_manifest() -> Result<(), Box<dyn Error>> {
+    let project = PathBuf::from(
+        env::var_os("CARGO_MANIFEST_DIR").ok_or("Cargo did not set CARGO_MANIFEST_DIR")?,
+    );
+    let output = PathBuf::from(env::var_os("OUT_DIR").ok_or("Cargo did not set OUT_DIR")?);
+    generate_all(&project, &output, |path| {
+        println!("cargo:rerun-if-changed={}", path.display())
+    })
+}
+
+fn generate_all(
+    project: &Path,
+    output: &Path,
+    mut track: impl FnMut(&Path),
+) -> Result<(), Box<dyn Error>> {
+    let manifest = project.join("Cargo.toml");
+    track(&manifest);
+    let bundles = manifest::read(&std::fs::read_to_string(&manifest)?)?;
+    let mut code = String::new();
+    for (index, bundle) in bundles.iter().enumerate() {
+        generate::bundle(project, output, bundle, index, &mut code, &mut track)
+            .map_err(|e| format!("bundle {:?}: {e}", bundle.name))?;
+    }
+    std::fs::write(output.join("rustia_bundles.rs"), code)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

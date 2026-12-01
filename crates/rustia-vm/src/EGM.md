@@ -17,6 +17,8 @@
 - Source roles: [bytecode.rs](./bytecode.rs) (program/opcodes), [diagnostic.rs](./diagnostic.rs) and [error.rs](./error.rs) (runtime reporting), [extension.rs](./extension.rs) (host operations), [instruction_facts.rs](./instruction_facts.rs) and [liveness.rs](./liveness.rs) (analysis), [number.rs](./number.rs) (numeric rules), [profile.rs](./profile.rs) (engine policy), [value.rs](./value.rs) (runtime value), and [vm.rs](./vm.rs) (execution integration).
 - Internal storage/execution modules: [heap.rs](./heap.rs), [host_object.rs](./host_object.rs), [ownership.rs](./ownership.rs) (feature-selected owners and service/root guards), [hot_ir.rs](./hot_ir.rs), [register_blocks.rs](./register_blocks.rs), [tape.rs](./tape.rs), and [executor_census.rs](./executor_census.rs) (diagnostic-only counters). They are not the facade API.
 
+The optional [bundled program codec](bundled_program.rs) freezes the existing bytecode representation for trusted host packages. Its versioned image preserves constants, capture metadata and instruction spans and omits raw diagnostic source.
+
 ## Invariants
 
 - [table_operations.rs](./table_operations.rs) shares table index validation and checked range traversal with compiled callers. The VM retains storage, fuel and table identity.

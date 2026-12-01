@@ -125,6 +125,10 @@ impl SharedProgramString {
 }
 
 #[derive(Clone, Debug)]
+#[cfg_attr(
+    feature = "bundled-program",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct Function {
     pub code: Vec<Instruction>,
     pub max_registers: usize,
@@ -144,6 +148,10 @@ pub struct Function {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(
+    feature = "bundled-program",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub enum RuntimeType {
     Any,
     Nil,
@@ -160,6 +168,10 @@ pub enum RuntimeType {
 }
 
 #[derive(Clone, Debug)]
+#[cfg_attr(
+    feature = "bundled-program",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub enum Constant {
     Nil,
     Boolean(bool),
@@ -176,6 +188,10 @@ pub enum Constant {
 /// Each window contains a callee followed by its fixed arguments. The innermost
 /// window may additionally consume the current function's varargs.
 #[derive(Clone, Debug)]
+#[cfg_attr(
+    feature = "bundled-program",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct CallDescriptor {
     /// Terminal data: result count for `CallExpand`, append index shifted left
     /// eight bits for `AppendCallExpand`, and zero for other call forms.
@@ -185,6 +201,10 @@ pub struct CallDescriptor {
 }
 
 #[derive(Clone, Debug)]
+#[cfg_attr(
+    feature = "bundled-program",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct CallDescriptorCall {
     pub fixed_args: u8,
     /// Import constant resolved after this level's arguments have completed.
@@ -211,6 +231,10 @@ pub(crate) fn supports_call_descriptor(op: Opcode) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(
+    feature = "bundled-program",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct InstructionSource {
     pub pc: usize,
     pub line: u32,
@@ -221,6 +245,10 @@ pub struct InstructionSource {
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(
+    feature = "bundled-program",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub enum Opcode {
     Halt = 0,
     LoadConst = 1,
@@ -522,6 +550,10 @@ pub const ASSERT_MESSAGE_MISSING_ARGUMENT: i32 = -2;
 /// Fixed-width VM instruction. The `aux` word is reserved from day one for jump targets,
 /// extension operands, and P2 inline-cache side-table keys.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(
+    feature = "bundled-program",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct Instruction {
     pub op: Opcode,
     pub a: u8,
@@ -961,6 +993,10 @@ impl Function {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(
+    feature = "bundled-program",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub enum UpvalueDescriptor {
     /// Capture a parent local through a shared mutable cell.
     ParentLocal(u8),

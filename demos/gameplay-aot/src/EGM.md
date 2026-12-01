@@ -1,0 +1,3 @@
+# Gameplay host
+
+[main.rs](main.rs) selects a stock hit or the two-match development loop. [game.rs](game.rs) instantiates the bundle, owns the enemy and registers its damage operation. [developer.rs](developer.rs) polls compiler replies and activates each accepted artifact with its own edit token. [native.rs](native.rs) verifies the revision and source receipt before calling the locally built library. [tests.rs](tests.rs) checks host writes and native entry counts. [dev_tests.rs](dev_tests.rs) covers failed and superseded builds, receipt mismatches and compiler teardown. [Game map](../EGM.md)

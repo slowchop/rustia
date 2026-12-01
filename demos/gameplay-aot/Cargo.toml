@@ -1,0 +1,30 @@
+[package]
+name = "rustia-gameplay-example"
+version = "0.0.1"
+edition = "2021"
+rust-version = "1.95"
+publish = false
+
+[workspace]
+resolver = "2"
+
+[package.metadata.rustia.bundles.gameplay]
+root = "scripts"
+entry = "combat.luau"
+moddable = ["damage.luau"]
+
+[package.metadata.rustia.bundles.counter]
+root = "counter"
+entry = "score.luau"
+
+[features]
+native-dev = ["dep:libloading", "dep:rustia-build", "rustia-build/dev-native", "dep:tempfile"]
+
+[dependencies]
+rustia = { path = "../../crates/rustia", features = ["aot"] }
+rustia-build = { path = "../../crates/rustia-build", optional = true }
+libloading = { version = "0.8.9", optional = true }
+tempfile = { version = "3", optional = true }
+
+[build-dependencies]
+rustia-build = { path = "../../crates/rustia-build" }

@@ -1,0 +1,246 @@
+use crate::manifest::Declaration;
+use rustia_compiler::{
+    callback_source::{select, Selection},
+    compile_with_options,
+    compiled_call::{generate_arithmetic_helper, generate_from_bundle},
+    source_bundle::{static_dependencies, ContentDigest, SourceBundle, StaticModule},
+    CompileOptions,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    error::Error,
+    fmt::Write,
+    fs,
+    path::{Path, PathBuf},
+};
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+pub(super) fn bundle(
+    project: &Path,
+    output: &Path,
+    decl: &Declaration,
+    index: usize,
+    code: &mut String,
+    track: &mut impl FnMut(&Path),
+) -> Result<()> {
+    let project = project.canonicalize()?;
+    let root = project.join(&decl.root);
+    let resolved = root
+        .canonicalize()
+        .map_err(|e| format!("root {:?}: {e}", decl.root))?;
+    if !resolved.starts_with(&project) || !resolved.is_dir() {
+        return Err(format!(
+            "bundle root {:?} must be a directory inside the Cargo package",
+            decl.root
+        )
+        .into());
+    }
+    let frozen = read_reachable(&project, &root, &resolved, &decl.entry, track)?;
+    let graph = frozen.static_module_graph(&[&decl.entry])?;
+    let source = |key: &str| std::str::from_utf8(frozen.source(key).expect("frozen graph module"));
+    let mut inputs = Vec::new();
+    let mut direct_targets = BTreeSet::new();
+    for (i, module) in graph.modules.iter().enumerate() {
+        let key = module.name.as_str();
+        let bytes = frozen.source(key).expect("frozen graph module");
+        let source = source(key)?;
+        let chunk = rustia_parser::parse_source_bytes(bytes)?;
+        let program = compile_with_options(
+            &chunk,
+            CompileOptions::default().with_source_bytes(key, bytes),
+        )
+        .map_err(|e| format!("{key}: {e}"))?;
+        let image = rustia_vm::bundled_program::encode(&program)?;
+        let image_name = format!("rustia-{index}-{i}.bin");
+        fs::write(output.join(&image_name), image)?;
+        let native_module = format!("rustia_native_{index}_{i}");
+        let native = if let Ok(rust) = generate_arithmetic_helper(source) {
+            writeln!(code, "mod {native_module} {{\n{rust}\n}}")?;
+            format!("__rustia::AotNative::Scalar({native_module}::run)")
+        } else if key == decl.entry {
+            if let Ok((generated, _)) = generate_from_bundle(&frozen, key) {
+                writeln!(
+                    code,
+                    "#[allow(unused_variables)] mod {native_module} {{\n{}\n}}",
+                    generated.rust
+                )?;
+                format!("__rustia::AotNative::Numeric {{ capture: {:?}, call: {native_module}::compiled_call }}",generated.capture_name)
+            } else {
+                "__rustia::AotNative::Bytecode".to_owned()
+            }
+        } else {
+            "__rustia::AotNative::Bytecode".to_owned()
+        };
+
+        let candidates = if key == decl.entry {
+            if !matches!(chunk.statements.last(), Some(rustia_parser::Stmt::Return {
+                value: Some(rustia_parser::Expr::Function {..}), extra_values, ..
+            }) if extra_values.is_empty())
+            {
+                return Err(
+                    format!("entry {key:?} must export a returned callback function").into(),
+                );
+            }
+            match select(source, Selection::Returned) {
+                Ok(entry) => entry.direct_imports,
+                Err(_) if decl.moddable.is_empty() => Vec::new(),
+                Err(e) => return Err(format!("editable bundle entry {key:?}: {e}").into()),
+            }
+        } else {
+            Vec::new()
+        };
+        let active = crate::editable::active_imports(
+            decl,
+            module,
+            &chunk.statements,
+            &program,
+            &candidates,
+        )?;
+        let imports = import_list(module, &active, &mut direct_targets);
+        let digest = ContentDigest::of_bytes(bytes);
+        let moddable = decl.moddable.contains(key);
+        inputs.push(format!(
+            "__rustia::AotModule::from_generated({key:?}, {:?}, {moddable}, &[{imports}], {native}, include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{image_name}\")))",
+            digest.as_bytes(),
+        ));
+    }
+    for key in &decl.moddable {
+        if !direct_targets.contains(key) {
+            return Err(format!("moddable module {key:?} must be a direct helper import of the returned callback in {:?}", decl.entry).into());
+        }
+        let helper = rustia_parser::parse_source(source(key)?)?;
+        if !matches!(helper.statements.as_slice(),
+            [rustia_parser::Stmt::Return {value: Some(rustia_parser::Expr::Function { params, is_vararg: false, .. }), extra_values, ..}]
+                if params.len() == 1 && extra_values.is_empty())
+        {
+            return Err(format!("stock moddable helper {key:?} must return a one-argument function without module-local state").into());
+        }
+    }
+    let symbol = decl.name.to_ascii_uppercase();
+    // Name the module array as a static so its bytecode cache has a fixed address.
+    writeln!(
+        code,
+        "static __RUSTIA_MODULES_{index}: [__rustia::AotModule; {}] = [{}];",
+        inputs.len(),
+        inputs.join(",\n")
+    )?;
+    writeln!(code, "pub static {symbol}: __rustia::AotBundle = __rustia::AotBundle::from_generated({:?}, {:?}, {:?}, &__RUSTIA_MODULES_{index});",
+        decl.entry, frozen.digest().as_bytes(), graph.digest.as_bytes())?;
+    Ok(())
+}
+
+fn import_list(
+    module: &StaticModule,
+    direct: &[(String, Vec<u8>)],
+    eligible: &mut BTreeSet<String>,
+) -> String {
+    module
+        .requires
+        .iter()
+        .map(|edge| {
+            let alias = edge.alias.as_ref().filter(|name| {
+                direct
+                    .iter()
+                    .any(|(a, p)| a == *name && p == edge.request.as_bytes())
+            });
+            if alias.is_some() {
+                eligible.insert(edge.target.clone());
+            }
+            format!(
+                "__rustia::AotImport {{ request: {:?}, target: {:?}, alias: {alias:?} }}",
+                edge.request, edge.target
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+// Follow static imports instead of scanning unrelated files in the package tree.
+// Read each reachable path exactly once. All subsequent passes use these bytes.
+fn read_reachable(
+    project: &Path,
+    root: &Path,
+    resolved_root: &Path,
+    entry: &str,
+    track: &mut impl FnMut(&Path),
+) -> Result<SourceBundle> {
+    let mut files = BTreeMap::new();
+    let mut links = BTreeSet::new();
+    let mut pending = vec![entry.to_owned()];
+    while let Some(key) = pending.pop() {
+        if files.contains_key(&key) {
+            continue;
+        }
+        let path = root.join(&key);
+        if path.to_string_lossy().contains(['\r', '\n']) {
+            return Err("Cargo build input paths cannot contain line breaks".into());
+        }
+        let resolved = path
+            .canonicalize()
+            .map_err(|e| format!("module {key:?}: {e}"))?;
+        if !resolved.starts_with(resolved_root) || !resolved.is_file() {
+            return Err(
+                format!("module {key:?} must resolve to a file inside the bundle root").into(),
+            );
+        }
+        track_links(project, &path, &mut links, track)
+            .map_err(|e| format!("module {key:?}: {e}"))?;
+        track(&path);
+        if resolved != path {
+            track(&resolved);
+        }
+        let bytes = fs::read(resolved).map_err(|e| format!("module {key:?}: {e}"))?;
+        pending.extend(static_dependencies(&key, &bytes)?);
+        files.insert(key, bytes);
+    }
+    Ok(SourceBundle::new(files)?)
+}
+
+// Cargo follows an input file to read its mtime. Watch directory link entries too,
+// including links in a link's target, so retargeting to older files rebuilds.
+fn track_links(
+    project: &Path,
+    source: &Path,
+    seen: &mut BTreeSet<PathBuf>,
+    track: &mut impl FnMut(&Path),
+) -> Result<()> {
+    let mut pending = vec![source.to_owned()];
+    while let Some(path) = pending.pop() {
+        for prefix in path
+            .ancestors()
+            .take_while(|p| *p != project && p.starts_with(project))
+        {
+            if !fs::symlink_metadata(prefix)?.is_symlink() {
+                continue;
+            }
+            let parent = prefix
+                .parent()
+                .ok_or("missing link parent")?
+                .canonicalize()?;
+            let name = prefix.file_name().ok_or("missing link name")?;
+            let link = parent.join(name);
+            if !seen.insert(link.clone()) {
+                continue;
+            }
+            let target = parent.join(fs::read_link(&link)?);
+            if !parent.starts_with(project)
+                || !target.starts_with(project)
+                || !link.canonicalize()?.starts_with(project)
+            {
+                return Err(format!(
+                    "linked build input {link:?} must point inside the Cargo package"
+                )
+                .into());
+            }
+            if link.to_string_lossy().contains(['\r', '\n'])
+                || target.to_string_lossy().contains(['\r', '\n'])
+            {
+                return Err("linked Cargo build input paths cannot contain line breaks".into());
+            }
+            track(&link);
+            pending.push(target);
+        }
+    }
+    Ok(())
+}
