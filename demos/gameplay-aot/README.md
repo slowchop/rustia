@@ -167,16 +167,17 @@ node tools/run-offline-match.js wasi ./match-wasi
 
 Use `native` for a desktop binary. For the browser, install the pinned dependencies in `tools/browser` and its Playwright browser, then use `chromium` in place of `wasi`. The browser runs the delivered WASI module offline with an empty environment and only output and exit services. The Node WASI host provides no preopened directories.
 
-Every listed host returned the expected scores and damage. The dated receipt identifies all ten binaries by SHA-256 and records each host version, its isolation settings and the compiled bodies checked at startup and on each turn. [Execution receipt](../../design/offline-match-2026-12-01.json)
+Every listed host returned the expected scores and damage. The dated receipt identifies the ten macOS, Wasm and mobile artifacts by SHA-256 and records their execution environments. The Ubuntu CI job records the outputs of its own two builds. [Execution receipt](../../design/offline-match-2026-12-01.json)
 
 | Executed host | Game target | Verified |
 | --- | --- | --- |
 | Arm64 macOS | Native Arm64 | Stock and rebuilt binaries |
 | Arm64 macOS | macOS x86-64 | Both binaries under translation |
+| Ubuntu 24.04 on x86-64 | Linux x86-64 | Both binaries ran in [hosted release preflight](https://github.com/slowchop/rustia/actions/runs/46597489155/job/142470320210) |
 | Node WASI Preview 1 and offline Chromium | Wasm32 WASI | Both modules |
 | iOS 26.4.1 simulator | Arm64 iOS Simulator | Both installed app bundles |
 | Android 15 emulator, API 35 | Arm64 Android | Both installed APKs |
 
 For iOS, package `aarch64-apple-ios-sim` and pass the booted simulator identifier and package directory to `python3 tools/run-ios-offline-match.py`. For Android, package `aarch64-linux-android` with the NDK linker, then pass the booted emulator serial and package directory to `python3 tools/run-android-offline-match.py`. The Android verifier uses SDK platform 35, Build Tools 35.0.0 and a JDK. Both verifiers uninstall their test apps.
 
-The iOS run used the installed simulator app without an explicit network block. Physical iOS and Android devices, native Intel hardware, other desktop systems, and other browsers each need an execution receipt for this game. Console targets also need authorized SDK access, target integration and execution on authorized hardware before a support claim. [Offline package acceptance](https://github.com/slowchop/rustia/issues/173)
+The iOS run used the installed simulator app without an explicit network block. Physical iOS and Android devices, macOS on Intel hardware, Windows and other browsers need their own execution receipts for this game. Console targets also need authorized SDK access, target integration and execution on authorized hardware before a support claim. [Offline package acceptance](https://github.com/slowchop/rustia/issues/173)
