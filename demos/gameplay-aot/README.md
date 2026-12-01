@@ -93,3 +93,36 @@ cargo test --locked --features native-dev -- --nocapture
 ```
 
 The combat test checks both matches at 30, then B at 50 using the interpreter and 70 through its rebuilt native helper. The same retained hit function also handles reverting to stock. Additional checks cover the compiler and invalidation cases. The repository's `node tools/check-gameplay-aot.js` check builds stock and edited releases from a disposable game source tree, removes it, and launches both packages with an empty tool search path. [V1 tracker](https://github.com/slowchop/rustia/issues/155)
+
+## Ship the compiled match
+
+Run the example from this Cargo project.
+
+```sh
+cargo run --locked --release --features aot-evidence --bin rustia-offline-match
+```
+
+Each VM selects its rules module at runtime. The entry returns a stored closure that resumes a combat coroutine. Luau keeps the score. Rust applies damage to that match’s opponent. The host checks the selected initializers at startup and the generated advance, tick and damage bodies on both turns. The game’s sources are build inputs. A developer can distribute editable source separately.
+
+From the repository root, run `node tools/check-gameplay-aot.js` to build the stock match, change the ranked damage multiplier from two to three and build again. The check deletes the game source tree and runs each delivered binary from an empty working directory with an empty tool search path. The ranked score changes from 14 to 21. Both casual matches finish at 7.
+
+### Run the package on another target
+
+Install the Rust target and its platform linker, then run the following commands from the repository root. The package directory must be new. The builder removes its temporary copy of the source and leaves a single executable per version.
+
+```sh
+node tools/package-offline-match.js wasm32-wasip1 ./match-wasi
+node tools/run-offline-match.js wasi ./match-wasi
+```
+
+Use `native` for a desktop binary. For the browser, install the pinned dependencies in `tools/browser` and its Playwright browser, then use `chromium` in place of `wasi`. The browser runs the delivered WASI module offline with an empty environment and only output and exit services. The Node WASI host provides no preopened directories.
+
+| Executed host | Game target | Verified |
+| --- | --- | --- |
+| Arm64 macOS | Native Arm64 | Stock and rebuilt binaries |
+| Arm64 macOS under x86-64 translation | Native x86-64 | Both binaries |
+| Node WASI Preview 1 and offline Chromium | Wasm32 WASI | Both modules |
+| iOS 26.4.1 simulator | Arm64 iOS Simulator | Both installed app bundles |
+| Android 15 emulator, API 35 | Arm64 Android | Both installed APKs |
+
+For iOS, package `aarch64-apple-ios-sim` and pass the booted simulator identifier and package directory to `python3 tools/run-ios-offline-match.py`. For Android, package `aarch64-linux-android` with the NDK linker, then pass the booted emulator serial and package directory to `python3 tools/run-android-offline-match.py`. The Android verifier uses SDK platform 35, Build Tools 35.0.0 and a JDK. Both verifiers uninstall their uniquely identified test apps. These runs cover this game on the listed hosts. Additional devices and language acceptance are tracked in [the offline package issue](https://github.com/slowchop/rustia/issues/173).

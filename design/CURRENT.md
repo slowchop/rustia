@@ -247,6 +247,8 @@ Generated chunks use the VM's table operations, captured values, library calls a
 
 A bundle can declare extra canonical `modules` for computed relative imports. Cargo freezes every declared candidate and its direct relative literal imports, including those inside functions and conditional branches. Relative aliases share the requesting installation’s cached result. Unknown requests still use the game’s configured resolver. The [two-VM package](../demos/gameplay-aot/src/modules_main.rs) runs different selected initializers from the same source-free executable. [Module packaging](https://github.com/slowchop/rustia/issues/171)
 
+The [source-free match](../demos/gameplay-aot/README.md#ship-the-compiled-match) exercises strict compiled initialization, host-selected modules, stored closures and coroutine resumption in two VMs. The original and rebuilt games ran on Arm64 macOS, x86-64 macOS under translation, Node WASI, offline Chromium, an iOS simulator and an Android emulator. This is one downstream program. [Language and package acceptance](https://github.com/slowchop/rustia/issues/164)
+
 ## Validation and benchmark scope
 
 The executable corpus has **737 fixtures**, **526 refs**, **0 pending-oracle**

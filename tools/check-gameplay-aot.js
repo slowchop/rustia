@@ -9,7 +9,7 @@ const os = require("node:os");
 const path = require("node:path");
 
 const root = path.resolve(__dirname, "..");
-const demo = path.join(root, "demos/gameplay-aot");
+const { copyGameSource } = require("./package-offline-match.js");
 const target = path.resolve(process.env.CARGO_TARGET_DIR || path.join(root, "target"));
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "rustia-gameplay-"));
 const game = path.join(temp, "source");
@@ -31,14 +31,7 @@ function packageGame(label) {
 try {
   fs.mkdirSync(game);
   fs.mkdirSync(empty);
-  for (const item of ["src", "scripts", "counter", "modules", "Cargo.lock", "build.rs"]) {
-    fs.cpSync(path.join(demo, item), path.join(game, item), { recursive: true });
-  }
-  // Keep the normal downstream consumer manifest, pointing its path dependencies
-  // back to the checkout being checked now that the game lives in a temporary directory.
-  const manifest = fs.readFileSync(path.join(demo, "Cargo.toml"), "utf8")
-    .replace(/"\.\.\/\.\.\/crates\/(rustia(?:-build)?)"/g, (_, name) => JSON.stringify(path.join(root, "crates", name)));
-  fs.writeFileSync(path.join(game, "Cargo.toml"), manifest);
+  copyGameSource(root, game);
   const dependencies = execFileSync("cargo", [
     "tree", "--locked", "--offline", "--edges", "normal", "--prefix", "none",
   ], { cwd: game, encoding: "utf8" });
@@ -47,6 +40,7 @@ try {
   const examples = [
     ["rustia-chunk-example", "round score=22 award=6 results=3"],
     ["rustia-modules-example", "north=(12, 11) south=(14, 101)"],
+    ["rustia-offline-match", "ranked=6,14 hits=[6, 8] casual=3,7 hits=[3, 4]"],
   ];
   execFileSync("cargo", [
     "build", "--release", "--locked", "--offline", "--features", "aot-evidence",
@@ -66,6 +60,23 @@ try {
   assert.notEqual(before, after);
   fs.writeFileSync(script, after);
   const edited = packageGame("edited");
+
+  // Change only the ranked rules. The old executable and the casual VM still
+  // have to produce their original hits after both packages lose their sources.
+  const rules = path.join(game, "match", "ranked.luau");
+  const oldRules = fs.readFileSync(rules, "utf8");
+  const newRules = oldRules.replace("power * 2", "power * 3");
+  assert.notEqual(newRules, oldRules);
+  fs.writeFileSync(rules, newRules);
+  execFileSync("cargo", ["build", "--release", "--locked", "--offline", "--features", "aot-evidence",
+    "--bin", "rustia-offline-match", "--target-dir", target], { cwd: game, stdio: "inherit" });
+  const matchExe = process.platform === "win32" ? "rustia-offline-match.exe" : "rustia-offline-match";
+  const rebuilt = path.join(temp, "rebuilt-match");
+  fs.mkdirSync(rebuilt);
+  const rebuiltExe = path.join(rebuilt, matchExe);
+  fs.copyFileSync(path.join(target, "release", matchExe), rebuiltExe);
+  packagedExamples.push({ directory: rebuilt, executable: matchExe, destination: rebuiltExe,
+    expected: "ranked=9,21 hits=[9, 12] casual=3,7 hits=[3, 4]" });
 
   fs.rmSync(game, { recursive: true });
   for (const { directory, executable, destination, expected } of packagedExamples) {
