@@ -8,7 +8,7 @@ This directory contains internal Node and shell tools for benchmark validation, 
 
 - Release preflight exercises the generated Cargo game's AOT controls and audits the opt-in evidence API in the native facade inventory.
 
-- [check-gameplay-aot.js](./check-gameplay-aot.js) rebuilds a changed Luau helper in an external Cargo game and runs the original and edited source-free packages. The release stage also runs the feature-gated VM admission tests and native developer integration tests. The facade inventory covers the gameplay feature on native and Wasm. It uses the configured Cargo target directory and removes its own temporary project after verification.
+- [check-gameplay-aot.js](./check-gameplay-aot.js) rebuilds a changed Luau helper in an external Cargo game and runs the original and edited source-free packages. It also runs the compiled round initializer and its returned function from a separate executable and requires zero interpreter entries. The release stage runs the feature-gated VM admission tests and native developer integration tests. The facade inventory covers the gameplay feature on native and Wasm. The checks use the configured Cargo target directory and remove their temporary project.
 
 - [Project status validation](check-project-status.js) checks the pinned lists of 235 parser, 28 lexer and 200 compiler tests and resolves each applicable entry to a Rust test.
 

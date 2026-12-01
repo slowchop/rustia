@@ -12,6 +12,16 @@ cargo run --release --locked
 
 The stock hit prints `stock score=10 enemy_hp=490 helper_calls=1`. The last field counts actual entries into the linked damage helper. Ship the executable from Cargo's release target directory. The Rust compiler runs on the build machine. The stock runtime dependency tree includes the Rustia interpreter and its Luau frontend. The native development worker and library loader are optional. Original Luau text is optional to distribute. Stock module setup and the combat tick use prebuilt bytecode, and the pure arithmetic damage helper executes as linked Rust. A second bundle demonstrates a stateful numeric closure that runs natively.
 
+## Run a compiled chunk
+
+The `round` bundle uses `mode = "strict-chunk"`. Cargo generates Rust for the initializer and all its nested functions. If a body contains an unsupported operation, the build reports its module, body and instruction. To permit an unsupported body to execute in the interpreter, use `mode = "chunk"`.
+
+```sh
+cargo run --locked --release --bin rustia-chunk-example --features aot-evidence
+```
+
+The output is `round score=22 award=6 results=3`. The host calls `game_scripts::ROUND.run(&mut vm)?` and receives every return value, including the stored award function and a trailing nil. It calls that function after initialization and checks the execution report before printing the score. [Luau chunk](counter/round.luau) · [Rust host](src/chunk_main.rs)
+
 ## Edit one running match
 
 Use a directory you control for the overrides. From this directory, start the native development example with:

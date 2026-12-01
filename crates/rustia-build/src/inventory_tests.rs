@@ -123,3 +123,95 @@ fn inventory_uses_post_optimization_pcs() {
         .iter()
         .all(|body| body.generated_prefix_len == 0));
 }
+
+#[test]
+fn strict_checks_unused_prototypes_and_mixed_installs_only_complete_bodies() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let manifest =
+        "[package.metadata.rustia.bundles.sample]\nroot='.'\nentry='entry.luau'\nmode='chunk'";
+    fs::write(root.join("Cargo.toml"), manifest).unwrap();
+    fs::write(
+        root.join("entry.luau"),
+        "local lib = require('./helper'); return 8",
+    )
+    .unwrap();
+    fs::write(
+        root.join("helper.luau"),
+        "local function unused(x) local t = {}; t[x] = 9; return t end; return 1",
+    )
+    .unwrap();
+    crate::generate_all(root, root, |_| {}).unwrap();
+
+    let generated = fs::read_to_string(root.join("rustia_bundles.rs")).unwrap();
+    assert!(generated.contains(".with_generated_bodies(&[Some(__rustia::GeneratedBody::of::<rustia_native_0_0::Body0>()), None])"));
+    assert!(generated.contains("target: \"helper.luau\", alias: None"));
+    let report: Value =
+        serde_json::from_slice(&fs::read(root.join("rustia-aot-inventory.json")).unwrap()).unwrap();
+    let bundle = &report["bundles"][0];
+    assert_eq!(bundle["mode"], "chunk");
+    let helper = &bundle["modules"][0];
+    assert_eq!(helper["path"], "helper.luau");
+    assert_eq!(helper["linked"], "generated-bodies");
+    for (slot, row) in helper["bodies"].as_array().unwrap().iter().enumerate() {
+        let opcodes = row["opcodes"].as_array().unwrap();
+        if slot == 0 {
+            assert_eq!(row["prototype"], Value::Null);
+            assert_eq!(row["generated_prefix_len"], opcodes.len());
+            assert!(row.get("unsupported").is_none());
+        } else {
+            assert_eq!(row["prototype"], 0);
+            assert_eq!(row["generated_prefix_len"], 0);
+            let gaps = row["unsupported"].as_array().unwrap();
+            assert!(gaps.len() >= 2);
+            assert_eq!(gaps[0]["opcode"], "NewArray");
+            for gap in gaps {
+                assert_eq!(opcodes[gap["pc"].as_u64().unwrap() as usize], gap["opcode"]);
+            }
+        }
+    }
+    fs::write(
+        root.join("Cargo.toml"),
+        manifest.replace("'chunk'", "'strict-chunk'"),
+    )
+    .unwrap();
+    let error = crate::generate_all(root, root, |_| {})
+        .unwrap_err()
+        .to_string();
+    let first_pc = helper["bodies"][1]["unsupported"][0]["pc"]
+        .as_u64()
+        .unwrap();
+    assert!(
+        error.contains(&format!(
+            "module \"helper.luau\", prototype 0, PC {first_pc} (NewArray)"
+        )),
+        "{error}"
+    );
+}
+
+#[test]
+fn strict_chunk_emits_rust_branches_calls_and_all_checkpoints() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(root.join("Cargo.toml"), "[package.metadata.rustia.bundles.sample]\nroot='.'\nentry='counter.luau'\nmode='strict-chunk'").unwrap();
+    fs::write(root.join("counter.luau"), "local function add(x) if x > 0 then return x+2 end; return 0 end; total=0; for i=1,3 do local v=add(i); total+=v end; return total,add,nil").unwrap();
+    crate::generate_all(root, root, |_| {}).unwrap();
+    let generated = fs::read_to_string(root.join("rustia_bundles.rs")).unwrap();
+    let report: Value =
+        serde_json::from_slice(&fs::read(root.join("rustia-aot-inventory.json")).unwrap()).unwrap();
+    let rows = report["bundles"][0]["modules"][0]["bodies"]
+        .as_array()
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    let mut checks = 0;
+    for row in rows {
+        let n = row["opcodes"].as_array().unwrap().len();
+        checks += n;
+        assert_eq!(row["generated_prefix_len"], n);
+    }
+    assert_eq!(generated.matches("frame.checkpoint(").count(), checks);
+    assert!(generated.contains("if frame.for_loop("));
+    assert!(generated.contains("GeneratedExit::Call { next_pc:"));
+    assert!(generated.contains("GeneratedExit::Pending { next_pc:"));
+    assert!(generated.contains("GeneratedExit::Return {"));
+}
