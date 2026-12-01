@@ -4,7 +4,7 @@ use crate::{
     aot_bundle::{AotBundle, AotModule, AotNative},
     Error, Function, Result, Rustia,
 };
-use rustia_compiler::source_bundle::ContentDigest;
+use rustia_compiler::source_bundle::{resolve_relative_module, ContentDigest};
 use rustia_parser::{parse_source, Expr, Stmt};
 use rustia_vm::{vm::AotCallback, ModuleResolver, Program, ResolvedModule, RetainedValue, Vm};
 use std::{
@@ -64,7 +64,7 @@ pub struct AotMount {
 impl AotBundle {
     fn prefix(&self) -> String {
         let mut prefix = String::from("@rustia/bundle/");
-        for byte in self.source_digest {
+        for byte in self.registry {
             write!(prefix, "{byte:02x}").unwrap();
         }
         prefix.push('/');
@@ -91,6 +91,16 @@ impl AotBundle {
                         .iter()
                         .find(|import| import.request == request)
                         .and_then(|import| self.module(import.target))
+                        .or_else(|| {
+                            let key = resolve_relative_module(parent.path, request).ok()?;
+                            let allowed = parent.imports.iter().any(|import| import.target == key)
+                                || self.declared.binary_search(&key.as_str()).is_ok();
+                            if allowed {
+                                self.module(&key)
+                            } else {
+                                None
+                            }
+                        })
                     {
                         let program = self
                             .named_program(module)

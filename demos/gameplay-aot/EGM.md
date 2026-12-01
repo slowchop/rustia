@@ -2,7 +2,7 @@
 
 ## Interface
 
-A standalone, unpublished Cargo game using the public build and runtime APIs. [Cargo.toml](Cargo.toml) declares combat and numeric counter bundles. [build.rs](build.rs) generates descriptors. The [gameplay sources](scripts) include the editable damage helper and host-calling combat tick. The [counter](counter/score.luau) retains numeric state. The [host](src/EGM.md) selects a directory and native development policy for each match. The [README](README.md) includes the copyable Cargo workflow.
+A standalone, unpublished Cargo game using the public build and runtime APIs. [Cargo.toml](Cargo.toml) declares combat, numeric counter, round and declared-module bundles. [build.rs](build.rs) generates descriptors. The [gameplay sources](scripts) include the editable damage helper and host-calling combat tick. The [counter](counter/score.luau) retains numeric state. The [host](src/EGM.md) selects a directory and native development policy for each match. The [README](README.md) includes the copyable Cargo workflow.
 
 ## Verification
 
@@ -13,5 +13,7 @@ The [suspension bundle](counter/suspension.luau) and [tests](tests/suspension.rs
 The [data fixture](counter/data.luau) checks table identity, mutation, metamethods and iterator suspension in strict chunk mode. The [data tests](src/data_tests.rs) compare the public generated and interpreter-only execution modes. The [library fixture](counter/library.luau) and [public API test](tests/library_operations.rs) check math, binary strings, buffers, vectors, a sort comparator and userdata metamethods, including their guest-visible side effects.
 
 The [execution policy tests](tests/execution_policies.rs) run the same [packaged callbacks](counter/policy.luau) with the compiler enabled and disabled. They check effects and source locations on failed allocation and coroutine resumption, weak collection, service selection and numeric bits. The [stateless decision](counter/decision.luau) exercises every fuel boundary, record limits and reset through the typed hardened host API. Its [negative control](counter/global_write.luau) attempts forbidden global mutation.
+
+[Module fixtures](modules/EGM.md) exercise computed selection and installation-scoped dependencies. The package check launches a separate executable that runs two VMs and their selected initializers after its source directory is removed.
 
 From this directory run `cargo test --locked --features native-dev,aot-evidence`. The same linked callback runs in generated and interpreter-only modes, and a forced interpreter entry identifies the packaged module. The [package check](../../tools/check-gameplay-aot.js) executes source-free release packages. Build output belongs to Cargo's target directory. A development session reads only permitted override paths and writes compiler output to its scratch directory. [Demo map](../EGM.md)

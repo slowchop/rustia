@@ -265,6 +265,12 @@ impl Vm {
         request: &mut DeferredBytecodeCall,
         frame: CoroutineFrame,
     ) -> Result<()> {
+        if matches!(frame, CoroutineFrame::Native(_)) {
+            if let Err(error) = self.check_native_callback_entry() {
+                self.release_require_frames(&request.callers);
+                return Err(error);
+            }
+        }
         if request.callers.try_reserve(1).is_err() {
             self.release_require_frames(&request.callers);
             self.release_require_frames(std::slice::from_ref(&frame));
