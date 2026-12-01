@@ -176,8 +176,9 @@ Every listed host returned the expected scores and damage. The dated receipt ide
 | Ubuntu 24.04 on x86-64 | Linux x86-64 | Both binaries ran in [hosted release preflight](https://github.com/slowchop/rustia/actions/runs/46597489155/job/142470320210) |
 | Node WASI Preview 1 and offline Chromium | Wasm32 WASI | Both modules |
 | iOS 26.4.1 simulator | Arm64 iOS Simulator | Both installed app bundles |
+| iPadOS 27.2.1 on a physical iPad | Arm64 iOS | Both installed app bundles ran with Wi-Fi off. [Device receipt](../../design/offline-match-ipados-2026-12-01.json) |
 | Android 15 emulator, API 35 | Arm64 Android | Both installed APKs |
 
 For iOS, package `aarch64-apple-ios-sim` and pass the booted simulator identifier and package directory to `python3 tools/run-ios-offline-match.py`. For Android, package `aarch64-linux-android` with the NDK linker, then pass the booted emulator serial and package directory to `python3 tools/run-android-offline-match.py`. The Android verifier uses SDK platform 35, Build Tools 35.0.0 and a JDK. Both verifiers uninstall their test apps.
 
-The iOS run used the installed simulator app without an explicit network block. Physical iOS and Android devices, macOS on Intel hardware, Windows and other browsers need their own execution receipts for this game. Console targets also need authorized SDK access, target integration and execution on authorized hardware before a support claim. [Offline package acceptance](https://github.com/slowchop/rustia/issues/173)
+On the physical iPad, a connection to the same address succeeded before and after the offline test. The OS reported no network route before, between and after the two games. The simulator run covered app launch and scores. Physical Android devices, macOS on Intel hardware, Windows and other browsers need their own execution receipts for this game. Console targets also need authorized SDK access, target integration and execution on authorized hardware before a support claim. [Offline package acceptance](https://github.com/slowchop/rustia/issues/173)
