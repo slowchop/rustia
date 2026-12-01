@@ -28,6 +28,7 @@ impl Linked {
 #[derive(Serialize)]
 pub(super) struct Bundle {
     pub name: String,
+    pub mode: crate::manifest::Mode,
     pub entry: String,
     pub source_sha256: String,
     pub graph_sha256: String,
@@ -50,8 +51,17 @@ struct Body {
     /// A candidate for native execution when installed and admitted by the VM.
     /// Every PC at or above this bound remains bytecode.
     generated_prefix_len: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unsupported: Vec<UnsupportedPc>,
     /// Array index is the original PC, including branches and unreachable tails.
     opcodes: Vec<Opcode>,
+}
+
+#[derive(Serialize)]
+struct UnsupportedPc {
+    pc: usize,
+    opcode: Opcode,
+    reason: &'static str,
 }
 
 impl Module {
@@ -71,6 +81,7 @@ impl Module {
                 } else {
                     0
                 },
+                unsupported: Vec::new(),
                 opcodes: body.code.iter().map(|step| step.op).collect(),
             })
             .collect();
@@ -80,6 +91,29 @@ impl Module {
             linked: kind,
             mount_binding: "none",
             bodies,
+        }
+    }
+
+    // Indexed slots exactly mirror the static descriptor installed by the facade.
+    pub(super) fn generated_body(
+        &mut self,
+        slot: usize,
+        gaps: &[rustia_compiler::generated_chunk::Gap],
+    ) {
+        self.mount_binding = "program";
+        let body = &mut self.bodies[slot];
+        if gaps.is_empty() {
+            self.linked = "generated-bodies";
+            body.generated_prefix_len = body.opcodes.len();
+        } else {
+            body.unsupported = gaps
+                .iter()
+                .map(|g| UnsupportedPc {
+                    pc: g.pc,
+                    opcode: g.opcode,
+                    reason: g.reason,
+                })
+                .collect();
         }
     }
 

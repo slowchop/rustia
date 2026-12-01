@@ -44,6 +44,14 @@ try {
   ], { cwd: game, encoding: "utf8" });
   assert.doesNotMatch(dependencies, /^(?:rustia-build|libloading) v/m);
   const stock = packageGame("stock");
+  const chunkName = process.platform === "win32" ? "rustia-chunk-example.exe" : "rustia-chunk-example";
+  const chunk = path.join(temp, "chunk", chunkName);
+  fs.mkdirSync(path.dirname(chunk));
+  execFileSync("cargo", [
+    "build", "--release", "--locked", "--offline", "--bin", "rustia-chunk-example",
+    "--features", "aot-evidence", "--target-dir", target,
+  ], { cwd: game, stdio: "inherit" });
+  fs.copyFileSync(path.join(target, "release", chunkName), chunk);
   const script = path.join(game, "scripts", "damage.luau");
   const before = fs.readFileSync(script, "utf8");
   const after = before.replace("base * 1", "base * 2");
@@ -52,6 +60,10 @@ try {
   const edited = packageGame("edited");
 
   fs.rmSync(game, { recursive: true });
+  assert.deepEqual(fs.readdirSync(path.dirname(chunk)), [chunkName]);
+  const round = execFileSync(chunk, { cwd: empty, env: { PATH: empty }, encoding: "utf8" }).trim();
+  assert.equal(round, "round score=22 award=6 results=3");
+  console.log(round);
   for (const [executable, expected] of [
     [stock, "stock score=10 enemy_hp=490 helper_calls=1"],
     [edited, "stock score=20 enemy_hp=480 helper_calls=1"],

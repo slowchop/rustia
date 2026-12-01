@@ -21,6 +21,8 @@
 
 The optional [bundled program codec](bundled_program.rs) freezes the existing bytecode representation for trusted host packages. Its versioned image preserves constants, capture metadata and instruction spans and omits raw diagnostic source.
 
+The optional [generated frame API](vm/generated.rs) installs a root entry and per-prototype entries compiled from the frozen program. Unsupported bodies retain ordinary VM dispatch. Installation can return the full chunk result list, including zero and trailing nil values.
+
 ## Invariants
 
 - [table_operations.rs](./table_operations.rs) shares table index validation and checked range traversal with compiled callers. The VM retains storage, fuel and table identity.
