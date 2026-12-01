@@ -58,6 +58,119 @@ fn configured_recursion_exhaustion_escapes_protected_calls() {
 }
 
 #[test]
+fn protected_self_call_executes_each_body_and_preserves_results_and_errors() {
+    let source = r#"
+        local calls, token = 0, {}
+        local function recur()
+            calls += 1
+            if calls % 3 ~= 0 then return pcall(recur) end
+            if calls == 3 then return 7, nil, 9, nil end
+            if calls == 6 then return end
+            error(token)
+        end
+        local first = table.pack(recur())
+        assert(first.n == 6 and first[1] and first[2] and first[3] == 7
+            and first[4] == nil and first[5] == 9 and first[6] == nil)
+        local second = table.pack(recur())
+        assert(second.n == 2 and second[1] and second[2])
+        local third = table.pack(recur())
+        assert(third.n == 3 and third[1] and third[2] == false and rawequal(third[3], token))
+        return calls
+    "#;
+    for profile in profiles() {
+        let mut vm = RustiaBuilder::standard().profile(profile).build().unwrap();
+        assert_eq!(vm.eval::<i32>(source).unwrap(), 9, "{profile:?}");
+    }
+}
+
+#[test]
+fn protected_self_call_charges_the_guest_and_pcall_depth_in_both_result_forms() {
+    for profile in profiles() {
+        for call in [
+            "return pcall(recur)",
+            "local ok, v = pcall(recur); return ok, v",
+        ] {
+            let mut vm = RustiaBuilder::standard()
+                .profile(profile)
+                .recursion_limit(8)
+                .build()
+                .unwrap();
+            let source =
+                format!("calls = 0; local function recur() calls += 1; {call} end; return recur()");
+            let error = vm.exec(&source).unwrap_err();
+            assert!(
+                matches!(
+                    error.as_vm_error().map(|e| e.kind()),
+                    Some(rustia::VmErrorKind::RecursionLimit { limit: 8 })
+                ),
+                "{profile:?}: {call}: {error}"
+            );
+            assert_eq!(
+                vm.eval::<i32>("return calls").unwrap(),
+                4,
+                "{profile:?}: {call}"
+            );
+        }
+    }
+}
+
+#[test]
+fn protected_self_call_consumes_fuel_before_the_guard_is_reached() {
+    for profile in profiles() {
+        let mut vm = RustiaBuilder::standard()
+            .profile(profile)
+            .fuel(100)
+            .recursion_limit(100)
+            .build()
+            .unwrap();
+        let error = vm
+            .exec(
+                r#"
+            calls = 0
+            local function recur()
+                calls += 1
+                if calls == 40 then return 7 end
+                return pcall(recur)
+            end
+            return recur()
+        "#,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(
+                error.as_vm_error().map(|e| e.kind()),
+                Some(rustia::VmErrorKind::FuelExhausted { limit: 100 })
+            ),
+            "{profile:?}: {error}"
+        );
+        assert!((2..40).contains(&vm.eval::<i32>("return calls").unwrap()));
+    }
+}
+
+#[test]
+fn protected_self_call_catches_allocation_failure_after_its_guest_mutations() {
+    let source = r#"
+        local calls = 0
+        local function recur()
+            calls += 1
+            if calls < 3 then return pcall(recur) end
+            return table.create(1000000)
+        end
+        local outer, inner, message = recur()
+        return outer and inner == false and message == 'not enough memory' and calls == 3
+    "#;
+    for profile in profiles() {
+        let mut vm = RustiaBuilder::standard()
+            .profile(profile)
+            .memory_limit_bytes(1024 * 1024)
+            .build()
+            .unwrap();
+        assert!(vm.eval::<bool>(source).unwrap(), "{profile:?}");
+        assert_eq!(vm.eval::<i32>("return 42").unwrap(), 42);
+    }
+}
+
+#[test]
 fn optimized_protected_failure_and_recovery_match_unoptimized_execution() {
     use rustia_compiler::{compile_with_options, CompileOptions, ExperimentalO2Options};
     let source = r#"
