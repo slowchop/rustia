@@ -1,0 +1,9 @@
+# Gameplay AOT consumer
+
+## Interface
+
+A standalone, unpublished Cargo game using the public build and runtime APIs. [Cargo.toml](Cargo.toml) declares combat and numeric counter bundles. [build.rs](build.rs) generates descriptors. The [gameplay sources](scripts) include the editable damage helper and host-calling combat tick. The [counter](counter/score.luau) retains numeric state. The [host](src/EGM.md) selects a directory and native development policy for each match. The [README](README.md) includes the copyable Cargo workflow.
+
+## Verification
+
+From this directory run `cargo test --locked --features native-dev`. The [package check](../../tools/check-gameplay-aot.js) executes source-free release packages. Build output belongs to Cargo's target directory. A development session reads only permitted override paths and writes compiler output to its scratch directory. [Demo map](../EGM.md)

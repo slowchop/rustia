@@ -101,9 +101,9 @@ We’re building a Luau layer on top of [Bevy](https://bevy.org/) so you can cha
 </details>
 
 <details>
-<summary><strong>JIT and AOT research</strong></summary>
+<summary><strong>Compiled gameplay</strong></summary>
 
-We’re exploring just-in-time (JIT) compilation in the background during development and ahead-of-time (AOT) compilation for bundled scripts. Today Rustia interprets Luau bytecode. [Follow the compilation work](https://github.com/slowchop/rustia/issues/89).
+The source checkout can ship native numeric gameplay functions and recompile eligible edits on the developer’s machine. [Run the two-match Cargo game](https://github.com/slowchop/rustia/tree/main/demos/gameplay-aot).
 
 </details>
 
@@ -222,6 +222,9 @@ script in the same interpreter. See [what happens when a script fails](https://d
 
 ## Cargo features
 
+- **`aot`** on the source branch works with a `rustia-build` build dependency.
+  Declare named bundles in Cargo and use one macro in the game. The published
+  interpreter preview predates this feature. [Run the two-match example](https://github.com/slowchop/rustia/tree/main/demos/gameplay-aot).
 - **`platform-adapters`** is on by default. It provides system randomness and
   connects browser builds to JavaScript clocks, randomness, and console output.
   For WebAssembly without JavaScript imports, set `default-features = false`

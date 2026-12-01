@@ -6,6 +6,8 @@ This directory implements the application API. [lib.rs](./lib.rs) privately comp
 
 ## Interface
 
+- With the `aot` feature, [aot_bundle.rs](./aot_bundle.rs) and `bundles!` expose immutable generated stock code, complete fallback bytecode and direct imports. [aot.rs](./aot.rs) mounts a fresh module environment and cohort, observes the actual required values and holds the gameplay closure in the owning VM. `reload` polls one declared path at an idle boundary. Startup and reload accept regular override files of up to 256 KiB. Reload commits the module cache and capture changes together and preserves prior state on failure. Only the current mount's frozen edit token can promote its helper. The ordinary function and host invocation APIs execute that same closure.
+
 - `Rustia` and `RustiaBuilder`: construct and operate a VM through facade-owned settings and errors. The crate Rustdoc opens with the README’s runnable example and a short task index. The task index leads into guides to table ownership, callbacks, and recovery after errors. The crate displays the project comparison and links to the website performance charts. The `Rustia` type documents thread ownership.
 - `Chunk`: named source, optional rooted lexical environment, then `eval`, `eval_live`, `eval_serde`, `exec`, or transactional `install`.
 - `OwnedValue`/`IntoRustia`/`FromRustia`: owned data conversions; `Value` and `Table`: rooted live guest values. `Rustia::create_vector` creates an immutable rooted Luau vector without broadening the owned snapshot model.

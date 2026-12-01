@@ -208,6 +208,15 @@ run("cargo", ["test", "--locked", "-p", "rustia", "--examples", "--no-run"]);
 for (const example of ["embedding", "chunk_builder", "mutable_objects", "live_values", "game_objects", "hardened_decision"]) {
   run("cargo", ["run", "--locked", "-p", "rustia", "--example", example]);
 }
+const gameplayManifest = "demos/gameplay-aot/Cargo.toml";
+run("cargo", ["fmt", "--manifest-path", gameplayManifest, "--", "--check"]);
+run("cargo", ["clippy", "--locked", "--manifest-path", gameplayManifest,
+  "--all-targets", "--features", "native-dev", "--", "-D", "warnings"]);
+run("cargo", ["test", "--locked", "--manifest-path", gameplayManifest, "--features", "native-dev"]);
+run("cargo", ["test", "--locked", "-p", "rustia-build", "--features", "dev-native", "--lib"]);
+run("cargo", ["test", "--locked", "-p", "rustia", "--features", "aot", "--lib", "aot::tests"]);
+run("cargo", ["test", "--locked", "-p", "rustia", "--features", "aot", "--doc", "AotBundle::mount"]);
+node("tools/check-gameplay-aot.js");
 run("cargo", ["test", "--locked", "--workspace"]);
 run("cargo", [
   "test", "--locked", "-p", "rustia-compiler", "--test", "compiled_call",
@@ -243,7 +252,7 @@ const stages = ["quick", "workspace", "release"];
 const packageScripts = new Set([
   "tools/check-package-dry-runs.js", "tools/verify-conformance-package.js",
   "tools/check-external-facade.js", "tools/check-readme-examples.js",
-  "tools/check-facade-api.js",
+  "tools/check-facade-api.js", "tools/check-gameplay-aot.js",
 ]);
 function stageOf({ command, args }) {
   if (command === "cargo") {

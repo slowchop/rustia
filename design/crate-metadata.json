@@ -11,9 +11,9 @@
     "publish": false
   },
   "summary": {
-    "package_count": 8,
+    "package_count": 9,
     "workspace_version": "0.0.1",
-    "publish_false_count": 8,
+    "publish_false_count": 9,
     "all_readmes_exist": true,
     "internal_dependency_versions_explicit": true
   },
@@ -141,6 +141,53 @@
           "name": "rustia-vm",
           "requirement": "^0.0.1",
           "optional": false
+        }
+      ]
+    },
+    {
+      "name": "rustia-build",
+      "version": "0.0.1",
+      "manifest": "crates/rustia-build/Cargo.toml",
+      "publish": false,
+      "edition": "2021",
+      "rust_version": "1.95",
+      "license": "MIT OR Apache-2.0",
+      "description": "Cargo build support for shipped Rustia gameplay bundles",
+      "readme": "README.md",
+      "repository": "https://github.com/slowchop/rustia",
+      "homepage": "https://github.com/slowchop/rustia",
+      "keywords": [
+        "luau",
+        "scripting",
+        "deterministic",
+        "wasm",
+        "embedding"
+      ],
+      "categories": [
+        "compilers",
+        "game-development",
+        "wasm"
+      ],
+      "internal_dependencies": [
+        {
+          "name": "rustia-parser",
+          "requirement": "^0.0.1",
+          "optional": false
+        },
+        {
+          "name": "rustia-vm",
+          "requirement": "^0.0.1",
+          "optional": false
+        },
+        {
+          "name": "rustia-compiler",
+          "requirement": "^0.0.1",
+          "optional": false
+        },
+        {
+          "name": "rustia",
+          "requirement": "^0.0.1",
+          "optional": true
         }
       ]
     },

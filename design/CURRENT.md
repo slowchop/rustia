@@ -1,6 +1,6 @@
 # Rustia — current state
 
-Updated: 2026-11-29 (Australia/Hobart).
+Updated: 2026-12-01 (Australia/Hobart).
 
 This is the single authority for implemented state and active project constraints.
 [GitHub Issues](https://github.com/slowchop/rustia/issues) owns development work,
@@ -12,7 +12,7 @@ and evidence. When an older status statement disagrees, this file wins.
 
 Rustia is a from-scratch Rust interpreter for pinned standalone **Luau 0.709**.
 The experimental interpreter became public on 20 November 2026 under MIT OR Apache-2.0.
-The workspace on `main` remains at **`0.0.1`** with **all 8 blocked by publish=false**.
+The workspace on `main` remains at **`0.0.1`** with **all 9 blocked by publish=false**.
 The **0.2.0 interpreter preview** shipped on 28 November 2026
 as six crates.io packages and a [GitHub prerelease](https://github.com/slowchop/rustia/releases/tag/v0.2.0).
 The tag and all six archives identify
@@ -232,6 +232,12 @@ an adapter checkpoint before every loop body. Trusted embedders can debit
 those units from the same `VmExecution` budget used by interpreter calls.
 Loop units bound compiled control flow. Exact bytecode fuel, instruction
 clock accounting and allocation limits for hosted Rust remain separate.
+
+## Cargo gameplay bundles
+
+The source workspace's `rustia-build` crate and opt-in `rustia/aot` feature support named Cargo bundles. The game can ship matching bytecode and linked numeric callbacks without original module text. A per-VM mount selects editable direct helpers and applies compatible replacements at idle boundaries. The native developer worker uses the developer's rustc and a versioned artifact receipt. Built-in player-device JIT remains future work.
+
+The [standalone Cargo game](../demos/gameplay-aot/README.md) calls a Rust damage operation from a Luau combat tick and checks the same score closure through interpreted edits, native activation and restoration. The surrounding combat tick executes as bytecode. Eligible arithmetic helpers and bounded numeric entries can execute natively. Profile, budget and collection guards retain the interpreter at observably sensitive boundaries. The published 0.2.0 preview has a separate API surface. [V1 tracking issue](https://github.com/slowchop/rustia/issues/155)
 
 ## Validation and benchmark scope
 

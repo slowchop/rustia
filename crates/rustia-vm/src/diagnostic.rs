@@ -93,6 +93,10 @@ impl Drop for SourceSnapshot {
 
 /// Byte offsets into the exact source supplied to the compiler.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(
+    feature = "bundled-program",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct DiagnosticSpan {
     pub start: usize,
     pub end: usize,

@@ -3,10 +3,10 @@
   "source": "cargo metadata --no-deps plus design/package-files.json",
   "command": "node tools/check-publishability.js",
   "summary": {
-    "package_count": 8,
-    "public_rustia_crate_count": 7,
-    "publish_false_count": 8,
-    "blocked_count": 8,
+    "package_count": 9,
+    "public_rustia_crate_count": 8,
+    "publish_false_count": 9,
+    "blocked_count": 9,
     "first_publish_candidates_after_policy_flip": [
       "rustia-lexer",
       "rustia-vm"
@@ -17,6 +17,7 @@
       "rustia-vm",
       "rustia-compiler",
       "rustia",
+      "rustia-build",
       "rustia-cli",
       "rustia-conformance"
     ],
@@ -78,7 +79,7 @@
       "publish": false,
       "role": "public-rustia-crate",
       "package_file_audit": {
-        "file_count": 52,
+        "file_count": 54,
         "forbidden_path_violations": 0
       },
       "internal_dependencies": [],
@@ -130,13 +131,57 @@
       ]
     },
     {
+      "name": "rustia-build",
+      "version": "0.0.1",
+      "manifest": "crates/rustia-build/Cargo.toml",
+      "publish": false,
+      "role": "public-rustia-crate",
+      "package_file_audit": {
+        "file_count": 17,
+        "forbidden_path_violations": 0
+      },
+      "internal_dependencies": [
+        {
+          "name": "rustia-parser",
+          "requirement": "^0.0.1",
+          "optional": false
+        },
+        {
+          "name": "rustia-vm",
+          "requirement": "^0.0.1",
+          "optional": false
+        },
+        {
+          "name": "rustia-compiler",
+          "requirement": "^0.0.1",
+          "optional": false
+        },
+        {
+          "name": "rustia",
+          "requirement": "^0.0.1",
+          "optional": true
+        }
+      ],
+      "status": "blocked",
+      "blockers": [
+        {
+          "code": "publish_false",
+          "detail": "The workspace intentionally keeps this crate private with publish = false."
+        },
+        {
+          "code": "internal_dependencies_unpublished",
+          "detail": "Requires published or removed internal crates first: rustia-parser, rustia-vm, rustia-compiler, rustia."
+        }
+      ]
+    },
+    {
       "name": "rustia",
       "version": "0.0.1",
       "manifest": "crates/rustia/Cargo.toml",
       "publish": false,
       "role": "public-rustia-crate",
       "package_file_audit": {
-        "file_count": 86,
+        "file_count": 89,
         "forbidden_path_violations": 0
       },
       "internal_dependencies": [

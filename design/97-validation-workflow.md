@@ -55,6 +55,8 @@ directory. Packaging and rustdoc-dependent scripts remain serialized to avoid
 shared archive and documentation races. A cold cache can increase compilation
 work; no speedup is claimed until observed.
 
+Release checks also exercise the external gameplay Cargo consumer, including its opt-in developer feature. The stock packaging check rebuilds a changed Luau helper, deletes the input tree and verifies both saved executables without a compiler on the search path. [Gameplay acceptance](../demos/gameplay-aot/README.md)
+
 CI runs the three stages independently. Every stage fetches the pinned lockfile
 dependencies it needs, including offline package consumers. The unchanged
 required status `Release preflight` succeeds only when all stages succeed;

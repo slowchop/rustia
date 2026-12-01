@@ -95,7 +95,7 @@ versioned and must be included in an application's replay identity.
 ## Pre-release facade inventory
 
 [`facade-api.json`](facade-api.json) records the current reachable embedding API
-for native and browser Wasm, with default and bare features. This reviewed snapshot
+for native and browser Wasm with default, bare and gameplay AOT features. This reviewed snapshot
 is available in the public source tree. The 1.0 compatibility baseline remains open. Update it with
 `node tools/check-facade-api.js --write` when deliberately changing the facade;
 release preflight verifies the committed result.

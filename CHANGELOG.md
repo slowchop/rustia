@@ -14,6 +14,12 @@ Current unpublished workspace version: `0.0.1`.
 
 ### Added
 
+- Source builds can declare named Luau bundles with `rustia-build` and opt in
+  to `rustia/aot`. The game links eligible gameplay functions, shares immutable
+  code across VMs, and chooses editable helper paths per mount. The
+  [development example](https://github.com/slowchop/rustia/tree/main/demos/gameplay-aot)
+  preserves a running combat score when promoting an interpreted edit to native code.
+
 - A manual workflow verifies all six published crate archives against an exact
   commit before creating its GitHub tag and release.
 

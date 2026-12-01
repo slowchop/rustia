@@ -205,6 +205,27 @@ pub fn generate(source: &str) -> Result<GeneratedCall, CompileError> {
 /// The generated function requires a number. The embedder validates the value
 /// and supplies Rustia's standard numeric semantics and `math.abs` binding.
 pub fn generate_scalar_helper(source: &str) -> Result<String, CompileError> {
+    let expression = lower_scalar(source, true)?;
+    Ok(format!(
+        "use rustia_vm::number::canonicalize_number as canonical;\n\
+         pub fn run(parameter: f64) -> f64 {{\n    canonical({})\n}}\n",
+        emit_rust_expression(&expression)
+    ))
+}
+
+/// Emit a self-contained scalar function for a shipped or developer-compiled artifact.
+/// Every operation depends only on its numeric argument and numeric literals.
+/// Guest globals and standard-library bindings are resolved only by the interpreter.
+pub fn generate_arithmetic_helper(source: &str) -> Result<String, CompileError> {
+    let expression = lower_scalar(source, false)?;
+    Ok(format!(
+        "#[inline] fn canonical(value: f64) -> f64 {{ if value.is_nan() {{ f64::from_bits({CANON_NAN_BITS}) }} else {{ value }} }}\n\
+         pub fn run(parameter: f64) -> f64 {{ canonical({}) }}\n",
+        emit_rust_expression(&expression)
+    ))
+}
+
+fn lower_scalar(source: &str, allow_builtins: bool) -> Result<NumericExpr, CompileError> {
     let chunk = parse_bounded(source)?;
     let span = Span::new(0, source.len());
     let [Stmt::Return {
@@ -247,6 +268,7 @@ pub fn generate_scalar_helper(source: &str) -> Result<String, CompileError> {
     }
     let mut lowerer = Lowerer {
         capture: None,
+        allow_builtins,
         parameter: Some(&parameter.name),
         uses_capture: false,
         uses_parameter: false,
@@ -263,11 +285,7 @@ pub fn generate_scalar_helper(source: &str) -> Result<String, CompileError> {
             result.span(),
         ));
     }
-    Ok(format!(
-        "use rustia_vm::number::canonicalize_number as canonical;\n\
-         pub fn run(parameter: f64) -> f64 {{\n    canonical({})\n}}\n",
-        emit_rust_expression(&expression)
-    ))
+    Ok(expression)
 }
 
 fn render(call: NumericCall) -> GeneratedCall {
@@ -378,6 +396,7 @@ fn lower(chunk: &Chunk, module_span: Span) -> Result<NumericCall, CompileError> 
     }
     let mut lowerer = Lowerer {
         capture: Some(&binding.name),
+        allow_builtins: false,
         parameter,
         uses_capture: false,
         uses_parameter: false,
@@ -452,6 +471,7 @@ fn lower(chunk: &Chunk, module_span: Span) -> Result<NumericCall, CompileError> 
 }
 
 struct Lowerer<'a> {
+    allow_builtins: bool,
     capture: Option<&'a str>,
     parameter: Option<&'a str>,
     uses_capture: bool,
@@ -487,7 +507,7 @@ impl Lowerer<'_> {
                 ))
             }
             Expr::Call { callee, args, .. }
-                if self.capture.is_none() && self.parameter != Some("math") =>
+                if self.allow_builtins && self.parameter != Some("math") =>
             {
                 let (Expr::Field { object, field, .. }, [argument]) =
                     (callee.as_ref(), args.as_slice())

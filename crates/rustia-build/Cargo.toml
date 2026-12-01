@@ -1,0 +1,31 @@
+[package]
+name = "rustia-build"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+readme.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Cargo build support for shipped Rustia gameplay bundles"
+publish.workspace = true
+
+[features]
+default = []
+dev-native = ["dep:rustia", "rustia/aot", "dep:tempfile"]
+
+[dependencies]
+rustia = { workspace = true, optional = true }
+rustia-compiler.workspace = true
+rustia-parser.workspace = true
+rustia-vm = { workspace = true, features = ["bundled-program"] }
+tempfile = { version = "3", optional = true }
+toml_edit = { version = "0.25.12", default-features = false, features = ["parse"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true
