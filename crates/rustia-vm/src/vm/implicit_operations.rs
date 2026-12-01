@@ -84,7 +84,7 @@ impl Vm {
     ) -> Result<ImplicitStep<Vec<Value>>> {
         if !self.owned_caller_can_transfer() {
             return self
-                .call_value(program, method, args, depth, fuel)
+                .with_native_call(|vm| vm.call_value(program, method, args, depth, fuel))
                 .and_then(|values| {
                     result
                         .complete(values.into())

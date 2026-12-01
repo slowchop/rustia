@@ -8,6 +8,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub struct Error {
     pub kind: ErrorKind,
     pub pc: Option<usize>,
+    /// Native activation depth at the originating error, for protected unwinding.
+    pub(crate) native_call_depth: usize,
     pub location: Option<ErrorLocation>,
     pub location_suppressed: bool,
     /// Host-only metadata; never included in the guest error string.
@@ -98,11 +100,17 @@ impl Error {
         Self {
             kind,
             pc: None,
+            native_call_depth: 0,
             location: None,
             location_suppressed,
             diagnostic: None,
             span: None,
         }
+    }
+
+    pub(crate) fn at_native_depth(mut self, depth: usize) -> Self {
+        self.native_call_depth = self.native_call_depth.max(depth);
+        self
     }
 
     #[inline]

@@ -10,6 +10,7 @@ This private module directory separates specialized VM call paths and host integ
 
 - [aot.rs](./aot.rs) adds opt-in numeric callbacks on retained program prototypes. Ordinary bytecode frames check their original arguments, recursion and VM policy before a compiled body runs. Metered, memory-limited, instrumented and imminent-collection calls use bytecode. Successful calls advance the original instruction clock and expose an execution count. An idle host may replace a matching cached module function alongside captured aliases inside a guest transaction.
 
+- [native_depth.rs](./native_depth.rs) counts native callback boundaries, including protected targets that stay on the native stack. A protected handler runs at the original fault depth with the Luau error-handling reserve. Suspended coroutines drop native caller contributions before resuming.
 - [builtin_arguments.rs](./builtin_arguments.rs): argument shape checks for specialized builtins.
 - [bytecode_calls.rs](./bytecode_calls.rs) and [expanded_calls.rs](./expanded_calls.rs): ordinary bytecode calls, expanded argument/result chains, and continuation handling.
 - [import_continuations.rs](./import_continuations.rs): validates/copies the bounded import descriptor and resumes the next lane after an implicit lookup. Expanded-call resume variants retain already evaluated arguments and method keys, so late lookup never replays argument evaluation, receiver selection or fuel charges.
