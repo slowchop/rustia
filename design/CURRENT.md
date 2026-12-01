@@ -129,8 +129,12 @@ both saved-caller and borrowed/direct execution. `tostring`, function-based
 boundary error at the attempted yield, so an inner `pcall`/`xpcall` can catch it.
 The boundary belongs to the callback's coroutine: a child coroutine resumed by
 that callback remains independently yieldable, and the parent boundary is
-restored when the child returns. This does not make arbitrary Rust/native frames
-resumable.
+restored when the child returns. Native callback and coroutine depth is counted
+separately from the host's guest recursion budget. At depth 200 Luau raises a
+catchable overflow. An active native `xpcall` target retains the fault depth for
+its handler, with a final cutoff at 225. A scheduled or resumed Luau target's
+handler starts at the coroutine's current native base. Native callbacks remain
+synchronous.
 
 ## Implemented contracts
 
