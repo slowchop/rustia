@@ -253,6 +253,7 @@ cargo doc --locked -p rustia --no-deps --open
 - [Read a Luau table into a Rust struct with Serde](https://docs.rs/crate/rustia/0.2.0/source/examples/embedding.rs)
 - [Call methods on a Rust object from Luau](https://docs.rs/crate/rustia/0.2.0/source/examples/mutable_objects.rs)
 - [Show the line that caused a script error](https://docs.rs/crate/rustia/0.2.0/source/examples/diagnostics.rs)
+- [Ship a compiled Luau game from the source checkout with no installed script files](https://github.com/slowchop/rustia/blob/main/demos/gameplay-aot/README.md#ship-the-compiled-match)
 - [Run Rustia in a browser](https://github.com/slowchop/rustia/blob/main/demos/web-live/README.md)
 - [Move an idle interpreter and a retained function to another thread](https://docs.rs/crate/rustia/0.2.0/source/examples/transferable.rs)
 

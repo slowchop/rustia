@@ -931,11 +931,7 @@ impl Rustia<()> {
         let chunk = rustia_parser::parse_source(source).map_err(Error::from_engine)?;
         let options = CompileOptions::default().with_source(source_name.clone(), source);
         let program = compile_with_options(&chunk, options).map_err(Error::from_engine)?;
-        let program = HardenedLeafProgram::new(program).map_err(Error::from_engine)?;
-        Ok(CompiledEntry {
-            source_name,
-            program,
-        })
+        CompiledEntry::from_program(source_name, program)
     }
 
     /// Returns the [`standard`](RustiaBuilder::standard) preset:
@@ -1317,6 +1313,13 @@ pub struct CompiledEntry {
 }
 
 impl CompiledEntry {
+    fn from_program(source_name: String, program: Program) -> Result<Self> {
+        Ok(Self {
+            source_name,
+            program: HardenedLeafProgram::new(program).map_err(Error::from_engine)?,
+        })
+    }
+
     /// Returns the source label supplied when this entry was compiled.
     pub fn source_name(&self) -> &str {
         &self.source_name

@@ -129,8 +129,12 @@ both saved-caller and borrowed/direct execution. `tostring`, function-based
 boundary error at the attempted yield, so an inner `pcall`/`xpcall` can catch it.
 The boundary belongs to the callback's coroutine: a child coroutine resumed by
 that callback remains independently yieldable, and the parent boundary is
-restored when the child returns. This does not make arbitrary Rust/native frames
-resumable.
+restored when the child returns. Native callback and coroutine depth is counted
+separately from the host's guest recursion budget. At depth 200 Luau raises a
+catchable overflow. An active native `xpcall` target retains the fault depth for
+its handler, with a final cutoff at 225. A scheduled or resumed Luau target's
+handler starts at the coroutine's current native base. Native callbacks remain
+synchronous.
 
 ## Implemented contracts
 
@@ -243,9 +247,13 @@ Cargo also writes `rustia-aot-inventory.json` to `OUT_DIR`. It lists packaged in
 
 Cargo bundles may set `mode = "chunk"` or `"strict-chunk"` to build ordinary Luau initializers and nested functions. Generated Rust handles supported branches, loops and returns, and reenters the same VM frame after a helper call. Strict builds reject a missing operation even in an uncalled function. `AotBundle::run` returns every value from a fresh installation. The [round example](../demos/gameplay-aot/src/chunk_main.rs) runs its compiled initializer and returned function with its Luau files removed. [Chunk compiler scope](https://github.com/slowchop/rustia/issues/166)
 
+Generated chunks charge the VM's logical instructions, use its collector and follow the active service policy. The downstream game compares the same compiled and interpreted functions across fuel failure, collection during suspension, memory exhaustion, rollback and recovery. A host can pass a validated `bundle.stateless_entry()?` to `invoke_entry_into` for a hardened decision with the same record limits and reset lifecycle. [Execution policy tests](../demos/gameplay-aot/tests/execution_policies.rs) · [Hardened stateless entries](77-hardened-leaf-environment.md#stateless-compiled-entries)
+
 Generated chunks use the VM's table operations, captured values, library calls and iterator continuations. The [data fixture](../demos/gameplay-aot/counter/data.luau) checks all four constructor append forms, suspended iterators, read-only writes and instruction accounting. The [library fixture](../demos/gameplay-aot/counter/library.luau) checks a packaged sort comparator and userdata metamethods alongside numeric, binary-string, vector and buffer operations. Broader corpus execution and runtime policy acceptance remain tracked under [whole-program AOT](https://github.com/slowchop/rustia/issues/164).
 
 A bundle can declare extra canonical `modules` for computed relative imports. Cargo freezes every declared candidate and its direct relative literal imports, including those inside functions and conditional branches. Relative aliases share the requesting installation’s cached result. Unknown requests still use the game’s configured resolver. The [two-VM package](../demos/gameplay-aot/src/modules_main.rs) runs different selected initializers from the same source-free executable. [Module packaging](https://github.com/slowchop/rustia/issues/171)
+
+The [source-free match](../demos/gameplay-aot/README.md#ship-the-compiled-match) exercises strict compiled initialization, host-selected modules, stored closures and coroutine resumption in two VMs. The original and rebuilt games ran on Arm64 macOS, x86-64 macOS under translation, x86-64 Ubuntu, Node WASI, offline Chromium, an iOS simulator and an Android emulator. The [dated package receipt](offline-match-2026-12-01.json) identifies ten game binaries and the environments that executed them. Physical mobile hardware, other desktop systems and consoles need separate runs. [Ubuntu execution](https://github.com/slowchop/rustia/actions/runs/46597489155/job/142470320210) · [Language and package acceptance](https://github.com/slowchop/rustia/issues/164)
 
 ## Validation and benchmark scope
 

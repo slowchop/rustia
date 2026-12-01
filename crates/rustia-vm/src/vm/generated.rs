@@ -54,7 +54,7 @@ pub enum GeneratedExit {
 pub struct GeneratedFrame<'a, 'h> {
     vm: &'a mut Vm,
     program: &'a Program,
-    id: u32,
+    program_id: Option<u32>,
     function: &'a Function,
     context: &'a FunctionCallContext<'a>,
     pc: usize,
@@ -100,7 +100,7 @@ impl GeneratedFrame<'_, '_> {
             .program
             .logical_units_for(self.context.prototype.map(|i| i as usize));
         self.vm.charge_frame_instruction(
-            Some(self.id),
+            self.program_id,
             self.context.prototype,
             self.function,
             units,
@@ -115,7 +115,9 @@ impl GeneratedFrame<'_, '_> {
     }
 
     pub fn load_const(&mut self, dst: u8, index: usize) -> Result<()> {
-        let value = self.vm.load_constant(self.program, Some(self.id), index)?;
+        let value = self
+            .vm
+            .load_constant(self.program, self.program_id, index)?;
         set_register(self.registers, dst, value)
     }
 
@@ -142,7 +144,7 @@ impl GeneratedFrame<'_, '_> {
         let environment = self.vm.current_environment()?;
         let value = load_function_value(
             &mut self.vm.heap,
-            Some(self.id),
+            self.program_id,
             self.program,
             Instruction::with_aux(Opcode::LoadFunction, dst, 0, 0, index),
             self.registers,
@@ -232,19 +234,19 @@ impl GeneratedFrame<'_, '_> {
         let object = get_register(self.registers, receiver)?;
         let key = self.vm.instruction_string_key_value(
             self.program,
-            Some(self.id),
+            self.program_id,
             index,
             "negative method-name constant index",
             "method-name constant must be a string",
         )?;
         let key = self
             .vm
-            .canonicalize_existing_string_key(Some(self.id), index, key);
+            .canonicalize_existing_string_key(self.program_id, index, key);
         self.vm
             .advance_fused_instruction_steps_with_root(1, object)?;
         match self.vm.get_index_value_with_namecall_inline_cache_step(
             self.program,
-            Some(self.id),
+            self.program_id,
             self.context.prototype,
             self.pc,
             object,
@@ -322,11 +324,11 @@ impl GeneratedFrame<'_, '_> {
     pub fn get_global(&mut self, dst: u8, key: i32) -> Result<bool> {
         let key = self
             .vm
-            .global_key_cached(self.program, Some(self.id), key)?;
+            .global_key_cached(self.program, self.program_id, key)?;
         let environment = self.vm.current_environment()?;
         let step = self.vm.get_table_index_with_inline_cache_step(
             self.program,
-            Some(self.id),
+            self.program_id,
             self.context.prototype,
             self.pc,
             environment,
@@ -340,12 +342,12 @@ impl GeneratedFrame<'_, '_> {
     pub fn set_global(&mut self, src: u8, key: i32) -> Result<bool> {
         let key = self
             .vm
-            .global_key_cached(self.program, Some(self.id), key)?;
+            .global_key_cached(self.program, self.program_id, key)?;
         let environment = self.vm.current_environment()?;
         let value = get_register(self.registers, src)?;
         let step = self.vm.set_table_index_with_inline_cache_step(
             self.program,
-            Some(self.id),
+            self.program_id,
             self.context.prototype,
             self.pc,
             environment,
@@ -374,7 +376,7 @@ impl GeneratedFrame<'_, '_> {
         let object = Value::table(self.vm.current_environment()?);
         match self.vm.continue_import(
             self.program,
-            Some(self.id),
+            self.program_id,
             self.context.prototype,
             self.pc,
             &mut state,
@@ -485,9 +487,6 @@ impl Vm {
         {
             return None;
         }
-        if self.settings.guest_surface.is_hardened_leaf() {
-            return None;
-        }
         program.generated_body(prototype)
     }
 
@@ -495,7 +494,7 @@ impl Vm {
         &mut self,
         body: GeneratedBody,
         program: &Program,
-        id: u32,
+        program_id: Option<u32>,
         function: &Function,
         context: &FunctionCallContext<'_>,
         mut pc: usize,
@@ -509,7 +508,7 @@ impl Vm {
             let mut frame = GeneratedFrame {
                 vm: self,
                 program,
-                id,
+                program_id,
                 function,
                 context,
                 pc,
@@ -652,7 +651,7 @@ impl Vm {
                         ExpandedCallFlow::Call { callee, args } => {
                             return self.defer_expanded_bytecode_call(
                                 program,
-                                Some(id),
+                                program_id,
                                 context,
                                 next_pc,
                                 registers,
@@ -729,7 +728,7 @@ impl Vm {
                 VmFlow::Call(request) => {
                     return self.defer_bytecode_frame(
                         program,
-                        Some(id),
+                        program_id,
                         context,
                         next_pc,
                         registers,
@@ -743,7 +742,7 @@ impl Vm {
                 }
                 VmFlow::Yield(suspension) => {
                     return self.suspend_bytecode_frame(
-                        Some(id),
+                        program_id,
                         context,
                         next_pc,
                         registers,
