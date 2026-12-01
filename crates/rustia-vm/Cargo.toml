@@ -14,6 +14,8 @@ publish.workspace = true
 
 [features]
 aot = []
+# Development acceptance evidence at actual VM execution boundaries.
+aot-evidence = ["aot"]
 bundled-program = ["dep:serde", "dep:postcard"]
 default = []
 # Opt-in transferable VM, services, Rust payloads, and retained roots.

@@ -286,45 +286,16 @@ impl Vm {
         self.ensure_idle_capture_edit()?;
         let (handle, kind) = self.inspected_function(function)?;
         let (program, prototype) = self.capture_prototype(kind)?;
-        let Some(closure) = prototype.and_then(|index| program.functions.get(index as usize))
+        let Some(index) = prototype else {
+            return Ok(None);
+        };
+        let Some(instructions) = program.numeric_body_len(index as usize, Some(capture_name))
         else {
             return Ok(None);
         };
-        let Some(return_pc) = closure
-            .code
-            .iter()
-            .position(|step| step.op == Opcode::Return)
-        else {
-            return Ok(None);
-        };
+        let closure = &program.functions[index as usize];
+        let return_pc = instructions - 1;
         let result_count = closure.code[return_pc].b;
-        // Admitted operations have an identity clock schedule and cannot
-        // allocate guest objects or dispatch calls.
-        if closure.parameter_count > 1
-            || closure.is_vararg
-            || !closure.captured_registers.is_empty()
-            || closure.upvalues.len() != 1
-            || closure.upvalue_name(0) != Some(capture_name)
-            || program.logical_units().is_some()
-            || result_count > 1
-            || closure.code[..return_pc].iter().any(|step| match step.op {
-                Opcode::LoadConst => !matches!(
-                    program.constants().get(usize::from(step.c)),
-                    Some(Constant::Number(_))
-                ),
-                Opcode::Move
-                | Opcode::GetUpvalue
-                | Opcode::SetUpvalue
-                | Opcode::ClearLocalCell
-                | Opcode::Add
-                | Opcode::Sub
-                | Opcode::Mul
-                | Opcode::Div => false,
-                _ => true,
-            })
-        {
-            return Ok(None);
-        }
         let parameter = if closure.parameter_count == 0 {
             // Keep the numeric backend ABI independent of the guest arity.
             0.0
@@ -379,6 +350,13 @@ impl Vm {
             if self.current_live_bytes().saturating_add(frame_bytes) > limit {
                 return Ok(None);
             }
+        }
+        #[cfg(feature = "aot-evidence")]
+        if let Some(evidence) = &mut self.aot_evidence {
+            if evidence.mode == AotExecutionMode::InterpreterOnly {
+                return Ok(None);
+            }
+            evidence.record(&program, prototype, Executor::Generated);
         }
         let (next, result) = invoke(current, parameter)?;
         if next.to_bits() != current.to_bits() {

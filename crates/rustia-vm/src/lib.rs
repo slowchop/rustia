@@ -4,8 +4,12 @@
 //! 16-byte value type, deterministic numeric helpers, fixed-width bytecode, fuelled big-match
 //! dispatch, profile-aware extension registration, and an owned, generation-checked tracing heap.
 
+#[cfg(feature = "aot-evidence")]
+mod aot_evidence;
 #[cfg(feature = "bundled-program")]
 pub mod bundled_program;
+#[cfg(feature = "aot-evidence")]
+pub use aot_evidence::{AotBody, AotBodyCounts, AotCodeOrigin, AotEvidence, AotExecutionMode};
 pub mod byte_string;
 pub mod bytecode;
 pub mod diagnostic;

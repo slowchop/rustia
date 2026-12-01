@@ -1,0 +1,125 @@
+use super::*;
+use rustia_compiler::{compile_with_options, CompileOptions, ExperimentalO2Options};
+use rustia_vm::bundled_program;
+use serde_json::Value;
+use std::fs;
+
+#[test]
+fn inventories_nested_unused_bodies_and_only_mountable_generated_code() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let scripts = root.join("scripts");
+    fs::create_dir(&scripts).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        r#"
+[package.metadata.rustia.bundles.play]
+root = "scripts"
+entry = "combat.luau"
+[package.metadata.rustia.bundles.nested]
+root = "scripts"
+entry = "nested.luau"
+"#,
+    )
+    .unwrap();
+    fs::write(scripts.join("combat.luau"), "local active = require('./active'); local unused = require('./unused'); return function(x) return active(x) end").unwrap();
+    let arithmetic = "return function(x) return x * 2 end";
+    for name in ["active.luau", "unused.luau"] {
+        fs::write(scripts.join(name), arithmetic).unwrap();
+    }
+    fs::write(scripts.join("nested.luau"), "local function never(n) return function(x) if x < n then return x * n else return x / n end end end; return function(n) return n end").unwrap();
+    crate::generate_all(root, root, |_| {}).unwrap();
+    let bytes = fs::read(root.join("rustia-aot-inventory.json")).unwrap();
+    let report: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        report["opcode_catalog"],
+        serde_json::to_value(&Opcode::ALL[..]).unwrap()
+    );
+    let bundles = report["bundles"].as_array().unwrap();
+    let mut saw_nested = false;
+    let mut checked = 0;
+    // The Rust declarations and inventory share the actual dependency order.
+    // Decode every image to verify exact module identity, prototypes and PCs.
+    for (i, bundle) in bundles.iter().enumerate() {
+        for (j, module) in bundle["modules"].as_array().unwrap().iter().enumerate() {
+            let path = module["path"].as_str().unwrap();
+            let image = fs::read(root.join(format!("rustia-{i}-{j}.bin"))).unwrap();
+            assert_eq!(
+                module["bytecode_sha256"],
+                ContentDigest::of_bytes(&image).to_string()
+            );
+            let program = bundled_program::decode(&image, path).unwrap();
+            let entries = module["bodies"].as_array().unwrap();
+            assert_eq!(entries.len(), program.functions.len() + 1);
+            for ((prototype, f), row) in bodies(&program).zip(entries) {
+                assert_eq!(row["prototype"], serde_json::to_value(prototype).unwrap());
+                let ops = f.code.iter().map(|inst| inst.op).collect::<Vec<_>>();
+                assert_eq!(row["opcodes"], serde_json::to_value(&ops).unwrap());
+                let expected = if path == "active.luau" && prototype == Some(0) {
+                    assert_eq!(module["mount_binding"], "direct-import-candidate");
+                    assert_eq!(module["linked"], "scalar");
+                    let native = program.aot_body_len(0, None).unwrap();
+                    assert!(native > 0 && ops.contains(&Opcode::Mul));
+                    native
+                } else {
+                    0
+                };
+                assert_eq!(row["generated_prefix_len"], expected);
+                if path == "nested.luau" && ops.contains(&Opcode::Mul) {
+                    assert!(ops.contains(&Opcode::Div));
+                    saw_nested = true;
+                }
+            }
+            if path == "unused.luau" {
+                assert_eq!(module["linked"], "scalar");
+                assert_eq!(module["mount_binding"], "none");
+            }
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 4);
+    assert!(saw_nested);
+    crate::generate_all(root, root, |_| {}).unwrap();
+    assert_eq!(
+        fs::read(root.join("rustia-aot-inventory.json")).unwrap(),
+        bytes
+    );
+}
+
+#[test]
+fn inventory_uses_post_optimization_pcs() {
+    let chunk = rustia_parser::parse_source(
+        "return function(n) local total=0; for i=1,n do total += i end; return total end",
+    )
+    .unwrap();
+    let with_compound_rewrite = |commit_late_compound_locals| {
+        compile_with_options(
+            &chunk,
+            CompileOptions {
+                experimental_o2: ExperimentalO2Options {
+                    commit_late_compound_locals,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let baseline = with_compound_rewrite(false);
+    let optimized = with_compound_rewrite(true);
+    let base = Module::new("x.luau", &baseline, &[], &Linked::Bytecode);
+    let after = Module::new("x.luau", &optimized, &[], &Linked::Bytecode);
+    assert_ne!(base.bodies[1].opcodes, after.bodies[1].opcodes);
+    assert_eq!(
+        after.bodies[1].opcodes,
+        optimized.functions[0]
+            .code
+            .iter()
+            .map(|step| step.op)
+            .collect::<Vec<_>>()
+    );
+    assert!(after
+        .bodies
+        .iter()
+        .all(|body| body.generated_prefix_len == 0));
+}

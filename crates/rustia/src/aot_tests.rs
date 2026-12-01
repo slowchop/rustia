@@ -48,6 +48,34 @@ fn bundle(native: bool) -> &'static AotBundle {
         AotBundle::from_generated("entry.luau", [0; 32], [0; 32], modules)
     })
 }
+
+#[cfg(feature = "aot-evidence")]
+#[test]
+fn evidence_separates_packages_with_the_same_module_path_in_one_vm() {
+    let mut vm = crate::RustiaBuilder::standard().build().unwrap();
+    vm.start_aot_evidence(crate::AotExecutionMode::InterpreterOnly);
+    for source in [
+        "return function() return 1 end",
+        "return function() return 2 end",
+    ] {
+        let modules = vec![module("score.luau", source, AotNative::Bytecode, &[])].leak();
+        let digest = *ContentDigest::of_bytes(source.as_bytes()).as_bytes();
+        let bundle = Box::leak(Box::new(AotBundle::from_generated(
+            "score.luau",
+            digest,
+            digest,
+            modules,
+        )));
+        bundle.mount(&mut vm, None).unwrap();
+    }
+    let evidence = vm.take_aot_evidence().unwrap();
+    let modules: std::collections::BTreeSet<_> = evidence
+        .bodies()
+        .filter(|b| b.packaged && b.prototype.is_none() && b.module.ends_with("score.luau"))
+        .map(|b| b.module)
+        .collect();
+    assert_eq!(modules.len(), 2);
+}
 fn mount(b: &'static AotBundle, mut settings: VmSettings) -> (Rustia, AotMount) {
     settings.module_resolver = Some(b.resolver(None));
     let mut vm = Rustia::from_settings(crate::Profile::ReproducibleStandard, settings);
