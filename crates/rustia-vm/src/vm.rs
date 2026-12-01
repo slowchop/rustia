@@ -503,12 +503,9 @@ pub struct VmSettings {
     /// instruction boundary. Disabled by default so benchmark timings do not
     /// include telemetry scans.
     pub enable_memory_tracking: bool,
-    /// Counts executed instructions per opcode on the exact scalar
-    /// interpreter. Like conformance coverage, enabling this keeps execution
-    /// off the tape/HotIR/closure fast paths so every instruction takes
-    /// per-instruction dispatch; results and the logical fuel schedule are
-    /// unchanged. Disabled by default; intended for the C2.3 dynamic opcode
-    /// census, never for timing.
+    /// Counts each completed instruction checkpoint by opcode. Instrumentation
+    /// disables interpreter shortcuts and uses the same checkpoint in generated
+    /// frames. Logical fuel costs remain unchanged. Disabled by default.
     pub enable_opcode_census: bool,
     /// Maximum VM-owned logical live bytes admitted at guest instruction
     /// boundaries. A breach forces one collection before returning a
@@ -4557,7 +4554,8 @@ impl Vm {
             // plain (unmetered, uninstrumented) frame resolves its
             // loader-built executable tape here and never retests those
             // policies per instruction. Metered, memory-limited, and
-            // instrumented frames stay on the scalar dispatcher.
+            // instrumented frames use per-instruction checkpoints in the
+            // interpreter or in their registered generated body.
             let plain_mode = fuel.state.fuel.is_none()
                 && !self.scalar_instrumentation_forced()
                 && self.tape_enabled();
@@ -4626,12 +4624,11 @@ impl Vm {
                 (registers, register_cells, varargs, 0usize, Vec::new(), None)
             };
             #[cfg(feature = "aot")]
-            let generated = program_id.and_then(|id| {
-                let body = self.enabled_generated_body(program, context.prototype)?;
-                // A continuation suspended in the interpreter can have compressed
-                // self-calls to unwind there if the host changes observation modes.
-                stackless_self_calls.is_empty().then_some((id, body))
-            });
+            // A continuation saved by the interpreter can have compressed self-calls
+            // to unwind there if the observation mode changes while it is suspended.
+            let generated = self
+                .enabled_generated_body(program, context.prototype)
+                .filter(|_| stackless_self_calls.is_empty());
             #[cfg(feature = "aot-evidence")]
             if generated.is_none() {
                 self.record_interpreter_entry(program, context.prototype);
@@ -4999,11 +4996,11 @@ impl Vm {
                 }
 
                 #[cfg(feature = "aot")]
-                if let Some((id, body)) = generated {
+                if let Some(body) = generated {
                     return self.run_generated_frame(
                         body,
                         program,
-                        id,
+                        program_id,
                         function,
                         &context,
                         pc,
@@ -20004,9 +20001,8 @@ impl Vm {
                 .wrapping_sub(self.executed_instructions)
     }
 
-    /// True when execution must stay on exact per-instruction scalar
-    /// dispatch for instrumentation (conformance coverage or the opcode
-    /// census). Every fast-tier admission checks this single predicate.
+    /// True when interpreter shortcuts must give way to per-instruction
+    /// coverage or opcode census. Generated bodies use the same checkpoints.
     #[inline]
     fn scalar_instrumentation_forced(&self) -> bool {
         self.settings.enable_conformance_coverage || self.settings.enable_opcode_census

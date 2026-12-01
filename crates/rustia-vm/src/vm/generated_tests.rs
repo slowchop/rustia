@@ -183,19 +183,19 @@ fn generated_quota_stop_matches_interpreter_before_effect_and_inside_fold() {
 #[test]
 fn scoped_host_calls_into_another_packaged_program_with_the_outer_fuel() {
     // Equivalent plain bytecode is installed alongside both linked Rust entries.
-    // The outer function receives the dispatcher, the nested function and a number.
+    // The outer function receives the dispatcher, the nested function, a table and its key.
     fn outer(frame: &mut GeneratedFrame<'_, '_>, pc: usize) -> Result<GeneratedExit> {
         frame.checkpoint(pc)?;
         match pc {
             0 => Ok(GeneratedExit::Call {
                 next_pc: 1,
-                dst: 0,
+                dst: 1,
                 count: 1,
                 callee: 0,
                 args_start: 1,
-                args_len: 2,
+                args_len: 3,
             }),
-            1 => Ok(GeneratedExit::Return { first: 0, count: 1 }),
+            1 => Ok(GeneratedExit::Return { first: 1, count: 2 }),
             _ => Err(frame.invalid_pc(pc)),
         }
     }
@@ -203,7 +203,7 @@ fn scoped_host_calls_into_another_packaged_program_with_the_outer_fuel() {
         match pc {
             0 => {
                 frame.checkpoint(0)?;
-                if !frame.add(0, 0, 0)? {
+                if !frame.get_index(0, 0, 1)? {
                     return Ok(GeneratedExit::Pending { next_pc: 1 });
                 }
             }
@@ -233,20 +233,22 @@ fn scoped_host_calls_into_another_packaged_program_with_the_outer_fuel() {
         ) -> Result<Vec<Value>> {
             self.budgets
                 .push(call.with_parts(|_, state, _| state.fuel_remaining().unwrap()));
+            call.with_parts(|vm, _, _| vm.collect_garbage());
             let result = call.call(self, args[0], &args[1..]);
             self.budgets
                 .push(call.with_parts(|_, state, _| state.fuel_remaining().unwrap()));
+            call.with_parts(|vm, _, _| vm.collect_garbage());
             result
         }
     }
     let caller = Program::new(
         Function::with_params(
             vec![
-                Instruction::with_aux(Opcode::Call, 0, 0, 1, 2),
-                Instruction::new(Opcode::Return, 0, 1, 0),
+                Instruction::with_aux(Opcode::Call, 1, 0, 1, 3),
+                Instruction::new(Opcode::Return, 1, 2, 0),
             ],
-            3,
-            3,
+            4,
+            4,
         ),
         vec![],
     )
@@ -256,11 +258,11 @@ fn scoped_host_calls_into_another_packaged_program_with_the_outer_fuel() {
     let nested = Program::new(
         Function::with_params(
             vec![
-                Instruction::new(Opcode::Add, 0, 0, 0),
+                Instruction::new(Opcode::GetIndex, 0, 0, 1),
                 Instruction::new(Opcode::Return, 0, 1, 0),
             ],
-            1,
-            1,
+            2,
+            2,
         ),
         vec![],
     )
@@ -291,9 +293,12 @@ fn scoped_host_calls_into_another_packaged_program_with_the_outer_fuel() {
             vm.start_aot_evidence(mode);
             let mut dispatcher = Bridge { budgets: vec![] };
             let mut state = vm.begin_execution();
+            // Only the VM frame and active call own roots during the collections.
+            let packet = vm.array_table(&[Value::number(42.)]);
+            let key = Value::number(1.);
             let result = vm.call_retained_function_in(
                 outer.value(&vm).unwrap(),
-                &[host, inner.value(&vm).unwrap(), Value::number(21.)],
+                &[host, inner.value(&vm).unwrap(), packet, key],
                 &mut state,
                 &mut dispatcher,
             );
@@ -301,8 +306,13 @@ fn scoped_host_calls_into_another_packaged_program_with_the_outer_fuel() {
             assert_eq!(state.fuel_remaining(), Some(0));
             if limit == 7 {
                 let values = result.unwrap();
-                assert_eq!(values.len(), 1);
+                assert_eq!(values.len(), 2);
                 assert_eq!(values[0].as_number(), Some(42.));
+                assert_eq!(values[1].as_table(), packet.as_table());
+                assert_eq!(
+                    vm.raw_table_get_value(values[1], key).unwrap().as_number(),
+                    Some(42.)
+                );
             } else {
                 assert!(
                     matches!(result.unwrap_err().kind, ErrorKind::FuelExhausted {limit: used} if used == limit)
@@ -317,6 +327,126 @@ fn scoped_host_calls_into_another_packaged_program_with_the_outer_fuel() {
                 } else {
                     assert!(counts.interpreted > 0 && counts.generated == 0);
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn metered_generated_coverage_and_collection_follow_each_original_instruction() {
+    let body = Function::new(
+        vec![
+            Instruction::new(Opcode::LoadConst, 0, 0, 1),
+            Instruction::with_aux(Opcode::SetGlobal, 0, 0, 0, 0),
+            Instruction::new(Opcode::Return, 0, 0, 0),
+        ],
+        1,
+    )
+    .with_source_map(
+        (0..3)
+            .map(|pc| InstructionSource {
+                pc,
+                line: 12 + pc as u32,
+                span: None,
+            })
+            .collect(),
+    );
+    let source = Program::with_functions(
+        Function::new(
+            vec![
+                Instruction::with_aux(Opcode::LoadFunction, 0, 0, 0, 0),
+                Instruction::new(Opcode::Return, 0, 1, 0),
+            ],
+            1,
+        ),
+        vec![Constant::String(b"effect".to_vec()), Constant::Number(42.)],
+        vec![body],
+    )
+    .with_source_name(Some("policy.luau".into()))
+    .with_packaged_module("policy.luau")
+    .with_logical_units(Some(
+        ProgramLogicalUnits::new(vec![1, 1], vec![vec![3, 1, 1]]).unwrap(),
+    ))
+    .with_generated_bodies(None, &[Some(store)])
+    .unwrap();
+    for profile in [
+        Profile::LuauCompat,
+        Profile::ReproducibleStandard,
+        Profile::DeterministicSim,
+        Profile::Puc51Compat,
+    ] {
+        for budget in 0..=5 {
+            for mode in [AotExecutionMode::Enabled, AotExecutionMode::InterpreterOnly] {
+                let mut vm = Vm::with_settings(
+                    profile,
+                    VmSettings {
+                        deterministic_gc_interval: NonZeroU64::new(2).unwrap(),
+                        enable_conformance_coverage: true,
+                        enable_opcode_census: true,
+                        ..VmSettings::default()
+                    },
+                );
+                let function = vm.run(&source).unwrap();
+                let root = vm.retain_value(function).unwrap();
+                vm.reset_opcode_census();
+                vm.start_aot_evidence(mode);
+                let before = vm.executed_instructions();
+                let mut execution = vm.begin_transactional_execution_with_fuel(Some(budget));
+                let outcome = vm.call_retained_function_in(
+                    root.value(&vm).unwrap(),
+                    &[],
+                    &mut execution,
+                    &mut RejectHostDispatcher,
+                );
+                assert_eq!(execution.fuel_used(), budget);
+                assert_eq!(vm.executed_instructions(), before + budget);
+                assert_eq!(
+                    vm.next_deterministic_collection_instruction(),
+                    ((before + budget) / 2 + 1) * 2
+                );
+                assert_eq!(
+                    vm.deterministic_collection_count(),
+                    if profile.is_deterministic_sim() {
+                        (before + budget) / 2
+                    } else {
+                        0
+                    }
+                );
+                let executed = usize::try_from(budget.saturating_sub(2)).unwrap();
+                let mut hits: Vec<_> = vm
+                    .coverage_hits
+                    .iter()
+                    .map(|(site, &count)| (site.line, count))
+                    .collect();
+                hits.sort();
+                let expected: Vec<_> = (0..executed).map(|i| (12 + i as u32, 1)).collect();
+                assert_eq!(hits, expected);
+                let counts = vm.opcode_census().unwrap();
+                assert_eq!(counts.len(), executed);
+                for op in [Opcode::LoadConst, Opcode::SetGlobal, Opcode::Return]
+                    .iter()
+                    .take(executed)
+                {
+                    assert!(counts.contains(&(*op, 1)));
+                }
+                let report = vm.take_aot_evidence().unwrap();
+                assert_eq!(report.bodies().len(), 1);
+                assert_eq!(
+                    report.require_packaged_aot().is_ok(),
+                    mode == AotExecutionMode::Enabled
+                );
+                if budget < 5 {
+                    let err = outcome.unwrap_err();
+                    assert!(matches!(err.kind, ErrorKind::FuelExhausted{limit} if limit == budget));
+                    assert_eq!(err.pc, Some(executed));
+                    assert_eq!(err.location.unwrap().line, 12 + executed as u32);
+                } else {
+                    assert!(outcome.unwrap().is_empty());
+                }
+                assert_eq!(
+                    vm.get_global_value("effect").unwrap().as_number(),
+                    (budget >= 4).then_some(42.)
+                );
             }
         }
     }

@@ -47,6 +47,21 @@ root = "counter"
 entry = "library.luau"
 mode = "strict-chunk"
 
+[package.metadata.rustia.bundles.policy]
+root = "counter"
+entry = "policy.luau"
+mode = "strict-chunk"
+
+[package.metadata.rustia.bundles.decision]
+root = "counter"
+entry = "decision.luau"
+mode = "strict-chunk"
+
+[package.metadata.rustia.bundles.global_write]
+root = "counter"
+entry = "global_write.luau"
+mode = "strict-chunk"
+
 [features]
 aot-evidence = ["rustia/aot-evidence"]
 native-dev = ["dep:libloading", "dep:rustia-build", "rustia-build/dev-native", "dep:tempfile"]
