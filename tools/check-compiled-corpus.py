@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build and execute linked AOT conformance shards. All temporary output stays under scratch."""
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 import hashlib
 import concurrent.futures
 import json
@@ -48,7 +48,7 @@ def summarize(repo, scratch, modes, ids, shards, selected, profile):
     accepted = True
     for mode in modes:
         expected = {row[0] for i, row in enumerate(all_rows)
-                    if i % shards in ids and row[4] == "luau-0.709" and (selected is None or selected == row[0])}
+                    if i % shards in ids and row[4] == "luau-0.709" and (not selected or row[0] in selected)}
         observed = {}
         counts = Counter()
         installed = entered = dynamic = 0
@@ -87,15 +87,26 @@ def main():
     parser.add_argument("--shard", type=int, action="append")
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--mode", choices=["default", "reachability-exact"], action="append")
-    parser.add_argument("--case", help="run one case, with its --shard and --mode")
+    parser.add_argument("--case", action="append", help="run this manifest ID in its automatically resolved shard")
     args = parser.parse_args()
     ids = args.shard if args.shard is not None else range(args.shards)
     if args.jobs < 1 or args.shards < 1 or any(i < 0 or i >= args.shards for i in ids):
         parser.error("invalid shard or job count")
-    if args.case and (len(ids) != 1 or not args.mode or len(args.mode) != 1):
-        parser.error("--case requires exactly one --shard and --mode")
     repo = Path(__file__).resolve().parents[1]
-    scratch = (args.scratch or Path(os.environ.get("CARGO_TARGET_DIR", repo / "target")) / "compiled-corpus").resolve()
+    by_shard = defaultdict(list)
+    if args.case:
+        rows = [line.split("\t") for line in (repo / "conformance/MANIFEST.tsv").read_text().splitlines()
+                if line and not line.startswith("#")]
+        requested = set(args.case)
+        for i, row in enumerate(rows):
+            if row[4] == "luau-0.709" and row[0] in requested and i % args.shards in ids:
+                by_shard[i % args.shards].append(row[0])
+                requested.remove(row[0])
+        if requested:
+            parser.error(f"unknown or out-of-scope Luau fixture(s): {sorted(requested)}")
+        ids = sorted(by_shard)
+    scratch = (args.scratch or Path(os.environ.get("CARGO_TARGET_DIR", repo / "target"))
+               / "compiled-corpus" / args.profile).resolve()
     scratch.mkdir(parents=True, exist_ok=True)
     emitter, library, env = cargo_tools(repo, scratch, args.profile)
     deps = emitter.parent / "deps"
@@ -113,8 +124,11 @@ def main():
                 [env.get("RUSTC", "rustc"), "--edition=2021", "--crate-name", "compiled_shard",
                  directory / "shard.rs", "--extern", f"rustia_conformance={library}", "-L",
                  f"dependency={deps}", "-Cdebuginfo=0", *codegen, "-o", binary],
-                [binary, repo] + ([args.case] if args.case else []),
             ]
+            if args.case:
+                commands.extend([binary, repo, name] for name in by_shard[index])
+            else:
+                commands.append([binary, repo])
             for command in commands:
                 result = subprocess.run(command, cwd=repo, env=env, stdout=output, stderr=subprocess.STDOUT)
                 if result.returncode:
