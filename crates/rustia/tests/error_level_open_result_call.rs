@@ -106,3 +106,17 @@ fn traceback_starts_at_its_caller_for_every_call_shape() {
         }
     }
 }
+
+#[test]
+fn live_traceback_pairing_matches_luau_call_sites_and_function_names() {
+    let source = "local function leaf()\nreturn debug.traceback('cross')\nend\nlocal function bridge()\nreturn leaf()\nend\nreturn bridge()";
+    for profile in profiles() {
+        let mut vm = RustiaBuilder::standard().profile(profile).build().unwrap();
+        let trace: String = vm.load(source).source_name("trace.luau").eval().unwrap();
+        assert_eq!(
+            trace,
+            "cross\ntrace.luau:2 function leaf\ntrace.luau:5 function bridge\ntrace.luau:7\n",
+            "{profile:?}"
+        );
+    }
+}

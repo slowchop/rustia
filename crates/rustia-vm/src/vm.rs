@@ -13035,38 +13035,19 @@ impl Vm {
             traceback.push_str(&String::from_utf8_lossy(&message));
             traceback.push('\n');
         }
-        if let Some(thread) = thread {
-            let entries = self.coroutine_debug_traceback_entries(thread);
-            for (location, debug_name) in entries.into_iter().skip(level) {
-                traceback.push_str(&location.source);
-                traceback.push(':');
-                traceback.push_str(&location.line.to_string());
-                if let Some(debug_name) = debug_name {
-                    traceback.push_str(" function ");
-                    traceback.push_str(&debug_name);
-                }
-                traceback.push('\n');
-            }
-            return Ok(self.heap.intern_string_value_bytes(traceback.as_bytes()));
-        }
-
-        if let Some(snapshot) = self.protected_error_traceback.as_ref() {
-            let entries = self.debug_traceback_entries_from_error_snapshot(snapshot);
-            for (location, debug_name) in entries.into_iter().skip(level.saturating_sub(1)) {
-                traceback.push_str(&location.source);
-                traceback.push(':');
-                traceback.push_str(&location.line.to_string());
-                if let Some(debug_name) = debug_name {
-                    traceback.push_str(" function ");
-                    traceback.push_str(&debug_name);
-                }
-                traceback.push('\n');
-            }
-            return Ok(self.heap.intern_string_value_bytes(traceback.as_bytes()));
-        }
-
-        let entries = self.debug_traceback_entries(call_site);
-        for (location, debug_name) in entries.into_iter().skip(level.saturating_sub(1)) {
+        let (entries, skip) = if let Some(thread) = thread {
+            (self.coroutine_debug_traceback_entries(thread), level)
+        } else {
+            let entries = match &self.protected_error_traceback {
+                Some(snapshot) => self.debug_traceback_entries_from_frames(
+                    &snapshot.frames,
+                    snapshot.top_location.clone(),
+                ),
+                None => self.debug_traceback_entries(call_site),
+            };
+            (entries, level.saturating_sub(1))
+        };
+        for (location, debug_name) in entries.into_iter().skip(skip) {
             traceback.push_str(&location.source);
             traceback.push(':');
             traceback.push_str(&location.line.to_string());
@@ -13097,7 +13078,7 @@ impl Vm {
         &self,
         call_site: Option<ErrorLocation>,
     ) -> Vec<(ErrorLocation, Option<String>)> {
-        self.debug_traceback_entries_from_frames(&self.call_stack, call_site)
+        self.debug_traceback_entries_from_frames(self.current_call_stack(), call_site)
     }
 
     fn debug_traceback_entries_from_frames(
@@ -13105,39 +13086,20 @@ impl Vm {
         frames: &[CallStackFrame],
         top_location: Option<ErrorLocation>,
     ) -> Vec<(ErrorLocation, Option<String>)> {
-        let frames = logical_debug_frames(frames);
+        // Each saved call site belongs to the caller. The innermost frame
+        // supplies its current PC separately; its call site locates the next frame.
+        let mut location = top_location;
         let mut entries = Vec::new();
-        if let Some(location) = top_location {
-            entries.push((
-                location,
-                frames.last().and_then(|frame| frame.debug_name.clone()),
-            ));
-        }
-        let skip_top_frame = !entries.is_empty();
-        for frame in frames.iter().rev().skip(if skip_top_frame { 1 } else { 0 }) {
-            if let Some(location) = &frame.call_site {
-                entries.push((location.clone(), frame.debug_name.clone()));
+        for frame in logical_debug_frames(frames).into_iter().rev() {
+            if let Some(site) = location {
+                entries.push((site, frame.debug_name));
             }
+            location = frame.call_site;
         }
-        entries
-    }
-
-    fn debug_traceback_entries_from_error_snapshot(
-        &self,
-        snapshot: &TracebackSnapshot,
-    ) -> Vec<(ErrorLocation, Option<String>)> {
-        let mut entries = Vec::new();
-        let frames = logical_debug_frames(&snapshot.frames);
-        if let Some(location) = &snapshot.top_location {
-            entries.push((
-                location.clone(),
-                frames.last().and_then(|frame| frame.debug_name.clone()),
-            ));
-        }
-        for frame in frames.iter().rev() {
-            if let Some(location) = &frame.call_site {
-                entries.push((location.clone(), frame.debug_name.clone()));
-            }
+        // A protected snapshot can stop at a caller whose call site is known
+        // but whose frame (and therefore function name) is outside the snapshot.
+        if let Some(site) = location {
+            entries.push((site, None));
         }
         entries
     }
@@ -13677,12 +13639,16 @@ impl Vm {
     }
 
     fn current_coroutine_frames(&self) -> Vec<CallStackFrame> {
+        clone_debug_snapshot_frames(self.current_call_stack())
+    }
+
+    fn current_call_stack(&self) -> &[CallStackFrame] {
         let base = self
             .running_coroutine_stack_bases
             .last()
             .copied()
             .unwrap_or(0);
-        clone_debug_snapshot_frames(self.call_stack.get(base..).unwrap_or(&[]))
+        &self.call_stack[base..]
     }
 
     fn with_diagnostic_reason(
