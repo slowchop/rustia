@@ -7,6 +7,8 @@ pub struct AotBundle {
     pub(crate) source_digest: [u8; 32],
     pub(crate) graph_digest: [u8; 32],
     pub(crate) modules: &'static [AotModule],
+    pub(crate) registry: [u8; 32],
+    pub(crate) declared: &'static [&'static str],
 }
 
 impl AotBundle {
@@ -23,7 +25,21 @@ impl AotBundle {
             source_digest,
             graph_digest,
             modules,
+            registry: source_digest,
+            declared: &[],
         }
+    }
+
+    /// Generated resolver identity and sorted module keys eligible for computed requests.
+    #[doc(hidden)]
+    pub const fn with_registry(
+        mut self,
+        identity: [u8; 32],
+        declared: &'static [&'static str],
+    ) -> Self {
+        self.registry = identity;
+        self.declared = declared;
+        self
     }
 
     /// Entry module key relative to the declared bundle root.

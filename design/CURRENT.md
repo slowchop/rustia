@@ -245,6 +245,8 @@ Cargo bundles may set `mode = "chunk"` or `"strict-chunk"` to build ordinary Lua
 
 Generated chunks use the VM's table operations, captured values, library calls and iterator continuations. The [data fixture](../demos/gameplay-aot/counter/data.luau) checks all four constructor append forms, suspended iterators, read-only writes and instruction accounting. The [library fixture](../demos/gameplay-aot/counter/library.luau) checks a packaged sort comparator and userdata metamethods alongside numeric, binary-string, vector and buffer operations. Broader corpus execution and runtime policy acceptance remain tracked under [whole-program AOT](https://github.com/slowchop/rustia/issues/164).
 
+A bundle can declare extra canonical `modules` for computed relative imports. Cargo freezes every declared candidate and its direct relative literal imports, including those inside functions and conditional branches. Relative aliases share the requesting installation’s cached result. Unknown requests still use the game’s configured resolver. The [two-VM package](../demos/gameplay-aot/src/modules_main.rs) runs different selected initializers from the same source-free executable. [Module packaging](https://github.com/slowchop/rustia/issues/171)
+
 ## Validation and benchmark scope
 
 The executable corpus has **737 fixtures**, **526 refs**, **0 pending-oracle**

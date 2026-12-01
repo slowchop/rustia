@@ -295,3 +295,71 @@ fn bundle_rejects_duplicate_and_noncanonical_keys() {
         assert!(SourceBundle::new([(name, Vec::new())]).is_err(), "{name}");
     }
 }
+
+#[test]
+fn package_literals_follow_lexical_scopes_while_the_eager_graph_stays_stable() {
+    use rustia_compiler::source_bundle::package_dependency_edges;
+    let source = br#"
+        local alias = require
+        local thing = require("./direct")
+        local function masked(require) return require("./masked") end
+        local function nested()
+            if flag then return require("./branch") end
+            do
+                local require = require("./binding")
+                local function inside() return require("./captured") end
+            end
+            for require = 1, 3 do require("./index") end
+            for require in iter do require("./iter") end
+            repeat local require = alias until require("./condition")
+            local obj = {key = (require)(("./field"))}
+            alias("./indirect")
+            return require("./after")
+        end
+    "#;
+    let edges = package_dependency_edges("app.luau", source).unwrap();
+    let targets: Vec<_> = edges.iter().map(|edge| edge.target.as_str()).collect();
+    assert_eq!(
+        targets,
+        [
+            "direct.luau",
+            "branch.luau",
+            "binding.luau",
+            "field.luau",
+            "after.luau"
+        ]
+    );
+    assert_eq!(edges[0].alias.as_deref(), Some("thing"));
+    assert!(edges[1..].iter().all(|edge| edge.alias.is_none()));
+    for edge in edges {
+        assert_eq!(
+            &source[edge.span.start + 1..edge.span.end - 1],
+            edge.request.as_bytes()
+        );
+    }
+    let legacy = SourceBundle::new([
+        (
+            "main.luau",
+            "local x = require('./x'); return function(n) return x(n) end",
+        ),
+        ("x.luau", "return function(n) return n*2 end"),
+    ])
+    .unwrap();
+    assert_eq!(
+        legacy.package_module_graph(&["main.luau"]).unwrap(),
+        legacy.static_module_graph(&["main.luau"]).unwrap()
+    );
+}
+
+#[test]
+fn package_graph_records_possible_cycles_without_instantiating_modules() {
+    let package = SourceBundle::new([
+        ("a.luau", "return function() return require('./b') end"),
+        ("b.luau", "local a = require('./a'); return a"),
+    ])
+    .unwrap();
+    let graph = package.package_module_graph(&["a.luau"]).unwrap();
+    assert_eq!(graph.modules.len(), 2);
+    assert_eq!(graph.module("a.luau").unwrap().requires[0].target, "b.luau");
+    assert_eq!(graph.module("b.luau").unwrap().requires[0].target, "a.luau");
+}

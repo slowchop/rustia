@@ -2,6 +2,8 @@
 
 [chunk_main.rs](chunk_main.rs) runs the strict round bundle, exercises its returned function and checks result arity. Its differential test runs the same installed code with generated execution enabled and disabled.
 
+[modules_main.rs](modules_main.rs) selects a different declared module in two VMs and tests runtime fallback, cached exports, yielding, cycles and retry.
+
 The `aot-evidence` controls in [tests.rs](tests.rs) check engine entries for both the counter and the real host-calling combat tick.
 
 [main.rs](main.rs) selects a stock hit or the two-match development loop. [game.rs](game.rs) instantiates the bundle, owns the enemy and registers its damage operation. [developer.rs](developer.rs) polls compiler replies and activates each accepted artifact with its own edit token. [native.rs](native.rs) verifies the revision and source receipt before calling the locally built library. [tests.rs](tests.rs) checks host writes and native entry counts. [dev_tests.rs](dev_tests.rs) covers failed and superseded builds, receipt mismatches and compiler teardown. [Game map](../EGM.md)
