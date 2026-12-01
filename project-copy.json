@@ -60,7 +60,7 @@
     },
     {
       "title": "Compiled gameplay",
-      "description": "The source checkout can ship native numeric gameplay functions and recompile eligible edits on the developer’s machine. [Run the two-match Cargo game](https://github.com/slowchop/rustia/tree/main/demos/gameplay-aot).",
+      "description": "In the source checkout, a `strict-chunk` bundle lets you ship a compiled Luau game without its script files. The two-match development example also recompiles eligible numeric helper edits on the developer’s machine. [Run the Cargo examples](https://github.com/slowchop/rustia/blob/main/demos/gameplay-aot/README.md).",
       "icon": "🧪"
     },
     {

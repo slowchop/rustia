@@ -7,7 +7,9 @@ The [parser inventory](upstream/luau-0.709/README.md#parser-tests), [compiler in
 
 ## Whole-program AOT evidence
 
-The [corpus acceptance command](README.md#whole-program-aot-coverage) measures final frontend Programs and runs each packaged fixture initializer in independent interpreter-only and AOT-enabled VMs. A fixture's compiled prototype inventory includes uncalled functions. The current installation route executes ordinary chunks through the VM. The [external Cargo controls](../demos/gameplay-aot) link generated V1 functions and verify actual native execution. The separate [linked native corpus](README.md#linked-native-corpus) installs production-generated entries and checks every applicable manifest row against the interpreter and its pinned expectation. The [computed baseline](aot-coverage.tsv) identifies which emitted instructions have corpus witnesses and which strict gaps remain.
+Run the [linked native corpus](README.md#linked-native-corpus) to check whole-program AOT. It generates and links code for every packaged body, including uncalled functions. It compares execution with the interpreter and each fixture’s pinned expectation. Its summary reports coverage, expected guest errors, frontend rejections and any missing cases.
+
+The [input census](README.md#whole-program-aot-coverage) records which instructions and bodies occur in the compiler’s output. Its two VM lanes receive ordinary bytecode programs with no linked functions. The `strict-gap/*` rows in the [census baseline](aot-coverage.tsv) record the fallback that this setup exercises. The [Cargo game controls](../demos/gameplay-aot) also exercise the older V1 numeric-helper path.
 
 The census uses the debug-profile harness, which sets upstream's `limitedstack` global. Release preflight also runs the unmodified upstream calls, coroutine, errors and pcall fixtures without that global. These branches exercise deep varargs, nested coroutine resumes and protected handler stack limits. See the [linked native corpus](README.md#linked-native-corpus). [Release conformance](https://github.com/slowchop/rustia/issues/174)
 

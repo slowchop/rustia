@@ -104,7 +104,7 @@ Supported expectation atoms in the current harness:
 
 ## Whole-program AOT coverage
 
-Run this check with the pinned toolchain and Cargo's default debug profile. Both VM runs use the same conformance prelude, profile, frozen source, and compiler settings as the ordinary corpus runner. The checked-in [summary](aot-coverage.tsv) records the baseline for the upstream limited-stack harness configuration. See [coverage notes](COVERAGE.md) for the release-profile distinction.
+Use the [linked native corpus](#linked-native-corpus) to check generated execution. The following input census records the instructions emitted by the frontend and measures the behavior of VMs given packaged bytecode with no linked functions. Run it with the pinned toolchain and Cargo's default debug profile. Both VM runs use the same conformance prelude, profile, frozen source, and compiler settings as the ordinary corpus runner. The checked-in [summary](aot-coverage.tsv) records the baseline for the upstream limited-stack harness configuration. See [coverage notes](COVERAGE.md) for the release-profile distinction.
 
 ```sh
 cargo run --locked -p rustia-conformance --features aot-evidence -- --check-aot-coverage .
