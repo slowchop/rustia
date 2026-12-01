@@ -5,7 +5,11 @@
 //! analysis recognizes unshadowed top-level calls of the form
 //! `require("literal")` in local initializers or expression statements.
 //! Dynamic and nested calls stay outside this graph and remain an
-//! execution-time resolver concern.
+//! execution-time resolver concern. The Cargo package graph separately collects
+//! direct relative literals throughout lexical scopes, including deferred functions.
+
+#[path = "package_requires.rs"]
+mod package_requires;
 
 use rustia_lexer::Span;
 use rustia_parser::{parse_source_bytes, Expr, SourceError, Stmt};
@@ -387,6 +391,29 @@ impl SourceBundle {
         F: FnMut(&str, &str) -> Result<String, E>,
         E: fmt::Display,
     {
+        self.graph(entries, &mut resolve, false)
+    }
+
+    /// Collect direct relative imports across lexical scopes for a packaged registry.
+    /// A back-edge records a possible lazy or cyclic load. The VM decides whether
+    /// that cycle is reached at runtime and owns each in-flight module.
+    pub fn package_module_graph(
+        &self,
+        entries: &[&str],
+    ) -> Result<StaticModuleGraph, ModuleGraphError> {
+        self.graph(entries, &mut resolve_relative_module, true)
+    }
+
+    fn graph<F, E>(
+        &self,
+        entries: &[&str],
+        resolve: &mut F,
+        package: bool,
+    ) -> Result<StaticModuleGraph, ModuleGraphError>
+    where
+        F: FnMut(&str, &str) -> Result<String, E>,
+        E: fmt::Display,
+    {
         let entries: BTreeSet<_> = entries.iter().copied().collect();
         for entry in &entries {
             validate_module_key(entry)
@@ -400,7 +427,8 @@ impl SourceBundle {
 
         let mut traversal = Traversal {
             bundle: self,
-            resolve: &mut resolve,
+            resolve,
+            package,
             loading: Vec::new(),
             depth_below: BTreeMap::new(),
             modules: Vec::new(),
@@ -479,6 +507,7 @@ struct UnresolvedRequire {
 
 struct Traversal<'a, F> {
     bundle: &'a SourceBundle,
+    package: bool,
     resolve: &'a mut F,
     loading: Vec<String>,
     depth_below: BTreeMap<String, usize>,
@@ -496,6 +525,9 @@ where
         imported_at: Option<(&str, Span)>,
     ) -> Result<(), ModuleGraphError> {
         if let Some(index) = self.loading.iter().position(|loading| loading == name) {
+            if self.package {
+                return Ok(());
+            }
             let mut cycle = self.loading[index..].to_vec();
             cycle.push(name.to_owned());
             let (module, span) = imported_at.expect("a cycle has an importing edge");
@@ -506,7 +538,9 @@ where
             ));
         }
         if let Some(depth_below) = self.depth_below.get(name) {
-            if self.loading.len().saturating_add(*depth_below) > MAX_STATIC_MODULE_DEPTH {
+            if !self.package
+                && self.loading.len().saturating_add(*depth_below) > MAX_STATIC_MODULE_DEPTH
+            {
                 return Err(module_depth_error(imported_at));
             }
             return Ok(());
@@ -521,7 +555,11 @@ where
             None => ModuleGraphError::entry(format!("missing entry module {name:?}")),
         })?;
         self.loading.push(name.to_owned());
-        let unresolved = static_requires(name, source)?;
+        let unresolved = if self.package {
+            package_requires::scan(name, &parse(name, source)?.statements)?
+        } else {
+            static_requires(name, source)?
+        };
         let mut requires = Vec::with_capacity(unresolved.len());
         for require in unresolved {
             let target = (self.resolve)(name, &require.request)
@@ -540,12 +578,7 @@ where
         debug_assert_eq!(popped.as_deref(), Some(name));
         let depth_below = requires
             .iter()
-            .map(|require| {
-                self.depth_below
-                    .get(&require.target)
-                    .copied()
-                    .expect("a dependency is completed before its importer")
-            })
+            .filter_map(|require| self.depth_below.get(&require.target).copied())
             .max()
             .unwrap_or(0)
             .saturating_add(1);
@@ -569,23 +602,55 @@ fn module_depth_error(imported_at: Option<(&str, Span)>) -> ModuleGraphError {
 /// Immediate canonical targets used by the default static graph. A build script can
 /// discover and read reachable files once without granting the compiler filesystem I/O.
 pub fn static_dependencies(module: &str, source: &[u8]) -> Result<Vec<String>, ModuleGraphError> {
-    static_requires(module, source)?
+    Ok(dependency_edges(module, static_requires(module, source)?)?
+        .into_iter()
+        .map(|edge| edge.target)
+        .collect())
+}
+
+/// Direct literal imports with their original source spans and canonical targets.
+/// Computed requests remain runtime decisions.
+pub fn package_dependency_edges(
+    module: &str,
+    source: &[u8],
+) -> Result<Vec<StaticRequire>, ModuleGraphError> {
+    dependency_edges(
+        module,
+        package_requires::scan(module, &parse(module, source)?.statements)?,
+    )
+}
+
+fn dependency_edges(
+    module: &str,
+    imports: Vec<UnresolvedRequire>,
+) -> Result<Vec<StaticRequire>, ModuleGraphError> {
+    imports
         .into_iter()
         .map(|require| {
-            resolve_relative_module(module, &require.request)
-                .map_err(|message| ModuleGraphError::graph(module, require.span, message))
+            let target = resolve_relative_module(module, &require.request)
+                .map_err(|message| ModuleGraphError::graph(module, require.span, message))?;
+            Ok(StaticRequire {
+                alias: require.alias,
+                request: require.request,
+                target,
+                span: require.span,
+            })
         })
         .collect()
+}
+
+fn parse(module: &str, source: &[u8]) -> Result<rustia_parser::Chunk, ModuleGraphError> {
+    parse_source_bytes(source).map_err(|error| match error {
+        SourceError::Lex(error) => ModuleGraphError::graph(module, error.span, error.message),
+        SourceError::Parse(error) => ModuleGraphError::graph(module, error.span, error.message),
+    })
 }
 
 fn static_requires(
     module: &str,
     source: &[u8],
 ) -> Result<Vec<UnresolvedRequire>, ModuleGraphError> {
-    let chunk = parse_source_bytes(source).map_err(|error| match error {
-        SourceError::Lex(error) => ModuleGraphError::graph(module, error.span, error.message),
-        SourceError::Parse(error) => ModuleGraphError::graph(module, error.span, error.message),
-    })?;
+    let chunk = parse(module, source)?;
     let mut requires = Vec::new();
     let mut require_shadowed = false;
     for statement in chunk.statements {
@@ -596,7 +661,7 @@ fn static_requires(
                 // global resolver once and shadows it for later statements.
                 if !require_shadowed {
                     for (index, expression) in init.iter().enumerate() {
-                        if let Some((request, span)) = literal_require(module, expression)? {
+                        if let Some((request, span)) = literal_require(module, expression, false)? {
                             requires.push(UnresolvedRequire {
                                 alias: bindings.get(index).map(|binding| binding.name.clone()),
                                 request,
@@ -611,7 +676,7 @@ fn static_requires(
                 require_shadowed |= name == "require";
             }
             Stmt::Expr { expr, .. } if !require_shadowed => {
-                if let Some((request, span)) = literal_require(module, &expr)? {
+                if let Some((request, span)) = literal_require(module, &expr, false)? {
                     requires.push(UnresolvedRequire {
                         alias: None,
                         request,
@@ -628,8 +693,9 @@ fn static_requires(
 fn literal_require(
     module: &str,
     expression: &Expr,
+    grouped: bool,
 ) -> Result<Option<(String, Span)>, ModuleGraphError> {
-    let Some((request, span)) = literal_require_argument(expression) else {
+    let Some((request, span)) = require_argument(expression, grouped) else {
         return Ok(None);
     };
     let request = std::str::from_utf8(request)
@@ -640,20 +706,37 @@ fn literal_require(
 /// Identify the literal argument of a syntactically direct require call.
 /// The caller is responsible for checking lexical shadowing.
 pub fn literal_require_argument(expression: &Expr) -> Option<(&[u8], Span)> {
+    require_argument(expression, false)
+}
+
+fn require_argument(expression: &Expr, grouped: bool) -> Option<(&[u8], Span)> {
     let Expr::Call { callee, args, .. } = expression else {
         return None;
     };
     let mut callee = callee.as_ref();
-    while let Expr::TypeInstantiation { expr, .. } = callee {
-        callee = expr;
+    loop {
+        match callee {
+            Expr::TypeInstantiation { expr, .. } => callee = expr,
+            Expr::Paren { expr, .. } if grouped => callee = expr,
+            _ => break,
+        }
     }
     if !matches!(callee, Expr::Name(name, _) if name == "require") {
         return None;
     }
-    let [Expr::String(request, span)] = args.as_slice() else {
+    let [mut_arg] = args.as_slice() else {
         return None;
     };
-    Some((request, *span))
+    let mut arg = mut_arg;
+    if grouped {
+        while let Expr::Paren { expr, .. } = arg {
+            arg = expr;
+        }
+    }
+    match arg {
+        Expr::String(request, span) => Some((request, *span)),
+        _ => None,
+    }
 }
 
 /// Default relative resolver for canonical project module keys.
