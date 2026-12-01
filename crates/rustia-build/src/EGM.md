@@ -13,7 +13,7 @@ The [parent package](../EGM.md) exposes Cargo build integration and optional com
 - [editable.rs](editable.rs) checks that each editable helper is captured by the returned callback and can be rebound on reload.
 - [dev.rs](dev.rs) runs one native compiler per editable mount. A queue keeps the newest accepted revision for each module. Successful replies carry the edit token inside the artifact. [dev_tests.rs](dev_tests.rs) checks queue order and superseded revisions across two modules.
 - [tests.rs](tests.rs) checks declaration errors, discovery, source omission, and bytecode behavior.
-- [inventory_tests.rs](inventory_tests.rs) decodes the generated images and compares every reported body and PC, including unused closures, an unbound linked helper, changed PCs after an optimizing compiler pass, exact gaps in uncalled dependency functions, and the strict rejection diagnostic.
+- [inventory_tests.rs](inventory_tests.rs) decodes the generated images and compares every reported body and PC, including unused closures, an unbound linked helper, changed PCs after an optimizing compiler pass, and complete generated table operations in uncalled dependency functions. The tests beside the [bundle generator](generate.rs) exercise mixed-body installation and strict diagnostics for an unsupported instruction operand in a nested function.
 
 ## Invariants
 

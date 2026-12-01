@@ -79,7 +79,7 @@
       "publish": false,
       "role": "public-rustia-crate",
       "package_file_audit": {
-        "file_count": 58,
+        "file_count": 62,
         "forbidden_path_violations": 0
       },
       "internal_dependencies": [],
@@ -98,7 +98,7 @@
       "publish": false,
       "role": "public-rustia-crate",
       "package_file_audit": {
-        "file_count": 42,
+        "file_count": 45,
         "forbidden_path_violations": 0
       },
       "internal_dependencies": [
@@ -181,7 +181,7 @@
       "publish": false,
       "role": "public-rustia-crate",
       "package_file_audit": {
-        "file_count": 91,
+        "file_count": 93,
         "forbidden_path_violations": 0
       },
       "internal_dependencies": [
