@@ -665,7 +665,7 @@
       "version": "0.0.1",
       "manifest": "crates/rustia-conformance/Cargo.toml",
       "publish": false,
-      "file_count": 766,
+      "file_count": 767,
       "files": [
         ".cargo_vcs_info.json",
         "Cargo.lock",
@@ -862,6 +862,7 @@
         "corpus/conformance/fixtures/upstream-luau-0.709/loadstring_dynamic_calls_root_function.luau",
         "corpus/conformance/fixtures/upstream-luau-0.709/loadstring_dynamic_chunkname_error.luau",
         "corpus/conformance/fixtures/upstream-luau-0.709/loadstring_dynamic_source.luau",
+        "corpus/conformance/fixtures/upstream-luau-0.709/loadstring_fallthrough_arity.luau",
         "corpus/conformance/fixtures/upstream-luau-0.709/loadstring_literal_parse_error.luau",
         "corpus/conformance/fixtures/upstream-luau-0.709/loadstring_literal_parse_error_message.luau",
         "corpus/conformance/fixtures/upstream-luau-0.709/loadstring_literal_utf8_comment.luau",

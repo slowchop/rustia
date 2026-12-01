@@ -1,6 +1,15 @@
 use rustia::{GuestSurface, OwnedValue, Rustia, RustiaBuilder, VmErrorKind};
 
 #[test]
+fn eval_selects_the_first_value_or_nil_for_an_empty_result() {
+    let mut vm = Rustia::default();
+    for source in ["local x = 1", "return", "return nil"] {
+        assert_eq!(vm.eval::<Option<i32>>(source).unwrap(), None);
+    }
+    assert_eq!(vm.eval::<i32>("return 1, nil, 3, nil").unwrap(), 1);
+}
+
+#[test]
 fn chunk_builder_evaluates_typed_live_and_exports_results() {
     let mut rustia = Rustia::default();
 
