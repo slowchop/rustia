@@ -1142,6 +1142,11 @@ fn aot_coverage_separates_rejections_uncalled_bodies_and_dynamic_chunks() {
         "case.nested\tstdlib\ttest.aot\tReproducibleStandard\tluau-0.709\tnumber:42\tconformance/fixtures/nested.luau",
         "case.bad\tstdlib\ttest.aot\tReproducibleStandard\tluau-0.709\terror_contains:expression\tconformance/fixtures/bad.luau",
     ]);
+    fs::write(
+        repo.path().join("conformance/compiled-error-phases.tsv"),
+        "case.bad\tfrontend\n",
+    )
+    .unwrap();
     let report = rustia_conformance::aot_coverage::measure(repo.path(), true).unwrap();
     assert!(report
         .detail
@@ -1177,6 +1182,11 @@ fn aot_coverage_observes_harness_and_fingerprints_manifest_expectations() {
         "case.harness\tstdlib\ttest.aot\tReproducibleStandard\tluau-0.709\tnumber:42\t{path}"
     );
     repo.write_manifest(&row);
+    fs::write(
+        repo.path().join("conformance/compiled-error-phases.tsv"),
+        "",
+    )
+    .unwrap();
     let original = rustia_conformance::aot_coverage::measure(repo.path(), true).unwrap();
     repo.write_manifest(&row.replace("number:42", "pass"));
     let weakened = rustia_conformance::aot_coverage::measure(repo.path(), true).unwrap();
@@ -1210,4 +1220,41 @@ fn aot_coverage_observes_harness_and_fingerprints_manifest_expectations() {
         };
         assert_ne!(digest(&original.summary), digest(&weakened.summary));
     }
+}
+
+#[cfg(feature = "compiled-corpus")]
+#[test]
+fn compiled_corpus_emitter_and_inventory_reject_a_matching_error_at_the_wrong_phase() {
+    let repo = FixtureRepo::new("wrong-phase");
+    repo.write_ref("test.phase\tstdlib\tupstream\tluau-0.709\tRuntime error control.");
+    repo.write_manifest("case.runtime\tstdlib\ttest.phase\tReproducibleStandard\tluau-0.709\terror_contains:arguments\tconformance/fixtures/arity.luau");
+    fs::write(
+        repo.path().join("conformance/compiled-error-phases.tsv"),
+        "case.runtime\truntime\n",
+    )
+    .unwrap();
+    repo.write_fixture("arity.luau", "return type(1");
+    for mode in ["default", "reachability-exact"] {
+        let error = rustia_conformance::compiled_corpus::emit(
+            repo.path(),
+            &repo.path().join("shard"),
+            mode,
+            0,
+            1,
+        )
+        .unwrap_err();
+        let diagnostic = error.to_string();
+        assert!(
+            diagnostic.contains("expected guest execution"),
+            "{diagnostic}"
+        );
+        assert!(diagnostic.contains("arguments"), "{diagnostic}");
+    }
+    assert!(
+        rustia_conformance::aot_coverage::measure(repo.path(), false)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("expected guest execution")
+    );
 }

@@ -1,6 +1,6 @@
 //! Host bytecode contracts with no source witness in the pinned Luau denominator.
 use super::*;
-use rustia_vm::{Constant, ExtensionOp, Function, Instruction, OpCapability, Opcode::*};
+use rustia_vm::{Constant, ExtensionOp, Function, Instruction, OpCapability, Opcode, Opcode::*};
 const MODULE: &str = "@rustia/host-operand-control";
 
 pub(super) fn program() -> Program {
@@ -23,12 +23,83 @@ pub(super) fn program() -> Program {
     Program::with_functions(
         main,
         vec![Constant::Number(7.)],
-        vec![Function::new(vec![ins(Halt, 0, 0, 0)], 1)],
+        vec![
+            Function::new(vec![ins(Halt, 0, 0, 0)], 1),
+            Function::new(vec![ins(Return, 0, 0, 0)], 1), // intentionally uncalled
+        ],
     )
     .with_packaged_module(MODULE)
 }
 
-pub(super) fn check(frozen: &Frozen) -> Result<()> {
+const HOST_OPCODES: [Opcode; 5] = [CallExtension, TableMaxN, TableFind, CheckMethod, Halt];
+
+pub(super) fn check_shard(
+    edge: Option<&Frozen>,
+    mode: &str,
+    shard: usize,
+    count: usize,
+    filtered: bool,
+) -> Result<()> {
+    if shard != 0 {
+        if edge.is_some() {
+            return Err(Error::new(
+                "unexpected host opcode control outside shard zero",
+            ));
+        }
+        return Ok(());
+    }
+    if filtered {
+        return Ok(());
+    }
+    let frozen = edge.ok_or_else(|| Error::new("missing host opcode control in shard zero"))?;
+    let [reference, generated] = check(frozen)?;
+    println!("control\t{mode}\t{shard}/{count}\thost-opcodes\tinterpreter={reference}\tgenerated={generated}\tstrict-fallback=rejected\tomitted-uncalled=rejected");
+    Ok(())
+}
+
+fn witness(census: &[(Opcode, u64)]) -> Result<String> {
+    HOST_OPCODES
+        .iter()
+        .map(|op| {
+            let hits = census
+                .iter()
+                .find(|(executed, _)| executed == op)
+                .map_or(0, |(_, n)| *n);
+            if hits != 1 {
+                return Err(Error::new(format!(
+                    "expected one execution of {op:?}, observed {hits}"
+                )));
+            }
+            Ok(format!("{op:?}:{hits}"))
+        })
+        .collect::<Result<Vec<_>>>()
+        .map(|counts| counts.join(","))
+}
+
+fn control_vm(profile: Profile) -> Result<Vm> {
+    let mut vm = Vm::with_settings(
+        profile,
+        VmSettings {
+            enable_opcode_census: true,
+            ..VmSettings::default()
+        },
+    );
+    let index = vm
+        .register_extension_op(ExtensionOp::new("add_40", 3, OpCapability::Pure, |v| {
+            Ok(Value::number(
+                40. + v[0].as_number().unwrap() + v[1].as_number().unwrap(),
+            ))
+        }))
+        .map_err(|e| Error::new(e.to_string()))?;
+    if index != 0 {
+        return Err(Error::new(
+            "host opcode control expected first extension slot",
+        ));
+    }
+    Ok(vm)
+}
+
+fn check(frozen: &Frozen) -> Result<[String; 2]> {
     let case = Case {
         line_number: 0,
         id: "host-opcode-control",
@@ -40,29 +111,37 @@ pub(super) fn check(frozen: &Frozen) -> Result<()> {
         path: MODULE,
     };
     let reference = program();
+    if bundled_program::encode(&reference).map_err(Error::new)? != frozen.image {
+        return Err(Error::new(
+            "host opcode control image differs from the prescribed program",
+        ));
+    }
     let generated = frozen.install(MODULE, MODULE)?;
     let mut observations = Vec::new();
-    for (mode, p) in [
+    let mut receipts = [String::new(), String::new()];
+    for ((mode, p), receipt) in [
         (AotExecutionMode::InterpreterOnly, &reference),
         (AotExecutionMode::Enabled, &generated),
-    ] {
-        let mut vm = fixture_vm(case.profile, case.path);
-        let index = vm
-            .register_extension_op(ExtensionOp::new("add_40", 3, OpCapability::Pure, |v| {
-                Ok(Value::number(
-                    40. + v[0].as_number().unwrap() + v[1].as_number().unwrap(),
-                ))
-            }))
-            .map_err(|e| Error::new(e.to_string()))?;
-        if index != 0 {
-            return Err(Error::new(
-                "host opcode control expected first extension slot",
-            ));
-        }
-        let row = observe(vm, &case, p, None, mode, mode == AotExecutionMode::Enabled)?;
+    ]
+    .into_iter()
+    .zip(&mut receipts)
+    {
+        let mut vm = control_vm(case.profile)?;
+        let row = observe(
+            &mut vm,
+            &case,
+            p,
+            None,
+            mode,
+            mode == AotExecutionMode::Enabled,
+        )?;
         if row.1 != 2 {
             return Err(Error::new("legacy Halt prototype did not execute"));
         }
+        *receipt = witness(
+            &vm.opcode_census()
+                .ok_or_else(|| Error::new("missing opcode census"))?,
+        )?;
         observations.push(row);
     }
     if observations[0] != observations[1] {
@@ -70,6 +149,80 @@ pub(super) fn check(frozen: &Frozen) -> Result<()> {
             "host operand control changed on generated execution",
         ));
     }
-    println!("control\thost-opcodes\tCallExtension,TableMaxN,TableFind,CheckMethod,Halt");
-    Ok(())
+    // The second prototype was never called; installation must still require its body.
+    if observations[1]
+        .0
+        .entered
+        .iter()
+        .any(|id| id.prototype == Some(1))
+    {
+        return Err(Error::new(
+            "omission control requires an uncalled prototype",
+        ));
+    }
+    let omitted = Frozen {
+        image: frozen.image,
+        entries: &frozen.entries[..2],
+    };
+    if !matches!(omitted.install(MODULE, MODULE), Err(e) if e.to_string().contains("incomplete generated body table"))
+    {
+        return Err(Error::new(
+            "omitted uncalled prototype escaped the installation check",
+        ));
+    }
+    // Leave the initializer generated and remove only the invoked child's generated entry.
+    let fallback = reference
+        .with_generated_bodies(frozen.entries[0], &[None, frozen.entries[2]])
+        .map_err(|e| Error::new(e.to_string()))?;
+    let mixed = observe(
+        &mut control_vm(case.profile)?,
+        &case,
+        &fallback,
+        None,
+        AotExecutionMode::Enabled,
+        true,
+    );
+    if !matches!(mixed, Err(e) if e.to_string() == format!("packaged {MODULE} prototype 0 (anonymous) entered the interpreter 1 time(s)"))
+    {
+        return Err(Error::new(
+            "strict evidence did not identify the interpreted child",
+        ));
+    }
+    Ok(receipts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_control_or_missing_execution_fails() {
+        for mode in ["default", "reachability-exact"] {
+            assert!(check_shard(None, mode, 0, 64, false)
+                .unwrap_err()
+                .to_string()
+                .contains("missing host opcode control"));
+            assert!(check_shard(None, mode, 0, 64, true).is_ok());
+            assert!(check_shard(None, mode, 1, 64, false).is_ok());
+            let fabricated = Frozen {
+                image: &[],
+                entries: &[],
+            };
+            assert!(check_shard(Some(&fabricated), mode, 1, 64, false).is_err());
+            assert!(check_shard(Some(&fabricated), mode, 0, 64, false).is_err());
+        }
+        let hits = HOST_OPCODES.map(|op| (op, 1));
+        assert!(witness(&hits).is_ok());
+        for omitted in HOST_OPCODES {
+            let partial: Vec<_> = hits
+                .iter()
+                .copied()
+                .filter(|(op, _)| *op != omitted)
+                .collect();
+            assert!(witness(&partial)
+                .unwrap_err()
+                .to_string()
+                .contains(&format!("{omitted:?}")));
+        }
+    }
 }

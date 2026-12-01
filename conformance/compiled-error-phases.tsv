@@ -1,0 +1,37 @@
+# Luau 0.709 expected errors: fixture ID and the phase required to produce its diagnostic.
+# The malformed short string is a source rejection. The remaining fixtures execute guest code.
+luau-0-709.assert.missing_argument	runtime
+luau-0-709.assert.nil_fails	runtime
+luau-0-709.assert.false_fails	runtime
+luau-0-709.assert.string_message	runtime
+luau-0-709.assert.second_argument_evaluated	runtime
+luau-0-709.stdlib.select_too_negative_error	runtime
+luau-0-709.stdlib.rawlen_number_error	runtime
+luau-0-709.stdlib.rawset_nil_key_error	runtime
+luau-0-709.stdlib.rawset_nan_key_error	runtime
+luau-0-709.stdlib.rawset_nil_key_nil_value_error	runtime
+luau-0-709.stdlib.rawset_nan_key_nil_value_error	runtime
+luau-0-709.table.unpack_too_many_results_error	runtime
+luau-0-709.table.clear_table_expected_error	runtime
+luau-0-709.table.clear_readonly_error	runtime
+luau-0-709.table.move_source_table_expected_error	runtime
+luau-0-709.table.move_destination_table_expected_error	runtime
+luau-0-709.table.move_too_many_error	runtime
+luau-0-709.table.move_wraparound_error	runtime
+luau-0-709.table.freeze_blocks_field_write	runtime
+luau-0-709.table.freeze_blocks_rawset	runtime
+luau-0-709.table.freeze_rejects_already_frozen	runtime
+luau-0-709.table.insert_readonly_error	runtime
+luau-0-709.table.remove_readonly_error	runtime
+luau-0-709.table.move_readonly_error	runtime
+luau-0-709.table.sort_readonly_error	runtime
+luau-0-709.table.create_negative_size_error	runtime
+luau-0-709.table.create_huge_size_overflow_error	runtime
+luau-0-709.table.find_init_zero_error	runtime
+luau-0-709.table.nil_key_write_error	runtime
+luau-0-709.table.nan_key_write_error	runtime
+luau-0-709.table.nil_key_nil_value_write_error	runtime
+luau-0-709.table.nan_key_nil_value_write_error	runtime
+p1.string.literal_raw_newline_error	frontend
+luau-0-709.regression.builtin_expanded_insert_arity	runtime
+luau-0-709.regression.builtin_zero_result_argument	runtime

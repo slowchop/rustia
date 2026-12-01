@@ -4,4 +4,4 @@
 
 [values.rs](values.rs) records ordered result values. Raw table traversal preserves cell identity, aliases, cycles and iteration order without calling guest metamethods.
 
-[edge.rs](edge.rs) exercises host and legacy bytecode operations that lack pinned source-corpus witnesses. This control is reported separately from both oracle denominators.
+[edge.rs](edge.rs) exercises host and legacy bytecode operations that lack pinned source-corpus witnesses. Every unfiltered shard zero checks the prescribed image, both VMs’ actual opcode counts and strict rejection of an interpreted child and an omitted uncalled child before printing the control receipt. This control is reported separately from both oracle denominators.

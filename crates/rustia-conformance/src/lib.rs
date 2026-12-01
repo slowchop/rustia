@@ -2,6 +2,8 @@
 pub mod aot_coverage;
 #[cfg(feature = "compiled-corpus")]
 pub mod compiled_corpus;
+#[cfg(feature = "aot-evidence")]
+mod error_phases;
 
 use rustia_compiler::{compile_with_options, BuiltinEnvironment, CompileOptions};
 use rustia_parser::{parse_source_bytes, SourceError};

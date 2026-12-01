@@ -1,4 +1,5 @@
 //! Build and test statically linked shards with the same whole-body emitter as Cargo bundles.
+use super::error_phases::ErrorPhases;
 use super::*;
 mod edge;
 mod values;
@@ -86,6 +87,7 @@ pub fn emit(repo: &Path, out: &Path, mode: &str, shard: usize, count: usize) -> 
     fs::create_dir_all(out).map_err(|e| Error::io(out, e))?;
     let manifest = load_manifest_text(repo)?;
     let rows = parse_manifest_cases(&manifest)?;
+    let phases = ErrorPhases::load(repo, &rows)?;
     let refs = load_ref_catalog(repo)?;
     let mut src=String::from("use rustia_conformance::compiled_corpus::{self as corpus,abi as __rustia,Artifact,Frozen};\n");
     let mut artifacts = Vec::new();
@@ -109,11 +111,10 @@ pub fn emit(repo: &Path, out: &Path, mode: &str, shard: usize, count: usize) -> 
             .and_then(|n| n.to_str())
             .unwrap_or(case.path);
         let hash = ContentDigest::of_bytes(&source).to_string();
-        let (guest, prelude, rejection) = match compile_fixture(&source, name, case.profile, opts) {
-            Err(e) => {
-                case.check_outcome(&Err(e.clone()))?;
-                ("None".into(), "None".into(), format!("Some({e:?})"))
-            }
+        let frontend = compile_fixture(&source, name, case.profile, opts);
+        phases.check_frontend(case, &frontend)?;
+        let (guest, prelude, rejection) = match frontend {
+            Err(e) => ("None".into(), "None".into(), format!("Some({e:?})")),
             Ok(program) => {
                 let guest = freeze(&program, out, &format!("f{i}"), &mut src)
                     .map_err(|e| Error::new(format!("{} ({mode}): {e}", case.id)))?;
@@ -180,7 +181,7 @@ struct Outcome {
 }
 
 fn observe(
-    mut vm: Vm,
+    vm: &mut Vm,
     case: &Case<'_>,
     program: &Program,
     prelude: Option<&Program>,
@@ -203,7 +204,7 @@ fn observe(
                 value: first,
                 string,
             }))?;
-            Ok(values::observe(&mut vm, &values)?)
+            Ok(values::observe(vm, &values)?)
         }
         Err(e) => {
             case.check_outcome(&Err(e.to_string()))?;
@@ -247,7 +248,13 @@ fn observe(
     ))
 }
 
-fn check(repo: &Path, case: &Case<'_>, artifact: &Artifact, mode: &str) -> Result<String> {
+fn check(
+    repo: &Path,
+    case: &Case<'_>,
+    artifact: &Artifact,
+    mode: &str,
+    phases: &ErrorPhases,
+) -> Result<String> {
     let path = resolve_manifest_source_path(repo, case.path)?;
     let source = fs::read(&path).map_err(|e| Error::io(&path, e))?;
     if ContentDigest::of_bytes(&source).to_string() != artifact.source_hash {
@@ -258,11 +265,16 @@ fn check(repo: &Path, case: &Case<'_>, artifact: &Artifact, mode: &str) -> Resul
         .and_then(|p| p.to_str())
         .unwrap_or(case.path);
     let reference = compile_fixture(&source, source_name, case.profile, optimize(mode)?);
+    phases.check_frontend(case, &reference)?;
     if let Some(rejection) = artifact.rejection {
+        if artifact.guest.is_some() || artifact.prelude.is_some() {
+            return Err(Error::new(
+                "frontend rejection has unexpected linked entries",
+            ));
+        }
         if reference.as_ref().err().map(String::as_str) != Some(rejection) {
             return Err(Error::new("frontend rejection did not reproduce"));
         }
-        case.check_outcome(&Err(rejection.to_owned()))?;
         return Ok("expected-compile-rejection".into());
     }
     let reference = reference
@@ -297,7 +309,7 @@ fn check(repo: &Path, case: &Case<'_>, artifact: &Artifact, mode: &str) -> Resul
         }
     }
     let expected = observe(
-        fixture_vm(case.profile, case.path),
+        &mut fixture_vm(case.profile, case.path),
         case,
         &reference,
         prelude.as_ref(),
@@ -306,7 +318,7 @@ fn check(repo: &Path, case: &Case<'_>, artifact: &Artifact, mode: &str) -> Resul
     )
     .map_err(|e| Error::new(format!("interpreter reference: {e}")));
     let actual = observe(
-        fixture_vm(case.profile, case.path),
+        &mut fixture_vm(case.profile, case.path),
         case,
         &program,
         installed_prelude.as_ref(),
@@ -362,16 +374,14 @@ pub fn main(
     shard: usize,
     count: usize,
 ) {
-    if let Err(e) = run_shard(artifacts, digest, mode, shard, count).and_then(|()| match edge {
-        Some(frozen) => edge::check(&frozen),
-        None => Ok(()),
-    }) {
+    if let Err(e) = run_shard(artifacts, edge, digest, mode, shard, count) {
         eprintln!("{e}");
         std::process::exit(1)
     }
 }
 fn run_shard(
     artifacts: &[Artifact],
+    edge: Option<Frozen>,
     digest: &str,
     mode: &str,
     shard: usize,
@@ -383,11 +393,13 @@ fn run_shard(
         .map(Path::new)
         .ok_or_else(|| Error::new("shard requires a repository path"))?;
     let select = arguments.get(1).and_then(|v| v.to_str());
+    edge::check_shard(edge.as_ref(), mode, shard, count, select.is_some())?;
     let manifest = load_manifest_text(repo)?;
     if ContentDigest::of_bytes(manifest.as_bytes()).to_string() != digest {
         return Err(Error::new("manifest changed after compilation"));
     }
     let cases = parse_manifest_cases(&manifest)?;
+    let phases = ErrorPhases::load(repo, &cases)?;
     let expected = cases
         .iter()
         .enumerate()
@@ -407,7 +419,7 @@ fn run_shard(
         }
         matched = true;
         eprintln!("running\t{mode}\t{}", case.id);
-        match check(repo, case, artifact, mode) {
+        match check(repo, case, artifact, mode, &phases) {
             Ok(status) => println!("case\t{mode}\t{}\t{status}", case.id),
             Err(e) => {
                 eprintln!("FAIL\t{mode}\t{}\t{e}", case.id);
@@ -432,6 +444,50 @@ mod tests {
         _: usize,
     ) -> rustia_vm::Result<rustia_vm::GeneratedExit> {
         Ok(rustia_vm::GeneratedExit::Return { first: 0, count: 0 })
+    }
+
+    #[test]
+    fn runtime_error_fixture_cannot_pass_on_a_matching_frontend_rejection() {
+        let repo = bundled_repository().unwrap();
+        let manifest = load_manifest_text(&repo).unwrap();
+        let cases = parse_manifest_cases(&manifest).unwrap();
+        let phases = ErrorPhases::load(&repo, &cases).unwrap();
+        let case = cases
+            .iter()
+            .find(|c| c.id == "luau-0-709.regression.builtin_expanded_insert_arity")
+            .unwrap();
+        let syntax_case = cases
+            .iter()
+            .find(|c| c.id == "p1.string.literal_raw_newline_error")
+            .unwrap();
+        for mode in ["default", "reachability-exact"] {
+            let bad = compile_fixture(
+                b"return type(1",
+                case.path,
+                case.profile,
+                optimize(mode).unwrap(),
+            );
+            let diagnostic = bad.as_ref().unwrap_err();
+            // This input would have passed the manifest's runtime substring ("arguments").
+            case.check_outcome(&Err(diagnostic.clone())).unwrap();
+            assert!(phases
+                .check_frontend(case, &bad)
+                .unwrap_err()
+                .to_string()
+                .contains("expected guest execution"));
+            let valid = compile_fixture(
+                b"error('Malformed string; did you forget to finish it?')",
+                syntax_case.path,
+                syntax_case.profile,
+                optimize(mode).unwrap(),
+            );
+            assert!(valid.is_ok());
+            assert!(phases
+                .check_frontend(syntax_case, &valid)
+                .unwrap_err()
+                .to_string()
+                .contains("expected frontend rejection"));
+        }
     }
 
     #[test]
@@ -483,7 +539,7 @@ mod tests {
             .to_string()
             .contains("incomplete generated body table"));
         let gap = observe(
-            fixture_vm(case.profile, case.path),
+            &mut fixture_vm(case.profile, case.path),
             &case,
             &p,
             None,

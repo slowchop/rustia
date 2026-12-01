@@ -216,6 +216,7 @@ run("cargo", ["test", "--locked", "--manifest-path", gameplayManifest, "--featur
 run("cargo", ["test", "--locked", "-p", "rustia-vm", "--features", "aot-evidence,bundled-program", "--lib"]);
 run("cargo", ["test", "--locked", "-p", "rustia-build", "--features", "dev-native", "--lib"]);
 run("cargo", ["run", "--locked", "-p", "rustia-conformance", "--features", "aot-evidence", "--", "--check-aot-coverage", "."]);
+run("python3", ["tools/test-compiled-corpus.py"]);
 run("cargo", ["test", "--locked", "-p", "rustia-conformance", "--features", "compiled-corpus", "--lib", "compiled_corpus"]);
 run("python3", ["tools/check-compiled-corpus.py", "--jobs", "2"]);
 run("python3", ["tools/check-compiled-corpus.py", "--profile", "release", "--jobs", "2", "--case", "upstream.luau-0-709.calls", "--case", "upstream.luau-0-709.coroutine", "--case", "upstream.luau-0-709.pcall", "--case", "upstream.luau-0-709.errors"]);
