@@ -112,6 +112,42 @@ impl AotBundle {
         )
     }
 
+    /// Run the bundled entry chunk in a fresh module environment and return all
+    /// its results as live values in this VM. An empty return produces an empty
+    /// vector. Explicit and trailing nils each occupy one result slot.
+    ///
+    /// Configure the builder with `aot_bundle` to resolve imports. Each call
+    /// gets its own module-cache cohort. Failed installation rolls back guest
+    /// state. Host callbacks retain their ordinary external effects.
+    pub fn run(&'static self, lua: &mut Rustia) -> Result<Vec<crate::Value>> {
+        let vm = lua.vm_mut();
+        self.check_installation(vm)?;
+        transaction(vm, |vm| {
+            let module = self.entry_module()?;
+            let cohort = vm.create_module_cohort().map_err(Error::from_engine)?;
+            let env = vm.create_module_environment().map_err(Error::from_engine)?;
+            let values = vm
+                .run_installation_values_with_environment(&self.named_program(module)?, env, cohort)
+                .map_err(Error::from_engine)?;
+            crate::Value::retain_many(vm, &values)
+        })
+    }
+
+    fn entry_module(&self) -> Result<&'static AotModule> {
+        self.module(self.entry)
+            .ok_or_else(|| Error::embed("missing bundle entry"))
+    }
+
+    fn check_installation(&self, vm: &Vm) -> Result<()> {
+        vm.ensure_idle_capture_edit().map_err(Error::from_engine)?;
+        if vm.profile() == rustia_vm::Profile::Puc51Compat {
+            return Err(Error::embed(
+                "bundle bytecode uses Luau table-constructor ordering",
+            ));
+        }
+        Ok(())
+    }
+
     /// Instantiate the entry once and bind its directly imported callbacks.
     /// Configure the builder with `aot_bundle` before mounting a bundle with
     /// imports. An override directory applies only to this mount's editable imports.
@@ -130,16 +166,9 @@ impl AotBundle {
     /// ```
     pub fn mount(&'static self, lua: &mut Rustia, directory: Option<&Path>) -> Result<AotMount> {
         let vm = lua.vm_mut();
-        vm.ensure_idle_capture_edit().map_err(Error::from_engine)?;
-        if vm.profile() == rustia_vm::Profile::Puc51Compat {
-            return Err(Error::embed(
-                "bundle bytecode uses Luau table-constructor ordering",
-            ));
-        }
+        self.check_installation(vm)?;
         transaction(vm, |vm| {
-            let module = self
-                .module(self.entry)
-                .ok_or_else(|| Error::embed("missing bundle entry"))?;
+            let module = self.entry_module()?;
             let cohort = vm.create_module_cohort().map_err(Error::from_engine)?;
             let env = vm.create_module_environment().map_err(Error::from_engine)?;
             let root = vm

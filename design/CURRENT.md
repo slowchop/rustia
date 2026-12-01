@@ -241,10 +241,12 @@ The [standalone Cargo game](../demos/gameplay-aot/README.md) calls a Rust damage
 
 Cargo also writes `rustia-aot-inventory.json` to `OUT_DIR`. It lists packaged initializers, nested prototypes, emitted opcodes and the extent of eligible V1 code. The optional `aot-evidence` feature observes which packaged or runtime-supplied bodies actually entered generated code or the interpreter. A strict report requires a positive generated entry and rejects an interpreted packaged body. The [corpus baseline](../conformance/aot-coverage.tsv) and the two controls in the Cargo game measure the remaining work under [whole-program AOT](https://github.com/slowchop/rustia/issues/164).
 
+Cargo bundles may set `mode = "chunk"` or `"strict-chunk"` to build ordinary Luau initializers and nested functions. Generated Rust handles supported branches, loops and returns, and reenters the same VM frame after a helper call. Strict builds reject a missing operation even in an uncalled function. `AotBundle::run` returns every value from a fresh installation. The [round example](../demos/gameplay-aot/src/chunk_main.rs) runs its compiled initializer and returned function with its Luau files removed. [Chunk compiler scope](https://github.com/slowchop/rustia/issues/166)
+
 ## Validation and benchmark scope
 
-The executable corpus has **736 fixtures**, **526 refs**, **0 pending-oracle**
-and **0 pending-impl**: 718 fixtures use Luau 0.709 and 18 use offline PUC Lua 5.1.5.
+The executable corpus has **737 fixtures**, **526 refs**, **0 pending-oracle**
+and **0 pending-impl**: 719 fixtures use Luau 0.709 and 18 use offline PUC Lua 5.1.5.
 This proves the named [coverage denominator](../conformance/COVERAGE.md), not the entire language.
 
 Retained-handle stateful fuzzing now checks replacement, rollback, collection and

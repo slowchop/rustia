@@ -4,6 +4,8 @@ use std::sync::Arc;
 #[derive(Clone, Debug)]
 pub struct Program {
     pub main: Function,
+    #[cfg(feature = "aot")]
+    generated: Option<Arc<[Option<crate::GeneratedBody>]>>,
     /// Immutable compiled constants shared by every clone of this program.
     ///
     /// VMs retain a program clone for closures and coroutines. Keeping the pool behind an
@@ -521,6 +523,8 @@ impl Program {
     pub fn new(main: Function, constants: Vec<Constant>) -> Self {
         Self {
             main,
+            #[cfg(feature = "aot")]
+            generated: None,
             constants: Arc::new(ConstantStorage::new(constants)),
             functions: Vec::new(),
             source_name: None,
@@ -540,6 +544,8 @@ impl Program {
     ) -> Self {
         Self {
             main,
+            #[cfg(feature = "aot")]
+            generated: None,
             constants: Arc::new(ConstantStorage::new(constants)),
             functions,
             source_name: None,
@@ -550,6 +556,44 @@ impl Program {
             diagnostic_mapped_length: None,
             logical_units: None,
         }
+    }
+
+    /// Bind trusted code compiled from this exact program. Entry zero is the
+    /// chunk, followed by source-order prototype indices. Clones share the registry.
+    #[cfg(feature = "aot")]
+    #[doc(hidden)]
+    pub fn with_generated_bodies(
+        mut self,
+        main: Option<crate::GeneratedBody>,
+        functions: &[Option<crate::GeneratedBody>],
+    ) -> crate::Result<Self> {
+        if functions.len() != self.functions.len() {
+            return Err(crate::Error::new(crate::ErrorKind::InvalidProgram {
+                reason: "generated prototype count differs from program",
+            }));
+        }
+        if main.is_none() && functions.iter().all(Option::is_none) {
+            self.generated = None;
+            return Ok(self);
+        }
+        self.generated = Some(
+            std::iter::once(main)
+                .chain(functions.iter().copied())
+                .collect(),
+        );
+        Ok(self)
+    }
+
+    #[cfg(feature = "aot")]
+    pub(crate) fn generated_body(&self, prototype: Option<u32>) -> Option<crate::GeneratedBody> {
+        self.generated
+            .as_ref()?
+            .get(match prototype {
+                None => 0,
+                Some(i) => (i as usize).checked_add(1)?,
+            })
+            .copied()
+            .flatten()
     }
 
     pub fn with_source_name(mut self, source_name: Option<String>) -> Self {
@@ -634,6 +678,12 @@ impl Program {
         if let Some(source_name) = &self.source_name {
             live = live.saturating_add(source_name.len());
             reserved = reserved.saturating_add(source_name.len());
+        }
+        #[cfg(feature = "aot")]
+        if let Some(bodies) = &self.generated {
+            let bytes = std::mem::size_of_val(bodies.as_ref());
+            live = live.saturating_add(bytes);
+            reserved = reserved.saturating_add(bytes);
         }
         if let Some(units) = &self.logical_units {
             let bytes = units.memory_bytes();
