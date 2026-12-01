@@ -1099,3 +1099,52 @@ fn aot_coverage_separates_rejections_uncalled_bodies_and_dynamic_chunks() {
         .summary
         .contains("uncalled-packaged-prototypes\tdefault\t1\n"));
 }
+
+#[cfg(feature = "aot-evidence")]
+#[test]
+fn aot_coverage_observes_harness_and_fingerprints_manifest_expectations() {
+    let repo = FixtureRepo::new("aot-coverage-harness");
+    repo.write_ref("test.aot\tstdlib\tupstream\tluau-0.709\tReport control.");
+    // The vector prelude installs is_native_if_supported in both build profiles.
+    let path = "conformance/upstream/luau-0.709/tests/conformance/vector.luau";
+    let fixture = repo.path().join(path);
+    fs::create_dir_all(fixture.parent().unwrap()).unwrap();
+    fs::write(fixture, "assert(is_native_if_supported())\nreturn assert(loadstring('return 42', '=@rustia/conformance-prelude'))()").unwrap();
+    let row = format!(
+        "case.harness\tstdlib\ttest.aot\tReproducibleStandard\tluau-0.709\tnumber:42\t{path}"
+    );
+    repo.write_manifest(&row);
+    let original = rustia_conformance::aot_coverage::measure(repo.path(), true).unwrap();
+    repo.write_manifest(&row.replace("number:42", "pass"));
+    let weakened = rustia_conformance::aot_coverage::measure(repo.path(), true).unwrap();
+    assert_eq!(original.detail, weakened.detail);
+    for mode in ["default", "reachability-exact"] {
+        for lane in ["off", "enabled"] {
+            let entry = format!("execution\t{mode}\tcase.harness\t{lane}\t");
+            for body in ["initializer", "0"] {
+                assert!(original.detail.contains(&format!(
+                    "{entry}Harness\t\"@rustia/conformance-prelude\"\t{body}\t0\t1\n"
+                )));
+            }
+            assert!(original.detail.contains(&format!(
+                "{entry}RuntimeSupplied\t\"@rustia/conformance-prelude\"\tinitializer\t0\t1\n"
+            )));
+            assert!(original.detail.contains(&format!("{entry}Packaged\t")));
+        }
+        assert!(original
+            .summary
+            .contains(&format!("harness-initializers\t{mode}\t1\n")));
+        assert!(original
+            .summary
+            .contains(&format!("packaged-initializers\t{mode}\t1\n")));
+        let prefix = format!("input-sha256\t{mode}\t");
+        let digest = |report: &str| {
+            report
+                .lines()
+                .find(|row| row.starts_with(&prefix))
+                .unwrap()
+                .to_owned()
+        };
+        assert_ne!(digest(&original.summary), digest(&weakened.summary));
+    }
+}
