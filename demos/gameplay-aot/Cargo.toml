@@ -27,6 +27,11 @@ root = "counter"
 entry = "round.luau"
 mode = "strict-chunk"
 
+[package.metadata.rustia.bundles.closures]
+root = "counter"
+entry = "closures.luau"
+mode = "strict-chunk"
+
 [features]
 aot-evidence = ["rustia/aot-evidence"]
 native-dev = ["dep:libloading", "dep:rustia-build", "rustia-build/dev-native", "dep:tempfile"]

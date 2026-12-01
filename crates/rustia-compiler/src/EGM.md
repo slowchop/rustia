@@ -28,7 +28,7 @@ The [compiled-call backend](compiled_call.rs) emits a self-contained arithmetic 
 
 [aot_inventory.rs](aot_inventory.rs) enumerates the initializer and every nested prototype in final bytecode order for build and conformance reports. A body's index and instruction PCs refer to the supplied compilation mode.
 
-[generated_chunk.rs](generated_chunk.rs) emits a Rust entry for a whole initializer or prototype. Generated blocks branch directly on Luau truthiness and numeric loop decisions. Fixed calls and guest metamethods resume at the original next PC. Every instruction charges a checkpoint before its effects. The compiler reports each unsupported PC to the build helper, which decides whether to use bytecode or reject the bundle.
+[generated_chunk.rs](generated_chunk.rs) emits a Rust entry for a whole initializer or prototype. Generated blocks branch directly on Luau truthiness and numeric loop decisions. Call sites use the runtime callee and support fixed and variable argument and result windows. Captured locals and upvalues, method lookups and suspended argument expansion use the VM frame. Every instruction charges a checkpoint before its effects. The compiler reports each unsupported PC to the build helper, which decides whether to use bytecode or reject the bundle.
 
 - Source lines for calls follow the callee end or method name. Indexed stores retain the target location across RHS evaluation. Iterator callback lines identify the loop header.
 - [repeat_condition.rs](./repeat_condition.rs) validates skipped bindings using the default Luau 0.709 compiler rules. A direct reference in `until` is checked lexically. A nested function contributes its surviving captures. Captured folded values reach the condition even on a jump over their declarations.
