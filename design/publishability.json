@@ -79,7 +79,7 @@
       "publish": false,
       "role": "public-rustia-crate",
       "package_file_audit": {
-        "file_count": 54,
+        "file_count": 56,
         "forbidden_path_violations": 0
       },
       "internal_dependencies": [],
@@ -98,7 +98,7 @@
       "publish": false,
       "role": "public-rustia-crate",
       "package_file_audit": {
-        "file_count": 39,
+        "file_count": 40,
         "forbidden_path_violations": 0
       },
       "internal_dependencies": [
@@ -137,7 +137,7 @@
       "publish": false,
       "role": "public-rustia-crate",
       "package_file_audit": {
-        "file_count": 17,
+        "file_count": 19,
         "forbidden_path_violations": 0
       },
       "internal_dependencies": [
@@ -181,7 +181,7 @@
       "publish": false,
       "role": "public-rustia-crate",
       "package_file_audit": {
-        "file_count": 89,
+        "file_count": 90,
         "forbidden_path_violations": 0
       },
       "internal_dependencies": [
@@ -254,7 +254,7 @@
       "publish": false,
       "role": "public-rustia-crate",
       "package_file_audit": {
-        "file_count": 764,
+        "file_count": 766,
         "forbidden_path_violations": 0
       },
       "internal_dependencies": [
