@@ -326,16 +326,22 @@ fn check(repo: &Path, case: &Case<'_>, artifact: &Artifact, mode: &str) -> Resul
             "differential mismatch: reference {expected:?}; generated {actual:?}"
         )));
     }
-    let paths = actual
-        .0
-        .entered
-        .iter()
-        .filter(|b| b.origin == AotCodeOrigin::Packaged && b.module == case.path)
-        .map(|b| b.prototype.map_or_else(|| "main".into(), |i| i.to_string()))
-        .collect::<Vec<_>>()
-        .join(",");
+    let paths = |outcome: &Outcome| {
+        outcome
+            .entered
+            .iter()
+            .filter(|body| body.origin == AotCodeOrigin::Packaged && body.module == case.path)
+            .map(|body| {
+                body.prototype
+                    .map_or_else(|| "main".into(), |i| i.to_string())
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let expected_paths = paths(&expected.0);
+    let executed_paths = paths(&actual.0);
     Ok(format!(
-        "{}\tpaths={paths}\tinstalled={}\texecuted={}\truntime-supplied={}",
+        "{}\texpected-paths={expected_paths}\texecuted-paths={executed_paths}\tinstalled={}\texecuted={}\truntime-supplied={}",
         if actual.0.values.is_err() {
             "expected-runtime-error"
         } else {

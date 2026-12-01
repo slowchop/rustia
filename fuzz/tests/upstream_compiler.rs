@@ -144,6 +144,45 @@ fn return_values_preserve_arity_types_and_bytes() {
 }
 
 #[test]
+fn whole_chunk_fixture_has_the_same_returns_and_effects_on_pinned_luau() {
+    // The Cargo game's strict bundle compiles these exact bytes. Its differential
+    // check exercises the same three entries and the returned callback.
+    let source = include_str!("../../demos/gameplay-aot/counter/round.luau");
+    for level in [1, 2] {
+        let lua = mlua::Lua::new();
+        lua.set_compiler(mlua::Compiler::new().set_optimization_level(level));
+        lua.globals().set("initial_score", 10).unwrap();
+        let function = lua.load(source).into_function().unwrap();
+        for count in 0..3 {
+            lua.globals().set("result_count", count).unwrap();
+            let result: mlua::MultiValue = function.call(()).unwrap();
+            match count {
+                0 => assert!(result.is_empty()),
+                1 => {
+                    assert_eq!(result.len(), 1);
+                    assert!(result[0].is_nil());
+                }
+                _ => {
+                    assert_eq!(result.len(), 3);
+                    assert_eq!(result[0].as_integer(), Some(22));
+                    assert!(result[2].is_nil());
+                    let award = result[1].as_function().unwrap();
+                    let read_score = lua
+                        .load("return getfenv(...).round_score")
+                        .into_function()
+                        .unwrap();
+                    assert_eq!(read_score.call::<i64>(award.clone()).unwrap(), 22);
+                    let values: mlua::MultiValue = award.call(-3).unwrap();
+                    assert_eq!(values.len(), 2);
+                    assert_eq!(values[0].as_integer(), Some(0));
+                    assert!(values[1].is_nil());
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn equivalent_closure_identity_depends_on_the_engine() {
     // Luau documents closure caching as optional. A saved reference stays
     // identical to itself in both engines; repeated evaluations can differ.

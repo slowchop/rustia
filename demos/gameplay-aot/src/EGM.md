@@ -2,7 +2,7 @@
 
 [chunk_main.rs](chunk_main.rs) runs the strict round bundle, exercises its returned function and checks result arity. Its differential test runs the same installed code with generated execution enabled and disabled.
 
-[modules_main.rs](modules_main.rs) selects a different declared module in two VMs and tests runtime fallback, cached exports, yielding, cycles and retry.
+[modules_main.rs](modules_main.rs) selects a different declared module in two VMs and checks runtime-source calls into packaged code, cached exports, yielding, cancelled owners, cycles and failed-import retry. A fresh evidence window observes the suspended importer and module resuming.
 
 The `aot-evidence` controls in [tests.rs](tests.rs) check engine entries for both the counter and the real host-calling combat tick.
 
