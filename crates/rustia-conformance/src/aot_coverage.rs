@@ -22,6 +22,7 @@ const PRELUDE: &str = "@rustia/conformance-prelude";
 struct ModeTotals {
     opcodes: Vec<usize>,
     initializers: usize,
+    harness_initializers: usize,
     prototypes: usize,
     uncalled: usize,
     dynamic_cases: usize,
@@ -35,9 +36,10 @@ pub fn measure(repo: &Path, detailed: bool) -> Result<Coverage> {
     let refs = load_ref_catalog(repo)?;
     let manifest = load_manifest_text(repo)?;
     let cases = parse_manifest_cases(&manifest)?;
+    let manifest_digest = ContentDigest::of_bytes(manifest.as_bytes());
     let mut coverage = Coverage {
         summary: format!(
-            "format\trustia-aot-corpus-v1\nharness-limitedstack\t{}\n",
+            "format\trustia-aot-corpus-v2\nharness-limitedstack\t{}\n",
             super::luau_conformance_limited_stack()
         ),
         detail: String::new(),
@@ -53,10 +55,11 @@ pub fn measure(repo: &Path, detailed: bool) -> Result<Coverage> {
         let mut totals = ModeTotals {
             opcodes: vec![0; Opcode::ALL.len()],
             initializers: 0,
+            harness_initializers: 0,
             prototypes: 0,
             uncalled: 0,
             dynamic_cases: 0,
-            inputs: String::new(),
+            inputs: format!("manifest\t{manifest_digest}\n"),
         };
         for case in &cases {
             case.validate_metadata(&refs)?;
@@ -109,6 +112,12 @@ pub fn measure(repo: &Path, detailed: bool) -> Result<Coverage> {
             coverage.summary,
             "packaged-initializers\t{mode}\t{}",
             totals.initializers
+        )
+        .unwrap();
+        writeln!(
+            coverage.summary,
+            "harness-initializers\t{mode}\t{}",
+            totals.harness_initializers
         )
         .unwrap();
         writeln!(
@@ -224,6 +233,21 @@ fn classify(
             case.id
         )));
     }
+    if prelude.is_some() {
+        for evidence in [off, enabled] {
+            if !evidence.bodies().keys().any(|body| {
+                body.origin == AotCodeOrigin::Packaged
+                    && body.module == PRELUDE
+                    && body.prototype.is_none()
+            }) {
+                return Err(Error::new(format!(
+                    "{}: missing harness initializer execution evidence",
+                    case.id
+                )));
+            }
+        }
+        totals.harness_initializers += 1;
+    }
     totals.initializers += 1;
     totals.prototypes += program.functions.len();
     totals.dynamic_cases += usize::from(
@@ -258,9 +282,13 @@ fn classify(
             for (body, counts) in evidence.bodies() {
                 writeln!(
                     detail,
-                    "execution\t{mode}\t{}\t{lane}\t{:?}\t{:?}\t{}\t{}\t{}",
+                    "execution\t{mode}\t{}\t{lane}\t{}\t{:?}\t{}\t{}\t{}",
                     case.id,
-                    body.origin,
+                    match body.origin {
+                        AotCodeOrigin::Packaged if body.module == PRELUDE => "Harness",
+                        AotCodeOrigin::Packaged => "Packaged",
+                        AotCodeOrigin::RuntimeSupplied => "RuntimeSupplied",
+                    },
                     body.module,
                     body_id(body.prototype.map(|i| i as usize)),
                     counts.generated,
@@ -270,9 +298,14 @@ fn classify(
             }
         }
     }
-    // Code compiled for the conformance prelude carries its own package identity;
-    // a user-selected chunk name in loadstring can never impersonate that origin.
-    let strict = enabled.require_packaged_aot().is_ok();
+    // The fixture initializer was observed above. Every packaged guest entry,
+    // including imports, must have run generated code. The host-injected prelude
+    // has a reserved packaged key that a guest-assigned chunk name cannot forge.
+    let strict = enabled.bodies().iter().all(|(body, counts)| {
+        body.origin != AotCodeOrigin::Packaged
+            || body.module == PRELUDE
+            || (counts.generated > 0 && counts.interpreted == 0)
+    });
     if candidate.policy_error {
         return Ok(if strict {
             "strict-pass/host-policy"
@@ -306,11 +339,11 @@ fn observe(
     mode: AotExecutionMode,
 ) -> Result<Observation> {
     let mut vm = fixture_vm(case.profile, case.path);
+    vm.start_aot_evidence(mode);
     if let Some(prelude) = prelude {
         vm.run(prelude)
             .map_err(|e| Error::new(format!("{}: fixture prelude: {e}", case.id)))?;
     }
-    vm.start_aot_evidence(mode);
     let output = execute_fixture(&mut vm, program);
     let receipt = vm
         .take_aot_evidence()

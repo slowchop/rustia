@@ -127,16 +127,22 @@ fn require_passes_nested_referrers_and_caches_empty_results() {
             "outer" => Ok(ModuleSource::with_source_name(
                 "outer-id",
                 "modules/outer.luau",
-                r#"
-                    require("empty")
-                    require("empty")
+                r##"
+                    for _ = 1, 2 do
+                        assert(select("#", require("empty")) == 0)
+                        assert(select("#", require("nil")) == 1)
+                    end
                     return 42
-                "#,
+                "##,
             )),
             "empty" => Ok(ModuleSource::with_source_name(
                 "empty-id",
                 "modules/empty.luau",
                 "_G.empty_runs = (_G.empty_runs or 0) + 1",
+            )),
+            "nil" => Ok(ModuleSource::new(
+                "nil-id",
+                "_G.nil_runs = (_G.nil_runs or 0) + 1; return nil",
             )),
             _ => Err(rustia::Error::embed(format!("unknown module {requested}"))),
         }
@@ -147,18 +153,21 @@ fn require_passes_nested_referrers_and_caches_empty_results() {
         .expect("deterministic resolver");
 
     let result: OwnedTable = vm
-        .load(r#"return { value = require("outer"), runs = empty_runs }"#)
+        .load(r#"return { value = require("outer"), runs = empty_runs, nil_runs = nil_runs }"#)
         .source_name("entry.luau")
         .eval()
         .expect("nested modules");
     assert_eq!(result.get_string_as::<f64>("value").unwrap(), Some(42.0));
     assert_eq!(result.get_string_as::<f64>("runs").unwrap(), Some(1.0));
+    assert_eq!(result.get_string_as::<f64>("nil_runs").unwrap(), Some(1.0));
     assert_eq!(
         calls.lock().unwrap().as_slice(),
         [
             ("outer".to_owned(), Some("entry.luau".to_owned())),
             ("empty".to_owned(), Some("modules/outer.luau".to_owned())),
+            ("nil".to_owned(), Some("modules/outer.luau".to_owned())),
             ("empty".to_owned(), Some("modules/outer.luau".to_owned())),
+            ("nil".to_owned(), Some("modules/outer.luau".to_owned())),
         ]
     );
 }

@@ -14,7 +14,7 @@
     "canonical_facts": {
       "luau_target": "Luau 0.709, standalone surface",
       "conformance": {
-        "fixtures": 736,
+        "fixtures": 737,
         "refs": 526,
         "pending": 0
       },
