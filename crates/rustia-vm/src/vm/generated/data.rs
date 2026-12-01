@@ -50,13 +50,13 @@ impl GeneratedFrame<'_, '_> {
         let object = get_register(self.registers, object)?;
         let key =
             self.vm
-                .load_table_key(self.program, Some(self.id), ins, object, self.registers)?;
+                .load_table_key(self.program, self.program_id, ins, object, self.registers)?;
         self.read_index(dst, object, key)
     }
     fn read_index(&mut self, dst: u8, object: Value, key: Value) -> Result<bool> {
         let step = self.vm.get_index_value_with_inline_cache_step(
             self.program,
-            Some(self.id),
+            self.program_id,
             self.context.prototype,
             self.pc,
             object,
@@ -86,15 +86,15 @@ impl GeneratedFrame<'_, '_> {
             Some(get_register(self.registers, key_register)?)
         };
         let value = get_register(self.registers, value)?;
-        let key = self
-            .vm
-            .store_table_key(self.program, Some(self.id), index, object, preloaded)?;
+        let key =
+            self.vm
+                .store_table_key(self.program, self.program_id, index, object, preloaded)?;
         self.write_index(object, key, value)
     }
     fn write_index(&mut self, object: Value, key: Value, value: Value) -> Result<bool> {
         let step = self.vm.set_index_value_with_inline_cache_step(
             self.program,
-            Some(self.id),
+            self.program_id,
             self.context.prototype,
             self.pc,
             object,

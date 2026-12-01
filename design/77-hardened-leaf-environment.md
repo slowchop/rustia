@@ -123,6 +123,13 @@ let receipt = vm.invoke_entry_into::<i32>(
 )?;
 ```
 
+With the `aot` feature, `bundle.stateless_entry()?` creates the same reusable
+`CompiledEntry` from a Cargo bundle. Rustia checks its packaged bytecode with
+the stateless validator. A build-generated body runs at the corresponding
+instruction checkpoints with the invocation's fuel, heap quota, restricted
+globals and staged records. The VM borrows the entry anew in each decision,
+including after an error and reset. [Downstream policy tests](../demos/gameplay-aot/tests/execution_policies.rs)
+
 A `CompiledEntry` cannot contain nested function prototypes or captured
 upvalues. Inputs and authoritative state therefore cross through the typed host
 context, while effects and slot writes remain inside the existing bounded,

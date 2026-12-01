@@ -51,6 +51,21 @@ root = "counter"
 entry = "library.luau"
 mode = "strict-chunk"
 
+[package.metadata.rustia.bundles.policy]
+root = "counter"
+entry = "policy.luau"
+mode = "strict-chunk"
+
+[package.metadata.rustia.bundles.decision]
+root = "counter"
+entry = "decision.luau"
+mode = "strict-chunk"
+
+[package.metadata.rustia.bundles.global_write]
+root = "counter"
+entry = "global_write.luau"
+mode = "strict-chunk"
+
 [package.metadata.rustia.bundles.zones]
 root = "modules"
 entry = "router/entry.luau"
