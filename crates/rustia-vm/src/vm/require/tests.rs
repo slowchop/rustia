@@ -181,7 +181,7 @@ fn hard_error_unwind_releases_all_pending_require_frames() {
     let result = vm.propagate_coroutine_error(
         vec![
             CoroutineFrame::Require(inner),
-            CoroutineFrame::PCall,
+            CoroutineFrame::PCall { native: false },
             CoroutineFrame::Require(outer),
         ],
         Error::new(ErrorKind::FuelExhausted { limit: 10 }),
@@ -272,7 +272,8 @@ fn collection_releases_abandoned_loads_while_other_frames_are_active() {
     let mut vm = Vm::new(Profile::ReproducibleStandard);
     let owner = vm.heap.alloc_userdata(None).unwrap();
     pending(&mut vm, "abandoned", Some(owner));
-    vm.active_coroutine_frames.push(vec![CoroutineFrame::PCall]);
+    vm.active_coroutine_frames
+        .push(vec![CoroutineFrame::PCall { native: false }]);
     vm.mark_control_memory_dirty();
     vm.collect_heap_and_programs(&[]);
     assert!(!vm.heap.has_userdata(owner));
@@ -309,7 +310,7 @@ fn module_request(
     let frame = pending(vm, identity, None);
     let mut callers = vec![CoroutineFrame::Require(frame)];
     if protected {
-        callers.push(CoroutineFrame::PCall);
+        callers.push(CoroutineFrame::PCall { native: false });
     }
     DeferredBytecodeCall {
         callee: Value::function(function),
@@ -432,6 +433,7 @@ fn deferred_protected_module_suspension_rebases_its_error_handler_traceback() {
     request
         .callers
         .push(CoroutineFrame::XPCall(SuspendedXPCallFrame {
+            native: false,
             program_id: request.fallback_program,
             handler,
             depth: 0,

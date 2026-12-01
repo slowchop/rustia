@@ -1,5 +1,6 @@
 //! Explicit transfers between bytecode functions used by expanded arguments.
 //! A saved caller carries the same complete state as a suspended coroutine.
+use super::native_depth::SavedNativeCalls;
 use super::*;
 
 enum DriverExit {
@@ -48,19 +49,14 @@ impl Vm {
         self.active_coroutine_frames.push(Vec::new());
         self.mark_control_memory_dirty();
         let mut flow = initial;
+        let mut saved = SavedNativeCalls::default();
         let result = loop {
-            let non_yieldable_base = self.non_yieldable_depth;
-            let step = self.drive_bytecode_calls(flow, pending_slot, fuel);
-            self.non_yieldable_depth = non_yieldable_base;
+            let step = self.drive_bytecode_calls(flow, pending_slot, &mut saved, fuel);
             match step {
                 Ok(DriverExit::Complete(completed)) => break Ok(completed),
                 Err(error) => break Err(error),
                 Ok(DriverExit::Host(request)) => {
-                    self.non_yieldable_depth = self
-                        .non_yieldable_depth
-                        .saturating_add(self.native_boundary_depth(pending_slot));
-                    flow = self.dispatch_transferred_host(request, fuel);
-                    self.non_yieldable_depth = non_yieldable_base;
+                    flow = saved.run(self, |vm| vm.dispatch_transferred_host(request, fuel));
                 }
             }
         };
@@ -84,6 +80,7 @@ impl Vm {
         &mut self,
         mut flow: VmFlowResult<ReturnValues>,
         pending_slot: usize,
+        saved: &mut SavedNativeCalls,
         fuel: &mut Execution<'_>,
     ) -> Result<DriverExit> {
         loop {
@@ -104,7 +101,10 @@ impl Vm {
                         self.release_require_frames(&callers);
                         return Err(Error::new(ErrorKind::OutOfMemory).without_source_location());
                     }
-                    self.active_coroutine_frames[pending_slot].extend(callers.into_iter().rev());
+                    for frame in callers.into_iter().rev() {
+                        saved.push(&frame);
+                        self.active_coroutine_frames[pending_slot].push(frame);
+                    }
                     self.mark_control_memory_dirty();
                     if matches!(
                         callee
@@ -121,46 +121,39 @@ impl Vm {
                             callers: Vec::new(),
                         }));
                     }
-                    let non_yieldable_base = self.non_yieldable_depth;
-                    // Pending native frames may have just been added this step.
-                    self.non_yieldable_depth = self
-                        .non_yieldable_depth
-                        .saturating_add(self.native_boundary_depth(pending_slot));
-                    flow = self.enter_deferred_bytecode_call(
-                        fallback_program,
-                        callee,
-                        args,
-                        depth,
-                        call_site,
-                        fuel,
-                    );
-                    self.non_yieldable_depth = non_yieldable_base;
+                    flow = saved.run(self, |vm| {
+                        vm.enter_deferred_bytecode_call(
+                            fallback_program,
+                            callee,
+                            args,
+                            depth,
+                            call_site,
+                            fuel,
+                        )
+                    });
                 }
                 Ok(VmFlow::Return(results)) => {
                     let Some(frame) = self.active_coroutine_frames[pending_slot].pop() else {
                         return Ok(DriverExit::Complete(VmFlow::Return(results)));
                     };
+                    saved.pop(&frame);
                     self.mark_control_memory_dirty();
-                    let non_yieldable_base = self.non_yieldable_depth;
-                    self.non_yieldable_depth = self
-                        .non_yieldable_depth
-                        .saturating_add(self.native_boundary_depth(pending_slot));
-                    flow = match frame {
+                    flow = saved.run(self, |vm| match frame {
                         CoroutineFrame::Bytecode(frame) => {
                             // Only a bytecode continuation owns a saved call header.
-                            self.call_stack.pop();
-                            self.resume_deferred_bytecode_frame(
+                            vm.call_stack.pop();
+                            vm.resume_deferred_bytecode_frame(
                                 frame.into_inner(),
                                 results.into_vec(),
                                 None,
                                 fuel,
                             )
                         }
-                        CoroutineFrame::Native(frame) => self.complete_native_frame(frame, results),
-                        CoroutineFrame::Require(frame) => self
+                        CoroutineFrame::Native(frame) => vm.complete_native_frame(frame, results),
+                        CoroutineFrame::Require(frame) => vm
                             .finish_required_module(frame, results.into_vec())
                             .map(|results| VmFlow::Return(results.into())),
-                        CoroutineFrame::PCall | CoroutineFrame::XPCall(_) => {
+                        CoroutineFrame::PCall { .. } | CoroutineFrame::XPCall(_) => {
                             let mut protected = Vec::new();
                             protected
                                 .try_reserve_exact(results.len() + 1)
@@ -171,8 +164,7 @@ impl Vm {
                             protected.extend(results);
                             Ok(VmFlow::Return(protected.into()))
                         }
-                    };
-                    self.non_yieldable_depth = non_yieldable_base;
+                    });
                 }
                 Ok(VmFlow::Yield(mut suspension)) => {
                     if let Some(boundary) = self.active_coroutine_frames[pending_slot]
@@ -187,9 +179,11 @@ impl Vm {
                         };
                         let callback_stack_base = frame.frame().callback_stack_base;
                         while self.active_coroutine_frames[pending_slot].len() > boundary {
-                            if let Some(CoroutineFrame::Require(frame)) =
-                                self.active_coroutine_frames[pending_slot].pop()
-                            {
+                            let frame = self.active_coroutine_frames[pending_slot]
+                                .pop()
+                                .expect("native boundary exists");
+                            saved.pop(&frame);
+                            if let CoroutineFrame::Require(frame) = frame {
                                 self.release_module_load(&frame);
                             }
                         }
@@ -206,8 +200,13 @@ impl Vm {
                     while let Some(mut frame) = pending.pop() {
                         // A real suspension discards the active call headers.
                         // The handler will resume in a fresh coroutine stack.
-                        if let CoroutineFrame::XPCall(frame) = &mut frame {
-                            frame.traceback_base = 0;
+                        match &mut frame {
+                            CoroutineFrame::PCall { native } => *native = false,
+                            CoroutineFrame::XPCall(frame) => {
+                                frame.traceback_base = 0;
+                                frame.native = false;
+                            }
+                            _ => {}
                         }
                         suspension.frames.push(frame);
                     }
@@ -220,15 +219,12 @@ impl Vm {
                     let Some(frame) = self.active_coroutine_frames[pending_slot].pop() else {
                         return Err(error);
                     };
+                    saved.pop(&frame);
                     self.mark_control_memory_dirty();
-                    let non_yieldable_base = self.non_yieldable_depth;
-                    self.non_yieldable_depth = self
-                        .non_yieldable_depth
-                        .saturating_add(self.native_boundary_depth(pending_slot));
-                    flow = match frame {
+                    flow = saved.run(self, |vm| match frame {
                         CoroutineFrame::Bytecode(frame) => {
-                            self.call_stack.pop();
-                            self.resume_deferred_bytecode_frame(
+                            vm.call_stack.pop();
+                            vm.resume_deferred_bytecode_frame(
                                 frame.into_inner(),
                                 Vec::new(),
                                 Some(error),
@@ -237,30 +233,22 @@ impl Vm {
                         }
                         CoroutineFrame::Native(_) => Err(error),
                         CoroutineFrame::Require(frame) => {
-                            self.release_module_load(&frame);
+                            vm.release_module_load(&frame);
                             Err(error)
                         }
-                        CoroutineFrame::PCall => {
-                            self.last_error_traceback = None;
-                            self.mark_control_memory_dirty();
-                            let error = self.error_object(error);
+                        CoroutineFrame::PCall { .. } => {
+                            vm.last_error_traceback = None;
+                            vm.mark_control_memory_dirty();
+                            let error = vm.error_object(error);
                             Ok(VmFlow::Return(vec![Value::boolean(false), error].into()))
                         }
-                        CoroutineFrame::XPCall(frame) => self
+                        CoroutineFrame::XPCall(frame) => vm
                             .resume_xpcall_error_handler(frame, error, fuel)
                             .map(|results| VmFlow::Return(results.into())),
-                    };
-                    self.non_yieldable_depth = non_yieldable_base;
+                    });
                 }
             }
         }
-    }
-
-    fn native_boundary_depth(&self, pending_slot: usize) -> usize {
-        self.active_coroutine_frames[pending_slot]
-            .iter()
-            .filter(|frame| matches!(frame, CoroutineFrame::Native(_)))
-            .count()
     }
 
     /// Uncatchable errors bypass ordinary continuation resumption, but they
@@ -811,7 +799,7 @@ mod tests {
             vm.retain_dynamic_program_ref_with_roots(
                 &program,
                 vec![value],
-                vec![CoroutineFrame::PCall]
+                vec![CoroutineFrame::PCall { native: false }]
             )
             .unwrap_err()
             .kind,
