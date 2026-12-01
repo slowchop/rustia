@@ -12,12 +12,14 @@ import sys
 import tempfile
 
 
-def cargo_tools(repo, scratch):
+def cargo_tools(repo, scratch, profile):
     target = scratch / "target"
     env = dict(os.environ, CARGO_TARGET_DIR=str(target), CARGO_PROFILE_DEV_OPT_LEVEL="1",
                CARGO_PROFILE_DEV_DEBUG="0", CARGO_INCREMENTAL="0")
     args = ["cargo", "build", "--locked", "-p", "rustia-conformance", "--lib", "--bin",
             "rustia-emit-corpus", "--features", "compiled-corpus", "--message-format=json-render-diagnostics"]
+    if profile == "release":
+        args.append("--release")
     build = subprocess.run(args, cwd=repo, env=env, stdout=subprocess.PIPE, text=True, check=True)
     emitter = library = None
     for line in build.stdout.splitlines():
@@ -33,10 +35,11 @@ def cargo_tools(repo, scratch):
     return emitter, library, env
 
 
-def summarize(repo, scratch, modes, ids, shards, selected):
+def summarize(repo, scratch, modes, ids, shards, selected, profile):
     manifest = (repo / "conformance/MANIFEST.tsv").read_bytes()
     all_rows = [line.split("\t") for line in manifest.decode().splitlines() if line and not line.startswith("#")]
     report = {
+        "profile": profile,
         "manifest_sha256": hashlib.sha256(manifest).hexdigest(),
         "manifest_rows": len(all_rows),
         "by_oracle": dict(Counter(row[4] for row in all_rows)),
@@ -79,6 +82,7 @@ def summarize(repo, scratch, modes, ids, shards, selected):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scratch", type=Path, help="defaults to compiled-corpus under CARGO_TARGET_DIR")
+    parser.add_argument("--profile", choices=["canonical", "release"], default="canonical", help="release uses the upstream harness without its limited-stack flag")
     parser.add_argument("--shards", type=int, default=64)
     parser.add_argument("--shard", type=int, action="append")
     parser.add_argument("--jobs", type=int, default=1)
@@ -93,8 +97,9 @@ def main():
     repo = Path(__file__).resolve().parents[1]
     scratch = (args.scratch or Path(os.environ.get("CARGO_TARGET_DIR", repo / "target")) / "compiled-corpus").resolve()
     scratch.mkdir(parents=True, exist_ok=True)
-    emitter, library, env = cargo_tools(repo, scratch)
+    emitter, library, env = cargo_tools(repo, scratch, args.profile)
     deps = emitter.parent / "deps"
+    codegen = ["-Copt-level=2"] if args.profile == "release" else []
 
     def run(job):
         mode, index = job
@@ -107,7 +112,7 @@ def main():
                 [emitter, repo, directory, mode, str(index), str(args.shards)],
                 [env.get("RUSTC", "rustc"), "--edition=2021", "--crate-name", "compiled_shard",
                  directory / "shard.rs", "--extern", f"rustia_conformance={library}", "-L",
-                 f"dependency={deps}", "-Cdebuginfo=0", "-o", binary],
+                 f"dependency={deps}", "-Cdebuginfo=0", *codegen, "-o", binary],
                 [binary, repo] + ([args.case] if args.case else []),
             ]
             for command in commands:
@@ -125,7 +130,7 @@ def main():
     jobs = ((mode, index) for mode in modes for index in ids)
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
         results = list(pool.map(run, jobs))
-    complete = summarize(repo, scratch, modes, ids, args.shards, args.case)
+    complete = summarize(repo, scratch, modes, ids, args.shards, args.case, args.profile)
     print(f"Coverage report: {scratch / 'summary.json'}", flush=True)
     return 0 if all(results) and complete else 1
 

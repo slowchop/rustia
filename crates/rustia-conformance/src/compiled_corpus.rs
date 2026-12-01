@@ -115,7 +115,8 @@ pub fn emit(repo: &Path, out: &Path, mode: &str, shard: usize, count: usize) -> 
                 ("None".into(), "None".into(), format!("Some({e:?})"))
             }
             Ok(program) => {
-                let guest = freeze(&program, out, &format!("f{i}"), &mut src)?;
+                let guest = freeze(&program, out, &format!("f{i}"), &mut src)
+                    .map_err(|e| Error::new(format!("{} ({mode}): {e}", case.id)))?;
                 let prelude = if let Some(p) = conformance_prelude(case.path).map_err(Error::new)? {
                     let bytes = bundled_program::encode(&p).map_err(Error::new)?;
                     let desc = match shared_preludes.get(&bytes) {
