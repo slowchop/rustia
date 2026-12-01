@@ -614,7 +614,7 @@
       "version": "0.0.1",
       "manifest": "crates/rustia-compiler/Cargo.toml",
       "publish": false,
-      "file_count": 44,
+      "file_count": 45,
       "files": [
         ".cargo_vcs_info.json",
         "Cargo.lock",
@@ -639,6 +639,7 @@
         "src/hosted_rust.rs",
         "src/lib.rs",
         "src/o2.rs",
+        "src/package_requires.rs",
         "src/repeat_condition.rs",
         "src/source_bundle.rs",
         "src/stateless_helper.rs",
@@ -1499,7 +1500,7 @@
       "version": "0.0.1",
       "manifest": "crates/rustia-vm/Cargo.toml",
       "publish": false,
-      "file_count": 62,
+      "file_count": 63,
       "files": [
         ".cargo_vcs_info.json",
         "Cargo.lock",
@@ -1553,6 +1554,7 @@
         "src/vm/import_continuations.rs",
         "src/vm/native_completion_tests.rs",
         "src/vm/native_continuations.rs",
+        "src/vm/native_depth.rs",
         "src/vm/program_entry.rs",
         "src/vm/program_entry_tests.rs",
         "src/vm/require/tests.rs",
