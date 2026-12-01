@@ -1,0 +1,82 @@
+{
+  "date": "2026-12-01",
+  "source_commit": "49710e85b252cb488ea8a7ec5ac7cb3d7cc4e141",
+  "package": "demos/gameplay-aot",
+  "binary": "rustia-offline-match",
+  "build": "Rust 1.95.0, release, aot-evidence",
+  "edit": {
+    "module": "match/ranked.luau",
+    "original": "power * 2",
+    "rebuilt": "power * 3"
+  },
+  "stdout": {
+    "stock": "ranked=6,14 hits=[6, 8] casual=3,7 hits=[3, 4]",
+    "rebuilt": "ranked=9,21 hits=[9, 12] casual=3,7 hits=[3, 4]"
+  },
+  "execution_checks": [
+    "For each VM, startup entered packaged entry.luau, combat.luau and its selected rules module.",
+    "On each turn, advance, tick and damage entered generated code. Each evidence window rejected any packaged interpreter entry.",
+    "The sum of damage delivered to each Rust host equaled its VM's accumulated score."
+  ],
+  "package_check": "Each delivered stock or rebuilt directory contained one executable. Its bytes contained none of the four complete Luau input files or the rebuilt ranked file. SHA-256 covers the game executable or Wasm module before mobile app packaging.",
+  "artifact_sha256": {
+    "aarch64-apple-darwin": {
+      "stock": "61d98c627e5587a3555db4c47c51a5a079f8de7152bceacf6a93ecb734a368f2",
+      "rebuilt": "f8823389983ca291be12a09cd863a285aab9d95e4e6aa279ac095051fc38d90d"
+    },
+    "aarch64-apple-ios-sim": {
+      "stock": "86b41d90715472da267a98b0b3c3a08779e1c86bc859a59fe73ed276fa7ef591",
+      "rebuilt": "f8e903d685a7a891e9d5dca44fd150f94b4832e09a67b727578c0a1c54dff7ed"
+    },
+    "aarch64-linux-android": {
+      "stock": "0cb69141de903c870b7e4466916bb84da1252e927d23cd9613b1fff9ab911815",
+      "rebuilt": "0f8c180f5c1063b001bab57bb932857893fba0b040df516ebf009b2ff9be651d"
+    },
+    "wasm32-wasip1": {
+      "stock": "103498d92d49b89a7e8198048c1c98ebfa3fc77ba701414d392197d43b39b70c",
+      "rebuilt": "b50d8babb0d6746d0f7b4f1aebf5e41aeb15ffb54ee0d2ab698eb05b7d8cab6c"
+    },
+    "x86_64-apple-darwin": {
+      "stock": "198ed16d7634147dbbb2bebdae1fd157ba9c91bb35ae2b04cfee98a1b5427124",
+      "rebuilt": "08925f9ebef308ab8e533c175ef1f7c96043c37a6698bbd654c86590f1fff97e"
+    }
+  },
+  "executions": [
+    {
+      "target": "aarch64-apple-darwin",
+      "host": "macOS 26.6.2 on Arm64",
+      "execution": "Native executable",
+      "isolation": "Empty working directory and tool search path. The macOS sandbox denied network, access to the source, build and developer-tool directories, and execution of other programs."
+    },
+    {
+      "target": "x86_64-apple-darwin",
+      "host": "macOS 26.6.2 on Arm64",
+      "execution": "x86-64 executable under translation",
+      "isolation": "Same desktop sandbox as the Arm64 executable."
+    },
+    {
+      "target": "wasm32-wasip1",
+      "host": "Node.js 25.8.1 on Arm64 macOS",
+      "execution": "WASI Preview 1",
+      "isolation": "Empty WASI arguments, environment and preopened directory map."
+    },
+    {
+      "target": "wasm32-wasip1",
+      "host": "Headless Chromium 156.0.8078.4 on Arm64 macOS",
+      "execution": "WebAssembly.instantiate in an offline browser context",
+      "isolation": "The browser host implemented WASI environment, standard output/error and process exit. The game had no network or filesystem imports."
+    },
+    {
+      "target": "aarch64-apple-ios-sim",
+      "host": "iOS 26.4.1 Simulator on Arm64 macOS",
+      "execution": "Both signed simulator apps installed and launched",
+      "isolation": "App bundle checked for loose Luau files. No explicit simulator network block was verified."
+    },
+    {
+      "target": "aarch64-linux-android",
+      "host": "Android 15 API 35 Arm64 emulator on Arm64 macOS",
+      "execution": "Both signed test APKs installed and launched the game as an app child process",
+      "isolation": "APK checked for loose Luau files. App requested no internet permission. The game ran in the app's files directory with its environment cleared."
+    }
+  ]
+}
