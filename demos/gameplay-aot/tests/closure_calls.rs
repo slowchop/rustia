@@ -22,6 +22,8 @@ fn caller(vm: &mut Rustia, seed: i32) -> Result<Table> {
         "descend",
         "separate_cells",
         "bind_varargs",
+        "tail",
+        "tail_without_results",
     ];
     assert_eq!(closures.len(), names.len());
     for (name, value) in names.iter().zip(&closures) {
@@ -177,5 +179,56 @@ fn compiled_recursion_obeys_the_configured_guest_depth_limit() -> Result<()> {
         modes.push(observed);
     }
     assert_eq!(modes[0], modes[1]);
+    Ok(())
+}
+
+#[test]
+fn self_tail_calls_keep_all_guest_frames_and_charge_the_leaf_callback() -> Result<()> {
+    for mode in [AotExecutionMode::Enabled, AotExecutionMode::InterpreterOnly] {
+        let mut vm = RustiaBuilder::standard().recursion_limit(16).build()?;
+        let functions = scripts::CLOSURES.run(&mut vm)?;
+        let globals = vm.globals()?;
+        globals.set_live(&mut vm, "tail", &functions[10])?;
+        globals.set_live(&mut vm, "tail_without_results", &functions[11])?;
+        vm.start_aot_evidence(mode);
+        assert_eq!(
+            vm.eval::<i32>("return tail(14, function() return 1 end)")?,
+            1
+        );
+        let error = vm
+            .eval::<i32>("return tail(15, function() return 1 end)")
+            .unwrap_err();
+        assert!(error.to_string().contains("recursion limit"), "{error}");
+        vm.exec("tail_without_results(14, function() return 1 end)")?;
+        let zero_result_error = vm
+            .exec("tail_without_results(15, function() return 1 end)")
+            .unwrap_err();
+        assert!(
+            zero_result_error.to_string().contains("recursion limit"),
+            "{zero_result_error}"
+        );
+        vm.exec(
+            r#"
+            local function inspect()
+                for level = 2, 5 do assert(debug.info(level, "f") == tail) end
+                return debug.info(6, "f")
+            end
+            local function yielding()
+                for level = 2, 5 do assert(debug.info(level, "f") == tail) end
+                coroutine.yield("ready")
+                return "done"
+            end
+            assert(tail(3, inspect) == debug.info(1, "f"))
+            local co = coroutine.create(tail)
+            local started, ready = coroutine.resume(co, 3, yielding)
+            assert(started and ready == "ready")
+            local finished, result = coroutine.resume(co)
+            assert(finished and result == "done", tostring(result))
+        "#,
+        )?;
+        if mode == AotExecutionMode::Enabled {
+            vm.take_aot_evidence().unwrap().require_packaged_aot()?;
+        }
+    }
     Ok(())
 }

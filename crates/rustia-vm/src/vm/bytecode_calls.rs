@@ -614,7 +614,6 @@ impl Vm {
                 resume_results: results,
                 resume_error: error,
                 stackless_self_calls: frame.stackless_self_calls,
-                tail_call_count: frame.tail_call_count,
             }),
             fuel,
         )
@@ -633,7 +632,6 @@ impl Vm {
         pending_return_prefixes: Vec<Value>,
         continuation: BytecodeContinuation,
         stackless_self_calls: Vec<StacklessSelfCallFrame>,
-        tail_call_count: usize,
         mut request: DeferredBytecodeCall,
     ) -> VmFlowResult<ReturnValues> {
         self.mutate_last_call_stack_frame(|frame| {
@@ -663,7 +661,6 @@ impl Vm {
             pending_return_prefixes,
             continuation,
             stackless_self_calls,
-            tail_call_count,
             CoroutineYield {
                 yielded: Vec::new(),
                 frames: std::mem::take(&mut request.callers),
@@ -691,7 +688,6 @@ impl Vm {
         pending_return_prefixes: Vec<Value>,
         state: ExpandedCallState,
         stackless_self_calls: Vec<StacklessSelfCallFrame>,
-        tail_call_count: usize,
         callee: Value,
         args: Vec<Value>,
     ) -> VmFlowResult<ReturnValues> {
@@ -726,7 +722,6 @@ impl Vm {
             pending_return_prefixes,
             continuation: BytecodeContinuation::ExpandedCalls(state),
             stackless_self_calls,
-            tail_call_count,
         })?;
         let mut callers = Vec::new();
         callers
