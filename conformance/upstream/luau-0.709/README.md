@@ -7,6 +7,22 @@ Rustia targets [Luau 0.709](https://github.com/luau-lang/luau/tree/b968ef742741b
 All 49 scripts in [tests/conformance](tests/conformance) are copied verbatim and run through the Rustia
 conformance harness. [PROVENANCE.tsv](PROVENANCE.tsv) identifies the upstream test for each script.
 
+### Official runtime results
+
+The [execution receipt](oracle-results.tsv) lists each source digest, the C++ test case, its completed script runs in each upstream mode, and Rustia’s stored expectation. A completion means the official harness resumed the script, ran its host continuations, and checked the returned `"OK"`. The release interpreter completed 47 distinct scripts in 64 runs. With upstream code generation enabled, all 49 completed in 71 runs. The complete unfiltered C++ test executable passed all 235 cases in each mode on Arm64 macOS.
+
+`native.luau` and `native_types.luau` require a supported native code generator. Their interpreter-only C++ cases return before loading the scripts. The debugger case and the interrupt-inspection variant of `basic.luau` explicitly disable code generation even in the codegen run. Some vector, userdata and native cases rerun the script with several compiler settings. The receipt includes every completed subcase under its C++ case name.
+
+Use the release build of upstream commit `b968ef742741bb2b703afc3b3c53f06608c87481`, vector width 3, and a supported codegen host. The verifier checks the exact selectors from both provenance TSVs. It verifies the file bytes and the post-resume assertion on each selected script. The C++ harness applies its fixture settings over the flags-off baseline, including `LuauStacklessPcall` for Errors and PCall and explicit type instantiation syntax for its own test.
+
+```sh
+cmake -S "$LUAU_SOURCE" -B "$LUAU_BUILD" -DCMAKE_BUILD_TYPE=Release -DLUAU_BUILD_TESTS=ON
+cmake --build "$LUAU_BUILD" --target Luau.Conformance
+python3 tools/check-luau-conformance-oracle.py "$LUAU_BUILD/Luau.Conformance"
+```
+
+The C++ runs also exercise code outside the Luau scripts. Examples include debugger stepping, interrupt inspection, allocator blocking, C++ exception capture after the script returns, and upvalue inspection during a yield. Rustia runs the same script bytes with its own host setup. Its breakpoint and allocator-blocking shims are no-ops, and its CYield prelude supplies guest implementations of the C continuations. The upstream release build leaves `limitedstack` unset, exercising the release-only stack checks. Rustia’s normal debug harness sets it, and its release harness exercises those checks separately. The Rustia manifest checks an exact `string:OK` on 13 whole scripts and a successful run on 36. Its reduced fixtures have their own stored expectations. A reduced fixture’s C++ selector identifies its upstream source case. [Rustia harness coverage](../../COVERAGE.md)
+
 ## Parser tests
 
 The [case inventory](parser-cases.tsv) records every test declaration in the pinned

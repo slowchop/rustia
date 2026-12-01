@@ -6,6 +6,9 @@ This directory contains internal Node and shell tools for benchmark validation, 
 
 ## Interface
 
+- [check-luau-conformance-oracle.py](check-luau-conformance-oracle.py) runs the official Luau 0.709 C++ suites and exact provenance selectors, verifies the returned script sentinel and source bytes, and checks the 49-script receipt.
+- [check-compiled-corpus.py](check-compiled-corpus.py) builds production Rust entries in bounded shards, runs both optimizers against independent VM and manifest controls, and checks per-shard phases, positive opcode counts and negative controls. Its JSON receipt goes to stdout and scratch; [test-compiled-corpus.py](test-compiled-corpus.py) checks malformed, omitted and misplaced evidence in the quick stage.
+
 - Release preflight runs the upstream calls fixture with the optimized conformance binary, exercises the generated Cargo game's AOT controls and audits the opt-in evidence API in the native facade inventory.
 
 - [check-gameplay-aot.js](./check-gameplay-aot.js) rebuilds a changed Luau helper in an external Cargo game and runs the original and edited source-free packages. It also runs the compiled round initializer and its returned function from a separate executable and requires zero interpreter entries. The release stage runs the feature-gated VM admission tests and native developer integration tests. The facade inventory covers the gameplay feature on native and Wasm. The checks use the configured Cargo target directory and remove their temporary project.

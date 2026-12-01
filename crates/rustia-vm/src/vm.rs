@@ -4054,6 +4054,12 @@ impl Vm {
         self.run_with_execution(program, &mut execution)
     }
 
+    /// Run with the same default environment and cohort as `run`, retaining all results.
+    #[cfg(feature = "aot-evidence")]
+    pub fn run_evidence_values(&mut self, program: &Program) -> Result<Vec<Value>> {
+        self.run_installation_values_with_environment(program, Value::table(self.globals), 0)
+    }
+
     /// Runs a program with an explicitly selected lexical global environment.
     ///
     /// The caller must keep `environment` rooted for the complete call. This

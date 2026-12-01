@@ -19,7 +19,7 @@ Design specifications, canonical project state, structured evidence, and a gener
 - Numeric-index behavior and retained performance experiments: [95-numeric-index-contract.md](./95-numeric-index-contract.md).
 - Executed browser/native platform evidence, failed Safari readiness attempts, explicit Intel/remote-Safari deferrals and remaining release gates: [96-browser-platform-acceptance.md](./96-browser-platform-acceptance.md).
 - [mobile-safari-2026-11-14.json](./mobile-safari-2026-11-14.json) is the sanitized dated physical-iPad Safari execution receipt, with per-suite input hashes/counts and golden comparison; raw device/peer identifiers remain private.
-- The [compiled match receipt](offline-match-2026-12-01.json) identifies original and rebuilt binaries, runtime environments, source checks and observed host effects for one downstream Cargo application.
+- The [compiled match receipt](offline-match-2026-12-01.json) identifies original and rebuilt binaries, runtime environments, source checks and observed host effects for one downstream Cargo application. The [iPadOS receipt](offline-match-ipados-2026-12-01.json) covers two later physical-device builds, their scores and the network observations bracketing both launches.
 - Staged release validation and local push checks: [97-validation-workflow.md](./97-validation-workflow.md).
 - The canonical state records the inactive dispatch-only Quick and Bulk trust
   fixtures separately from the current correctness workflows and from future

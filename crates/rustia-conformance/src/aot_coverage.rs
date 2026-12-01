@@ -19,7 +19,8 @@ pub struct Coverage {
 }
 
 const PRELUDE: &str = "@rustia/conformance-prelude";
-struct ModeTotals {
+struct ModeTotals<'a> {
+    phases: &'a super::error_phases::ErrorPhases,
     opcodes: Vec<usize>,
     initializers: usize,
     harness_initializers: usize,
@@ -36,6 +37,7 @@ pub fn measure(repo: &Path, detailed: bool) -> Result<Coverage> {
     let refs = load_ref_catalog(repo)?;
     let manifest = load_manifest_text(repo)?;
     let cases = parse_manifest_cases(&manifest)?;
+    let phases = super::error_phases::ErrorPhases::load(repo, &cases)?;
     let manifest_digest = ContentDigest::of_bytes(manifest.as_bytes());
     let mut coverage = Coverage {
         summary: format!(
@@ -53,6 +55,7 @@ pub fn measure(repo: &Path, detailed: bool) -> Result<Coverage> {
     ] {
         let mut counts = BTreeMap::<&str, usize>::new();
         let mut totals = ModeTotals {
+            phases: &phases,
             opcodes: vec![0; Opcode::ALL.len()],
             initializers: 0,
             harness_initializers: 0,
@@ -169,7 +172,7 @@ fn classify(
     repo: &Path,
     mode: &str,
     options: ExperimentalO2Options,
-    totals: &mut ModeTotals,
+    totals: &mut ModeTotals<'_>,
     detailed: bool,
     detail: &mut String,
 ) -> Result<&'static str> {
@@ -185,12 +188,11 @@ fn classify(
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or(case.path);
-    let program = match compile_fixture(&source, name, case.profile, options) {
+    let frontend = compile_fixture(&source, name, case.profile, options);
+    totals.phases.check_frontend(case, &frontend)?;
+    let program = match frontend {
         Ok(program) => program.with_packaged_module(case.path),
-        Err(message) => {
-            case.check_outcome(&Err(message))?;
-            return Ok("expected-compile-rejection");
-        }
+        Err(_) => return Ok("expected-compile-rejection"),
     };
     let prelude = conformance_prelude(case.path)
         .map_err(Error::new)?

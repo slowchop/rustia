@@ -103,7 +103,7 @@ We’re building a Luau layer on top of [Bevy](https://bevy.org/) so you can cha
 <details>
 <summary><strong>Compiled gameplay</strong></summary>
 
-The source checkout can ship native numeric gameplay functions and recompile eligible edits on the developer’s machine. [Run the two-match Cargo game](https://github.com/slowchop/rustia/tree/main/demos/gameplay-aot).
+In the source checkout, a `strict-chunk` bundle lets you ship a compiled Luau game without its script files. The two-match development example also recompiles eligible numeric helper edits on the developer’s machine. [Run the Cargo examples](https://github.com/slowchop/rustia/blob/main/demos/gameplay-aot/README.md).
 
 </details>
 
@@ -222,9 +222,14 @@ script in the same interpreter. See [what happens when a script fails](https://d
 
 ## Cargo features
 
-- **`aot`** on the source branch works with a `rustia-build` build dependency.
-  Declare named bundles in Cargo and use one macro in the game. The published
-  interpreter preview predates this feature. [Run the two-match example](https://github.com/slowchop/rustia/tree/main/demos/gameplay-aot).
+- **`aot`** in the source checkout lets Cargo compile a Luau game before shipment.
+  Enable `aot` on your `rustia` dependency and add `rustia-build` under
+  `[build-dependencies]`. Declare a `strict-chunk` bundle in `Cargo.toml`,
+  call `rustia_build::from_manifest()` from `build.rs`, and include the bundle
+  with `rustia::bundles!` in your game. Run `cargo build --release` for the host
+  or `cargo build --release --target <triple>` for a configured cross target.
+  You can ship the game without its Luau sources. The published 0.2.0 preview predates this API.
+  [Complete Cargo example](https://github.com/slowchop/rustia/blob/main/demos/gameplay-aot/README.md#ship-the-compiled-match).
 - **`platform-adapters`** is on by default. It provides system randomness and
   connects browser builds to JavaScript clocks, randomness, and console output.
   For WebAssembly without JavaScript imports, set `default-features = false`
