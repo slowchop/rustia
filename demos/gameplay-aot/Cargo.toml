@@ -31,6 +31,11 @@ root = "counter"
 entry = "round.luau"
 mode = "strict-chunk"
 
+[package.metadata.rustia.bundles.closures]
+root = "counter"
+entry = "closures.luau"
+mode = "strict-chunk"
+
 [package.metadata.rustia.bundles.zones]
 root = "modules"
 entry = "router/entry.luau"
