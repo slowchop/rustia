@@ -122,6 +122,22 @@ impl AotBundle {
         )
     }
 
+    /// Validate the shipped entry for stateless hardened decisions.
+    ///
+    /// Pass the result to [`Rustia::invoke_entry_into`]. The same bytecode
+    /// restrictions as [`Rustia::compile_entry`] apply, including the exclusion
+    /// of nested functions. This does not install a module in a VM.
+    pub fn stateless_entry(&self) -> Result<crate::CompiledEntry> {
+        let module = self.entry_module()?;
+        let program = self.named_program(module)?;
+        let source_name = program
+            .source_name
+            .as_deref()
+            .unwrap_or(self.entry)
+            .to_owned();
+        crate::CompiledEntry::from_program(source_name, program)
+    }
+
     /// Run the bundled entry chunk in a fresh module environment and return all
     /// its results as live values in this VM. An empty return produces an empty
     /// vector. Explicit and trailing nils each occupy one result slot.

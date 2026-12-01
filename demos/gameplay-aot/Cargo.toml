@@ -36,6 +36,11 @@ root = "counter"
 entry = "closures.luau"
 mode = "strict-chunk"
 
+[package.metadata.rustia.bundles.suspension]
+root = "counter"
+entry = "suspension.luau"
+mode = "strict-chunk"
+
 [package.metadata.rustia.bundles.data]
 root = "counter"
 entry = "data.luau"
@@ -57,6 +62,21 @@ root = "modules"
 entry = "import.luau"
 mode = "chunk"
 modules = ["state.luau"]
+
+[package.metadata.rustia.bundles.policy]
+root = "counter"
+entry = "policy.luau"
+mode = "strict-chunk"
+
+[package.metadata.rustia.bundles.decision]
+root = "counter"
+entry = "decision.luau"
+mode = "strict-chunk"
+
+[package.metadata.rustia.bundles.global_write]
+root = "counter"
+entry = "global_write.luau"
+mode = "strict-chunk"
 
 [features]
 aot-evidence = ["rustia/aot-evidence"]

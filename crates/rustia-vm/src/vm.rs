@@ -504,12 +504,9 @@ pub struct VmSettings {
     /// instruction boundary. Disabled by default so benchmark timings do not
     /// include telemetry scans.
     pub enable_memory_tracking: bool,
-    /// Counts executed instructions per opcode on the exact scalar
-    /// interpreter. Like conformance coverage, enabling this keeps execution
-    /// off the tape/HotIR/closure fast paths so every instruction takes
-    /// per-instruction dispatch; results and the logical fuel schedule are
-    /// unchanged. Disabled by default; intended for the C2.3 dynamic opcode
-    /// census, never for timing.
+    /// Counts each completed instruction checkpoint by opcode. Instrumentation
+    /// disables interpreter shortcuts and uses the same checkpoint in generated
+    /// frames. Logical fuel costs remain unchanged. Disabled by default.
     pub enable_opcode_census: bool,
     /// Maximum VM-owned logical live bytes admitted at guest instruction
     /// boundaries. A breach forces one collection before returning a
@@ -2309,7 +2306,6 @@ enum BufferFloatKind {
 
 #[derive(Clone)]
 struct CoroutineState {
-    suspended_caller_top: usize,
     handle: u32,
     callee: Value,
     thread_environment: u32,
@@ -4488,17 +4484,9 @@ impl Vm {
     // A resumed coroutine owns a separate value stack. Saved bytecode frames carry
     // their logical top because their callers' Rust frames may already have unwound.
     fn current_thread_stack_top(&self) -> usize {
-        let base = self
-            .running_coroutine_stack_bases
+        self.current_call_stack()
             .last()
-            .copied()
-            .unwrap_or(0);
-        if let Some(frame) = self.call_stack[base..].last() {
-            return frame.thread_stack_top;
-        }
-        self.running_coroutines
-            .last()
-            .map_or(0, |&running| self.coroutines[running].suspended_caller_top)
+            .map_or(0, |frame| frame.thread_stack_top)
     }
 
     fn set_thread_stack_top(&mut self, top: usize) {
@@ -4576,7 +4564,8 @@ impl Vm {
             // plain (unmetered, uninstrumented) frame resolves its
             // loader-built executable tape here and never retests those
             // policies per instruction. Metered, memory-limited, and
-            // instrumented frames stay on the scalar dispatcher.
+            // instrumented frames use per-instruction checkpoints in the
+            // interpreter or in their registered generated body.
             let plain_mode = fuel.state.fuel.is_none()
                 && !self.scalar_instrumentation_forced()
                 && self.tape_enabled();
@@ -4645,12 +4634,11 @@ impl Vm {
                 (registers, register_cells, varargs, 0usize, Vec::new(), None)
             };
             #[cfg(feature = "aot")]
-            let generated = program_id.and_then(|id| {
-                let body = self.enabled_generated_body(program, context.prototype)?;
-                // A continuation suspended in the interpreter can have compressed
-                // self-calls to unwind there if the host changes observation modes.
-                stackless_self_calls.is_empty().then_some((id, body))
-            });
+            // A continuation saved by the interpreter can have compressed self-calls
+            // to unwind there if the observation mode changes while it is suspended.
+            let generated = self
+                .enabled_generated_body(program, context.prototype)
+                .filter(|_| stackless_self_calls.is_empty());
             #[cfg(feature = "aot-evidence")]
             if generated.is_none() {
                 self.record_interpreter_entry(program, context.prototype);
@@ -5018,11 +5006,11 @@ impl Vm {
                 }
 
                 #[cfg(feature = "aot")]
-                if let Some((id, body)) = generated {
+                if let Some(body) = generated {
                     return self.run_generated_frame(
                         body,
                         program,
-                        id,
+                        program_id,
                         function,
                         &context,
                         pc,
@@ -12580,38 +12568,19 @@ impl Vm {
             traceback.push_str(&String::from_utf8_lossy(&message));
             traceback.push('\n');
         }
-        if let Some(thread) = thread {
-            let entries = self.coroutine_debug_traceback_entries(thread);
-            for (location, debug_name) in entries.into_iter().skip(level) {
-                traceback.push_str(&location.source);
-                traceback.push(':');
-                traceback.push_str(&location.line.to_string());
-                if let Some(debug_name) = debug_name {
-                    traceback.push_str(" function ");
-                    traceback.push_str(&debug_name);
-                }
-                traceback.push('\n');
-            }
-            return Ok(self.heap.intern_string_value_bytes(traceback.as_bytes()));
-        }
-
-        if let Some(snapshot) = self.protected_error_traceback.as_ref() {
-            let entries = self.debug_traceback_entries_from_error_snapshot(snapshot);
-            for (location, debug_name) in entries.into_iter().skip(level.saturating_sub(1)) {
-                traceback.push_str(&location.source);
-                traceback.push(':');
-                traceback.push_str(&location.line.to_string());
-                if let Some(debug_name) = debug_name {
-                    traceback.push_str(" function ");
-                    traceback.push_str(&debug_name);
-                }
-                traceback.push('\n');
-            }
-            return Ok(self.heap.intern_string_value_bytes(traceback.as_bytes()));
-        }
-
-        let entries = self.debug_traceback_entries(call_site);
-        for (location, debug_name) in entries.into_iter().skip(level.saturating_sub(1)) {
+        let (entries, skip) = if let Some(thread) = thread {
+            (self.coroutine_debug_traceback_entries(thread), level)
+        } else {
+            let entries = match &self.protected_error_traceback {
+                Some(snapshot) => self.debug_traceback_entries_from_frames(
+                    &snapshot.frames,
+                    snapshot.top_location.clone(),
+                ),
+                None => self.debug_traceback_entries(call_site),
+            };
+            (entries, level.saturating_sub(1))
+        };
+        for (location, debug_name) in entries.into_iter().skip(skip) {
             traceback.push_str(&location.source);
             traceback.push(':');
             traceback.push_str(&location.line.to_string());
@@ -12642,7 +12611,7 @@ impl Vm {
         &self,
         call_site: Option<ErrorLocation>,
     ) -> Vec<(ErrorLocation, Option<String>)> {
-        self.debug_traceback_entries_from_frames(&self.call_stack, call_site)
+        self.debug_traceback_entries_from_frames(self.current_call_stack(), call_site)
     }
 
     fn debug_traceback_entries_from_frames(
@@ -12650,39 +12619,20 @@ impl Vm {
         frames: &[CallStackFrame],
         top_location: Option<ErrorLocation>,
     ) -> Vec<(ErrorLocation, Option<String>)> {
-        let frames = logical_debug_frames(frames);
+        // Each saved call site belongs to the caller. The innermost frame
+        // supplies its current PC separately; its call site locates the next frame.
+        let mut location = top_location;
         let mut entries = Vec::new();
-        if let Some(location) = top_location {
-            entries.push((
-                location,
-                frames.last().and_then(|frame| frame.debug_name.clone()),
-            ));
-        }
-        let skip_top_frame = !entries.is_empty();
-        for frame in frames.iter().rev().skip(if skip_top_frame { 1 } else { 0 }) {
-            if let Some(location) = &frame.call_site {
-                entries.push((location.clone(), frame.debug_name.clone()));
+        for frame in logical_debug_frames(frames).into_iter().rev() {
+            if let Some(site) = location {
+                entries.push((site, frame.debug_name));
             }
+            location = frame.call_site;
         }
-        entries
-    }
-
-    fn debug_traceback_entries_from_error_snapshot(
-        &self,
-        snapshot: &TracebackSnapshot,
-    ) -> Vec<(ErrorLocation, Option<String>)> {
-        let mut entries = Vec::new();
-        let frames = logical_debug_frames(&snapshot.frames);
-        if let Some(location) = &snapshot.top_location {
-            entries.push((
-                location.clone(),
-                frames.last().and_then(|frame| frame.debug_name.clone()),
-            ));
-        }
-        for frame in frames.iter().rev() {
-            if let Some(location) = &frame.call_site {
-                entries.push((location.clone(), frame.debug_name.clone()));
-            }
+        // A protected snapshot can stop at a caller whose call site is known
+        // but whose frame (and therefore function name) is outside the snapshot.
+        if let Some(site) = location {
+            entries.push((site, None));
         }
         entries
     }
@@ -12762,7 +12712,7 @@ impl Vm {
         }
 
         let (function, debug_name, location) = {
-            let frames = logical_debug_frames(&self.call_stack);
+            let frames = logical_debug_frames(self.current_call_stack());
             let Some(frame_index) = frames.len().checked_sub(level) else {
                 return Ok(None);
             };
@@ -13222,12 +13172,16 @@ impl Vm {
     }
 
     fn current_coroutine_frames(&self) -> Vec<CallStackFrame> {
+        clone_debug_snapshot_frames(self.current_call_stack())
+    }
+
+    fn current_call_stack(&self) -> &[CallStackFrame] {
         let base = self
             .running_coroutine_stack_bases
             .last()
             .copied()
             .unwrap_or(0);
-        clone_debug_snapshot_frames(self.call_stack.get(base..).unwrap_or(&[]))
+        &self.call_stack[base..]
     }
 
     fn with_diagnostic_reason(
@@ -13531,195 +13485,110 @@ impl Vm {
     fn resume_coroutine_frames(
         &mut self,
         coroutine: usize,
-        frames: Vec<CoroutineFrame>,
-        resume_results: Vec<Value>,
-        fuel: &mut Execution<'_>,
-    ) -> VmFlowResult<Vec<Value>> {
-        let active_frames = match try_clone_coroutine_frames(&frames) {
-            Ok(frames) => frames,
-            Err(error) => {
-                self.release_require_frames(&frames);
-                return Err(error);
-            }
-        };
-        let parent_non_yieldable_depth = std::mem::take(&mut self.non_yieldable_depth);
-        self.running_coroutines.push(coroutine);
-        self.running_coroutine_stack_bases
-            .push(self.call_stack.len());
-        self.running_coroutine_active_frame_bases
-            .push(self.active_coroutine_frames.len());
-        self.active_coroutine_frames.push(active_frames);
-        self.mark_control_memory_dirty();
-        let flow = self.resume_coroutine_frames_inner(frames, resume_results, fuel);
-        let active = self.active_coroutine_frames.pop();
-        debug_assert!(active.is_some());
-        let stack_base = self.running_coroutine_stack_bases.pop();
-        debug_assert_eq!(stack_base, Some(self.call_stack.len()));
-        let active_base = self.running_coroutine_active_frame_bases.pop();
-        debug_assert_eq!(active_base, Some(self.active_coroutine_frames.len()));
-        let running = self.running_coroutines.pop();
-        debug_assert_eq!(running, Some(coroutine));
-        debug_assert_eq!(self.non_yieldable_depth, 0);
-        self.non_yieldable_depth = parent_non_yieldable_depth;
-        self.mark_control_memory_dirty();
-        flow
-    }
-
-    fn resume_coroutine_error(
-        &mut self,
-        coroutine: usize,
-        frames: Vec<CoroutineFrame>,
-        error: Error,
-        fuel: &mut Execution<'_>,
-    ) -> VmFlowResult<Vec<Value>> {
-        let active_frames = match try_clone_coroutine_frames(&frames) {
-            Ok(frames) => frames,
-            Err(error) => {
-                self.release_require_frames(&frames);
-                return Err(error);
-            }
-        };
-        let parent_non_yieldable_depth = std::mem::take(&mut self.non_yieldable_depth);
-        self.running_coroutines.push(coroutine);
-        self.running_coroutine_stack_bases
-            .push(self.call_stack.len());
-        self.running_coroutine_active_frame_bases
-            .push(self.active_coroutine_frames.len());
-        self.active_coroutine_frames.push(active_frames);
-        self.mark_control_memory_dirty();
-        let flow = self.propagate_coroutine_error(frames, error, fuel);
-        let active = self.active_coroutine_frames.pop();
-        debug_assert!(active.is_some());
-        let stack_base = self.running_coroutine_stack_bases.pop();
-        debug_assert_eq!(stack_base, Some(self.call_stack.len()));
-        let active_base = self.running_coroutine_active_frame_bases.pop();
-        debug_assert_eq!(active_base, Some(self.active_coroutine_frames.len()));
-        let running = self.running_coroutines.pop();
-        debug_assert_eq!(running, Some(coroutine));
-        debug_assert_eq!(self.non_yieldable_depth, 0);
-        self.non_yieldable_depth = parent_non_yieldable_depth;
-        self.mark_control_memory_dirty();
-        flow
-    }
-
-    fn resume_coroutine_frames_inner(
-        &mut self,
         mut frames: Vec<CoroutineFrame>,
-        mut results: Vec<Value>,
+        resumed: Result<Vec<Value>>,
         fuel: &mut Execution<'_>,
     ) -> VmFlowResult<Vec<Value>> {
-        loop {
-            if frames.is_empty() {
-                return Ok(VmFlow::Return(results));
-            }
-            let frame = frames.remove(0);
-            let flow_result = match frame {
-                CoroutineFrame::Bytecode(frame) => {
-                    self.resume_suspended_bytecode_frame(frame.into_inner(), results, fuel)
-                }
-                CoroutineFrame::Require(frame) => self
-                    .finish_required_module(frame, results)
-                    .map(VmFlow::Return),
-                CoroutineFrame::Native(_) => {
-                    return Err(Error::new(ErrorKind::InvalidProgram {
-                        reason: "native completion escaped its driver",
-                    }));
-                }
-                CoroutineFrame::PCall { .. } => {
-                    let mut protected_results = Vec::with_capacity(results.len() + 1);
-                    protected_results.push(Value::boolean(true));
-                    protected_results.extend(results);
-                    results = protected_results;
-                    continue;
-                }
-                CoroutineFrame::XPCall(_) => {
-                    let mut protected_results = Vec::with_capacity(results.len() + 1);
-                    protected_results.push(Value::boolean(true));
-                    protected_results.extend(results);
-                    results = protected_results;
-                    continue;
-                }
-            };
-            let flow = match flow_result {
-                Ok(flow) => flow,
-                Err(error) => return self.propagate_coroutine_error(frames, error, fuel),
-            };
-            match flow {
-                VmFlow::Call(_) => return Err(escaped_deferred_call()),
-                VmFlow::Return(returned) => {
-                    results = returned;
-                }
-                VmFlow::Yield(mut suspension) => {
-                    if suspension.frames.try_reserve(frames.len()).is_err() {
-                        self.release_require_frames(&suspension.frames);
-                        self.release_require_frames(&frames);
-                        return Err(Error::new(ErrorKind::OutOfMemory).without_source_location());
-                    }
-                    suspension.frames.extend(frames);
-                    return Ok(VmFlow::Yield(suspension));
-                }
-            }
-        }
-    }
-
-    fn propagate_coroutine_error(
-        &mut self,
-        mut frames: Vec<CoroutineFrame>,
-        error: Error,
-        fuel: &mut Execution<'_>,
-    ) -> VmFlowResult<Vec<Value>> {
-        if error_is_uncatchable(&error, fuel) {
+        let base = self.call_stack.len();
+        if let Err(error) = self.restore_coroutine_headers(&mut frames) {
+            self.call_stack.truncate(base);
             self.release_require_frames(&frames);
+            self.mark_control_memory_dirty();
             return Err(error);
         }
-        loop {
-            if frames.is_empty() {
-                return Err(error);
+        let parent_boundary = std::mem::take(&mut self.non_yieldable_depth);
+        self.running_coroutines.push(coroutine);
+        self.running_coroutine_stack_bases.push(base);
+        self.running_coroutine_active_frame_bases
+            .push(self.active_coroutine_frames.len());
+        frames.reverse();
+        self.active_coroutine_frames.push(frames);
+        self.mark_control_memory_dirty();
+
+        // All suspended locals are rooted in the pending frames. Resume values
+        // or the injected guest error must also survive quota-triggered collection.
+        let roots = match &resumed {
+            Ok(values) => values.as_slice(),
+            Err(Error {
+                kind: ErrorKind::GuestError { value, .. },
+                ..
+            }) => std::slice::from_ref(value),
+            Err(_) => &[],
+        };
+        let admitted = self.ensure_memory_growth(0, roots);
+        let flow = match admitted {
+            Ok(()) => {
+                self.drive_pending_frames(resumed.map(|v| VmFlow::Return(v.into())), base, fuel)
             }
-            match frames.remove(0) {
-                CoroutineFrame::Bytecode(_) | CoroutineFrame::Native(_) => {}
-                CoroutineFrame::Require(frame) => self.release_module_load(&frame),
-                CoroutineFrame::PCall { .. } => {
-                    self.last_error_traceback = None;
-                    self.mark_control_memory_dirty();
-                    let error = self.error_object(error);
-                    return self.resume_coroutine_frames_inner(
-                        frames,
-                        vec![Value::boolean(false), error],
-                        fuel,
-                    );
-                }
-                CoroutineFrame::XPCall(frame) => {
-                    // No bytecode header is active while unwinding a resumed
-                    // coroutine. The handler still runs above the suspended caller.
-                    let caller_top = frames
-                        .iter()
-                        .find_map(|frame| match frame {
-                            CoroutineFrame::Bytecode(frame) => Some(frame.thread_stack_top),
-                            _ => None,
-                        })
-                        .unwrap_or(0);
-                    let running = *self
-                        .running_coroutines
-                        .last()
-                        .expect("resuming a coroutine");
-                    let saved_top = std::mem::replace(
-                        &mut self.coroutines[running].suspended_caller_top,
-                        caller_top,
-                    );
-                    let outcome = self.resume_xpcall_error_handler(frame, error, fuel);
-                    self.coroutines[running].suspended_caller_top = saved_top;
-                    let results = match outcome {
-                        Ok(results) => results,
-                        Err(error) => {
-                            self.release_require_frames(&frames);
-                            return Err(error);
-                        }
-                    };
-                    return self.resume_coroutine_frames_inner(frames, results, fuel);
-                }
+            Err(error) => {
+                let pending = self
+                    .active_coroutine_frames
+                    .pop()
+                    .expect("running coroutine frame stack");
+                self.release_require_frames(&pending);
+                self.call_stack.truncate(base);
+                Err(error)
             }
+        };
+        let stack_base = self.running_coroutine_stack_bases.pop();
+        debug_assert_eq!(stack_base, Some(self.call_stack.len()));
+        let active_base = self.running_coroutine_active_frame_bases.pop();
+        debug_assert_eq!(active_base, Some(self.active_coroutine_frames.len()));
+        let running = self.running_coroutines.pop();
+        debug_assert_eq!(running, Some(coroutine));
+        debug_assert_eq!(self.non_yieldable_depth, 0);
+        self.non_yieldable_depth = parent_boundary;
+        self.mark_control_memory_dirty();
+        flow.map(into_vec_flow)
+    }
+
+    fn restore_coroutine_headers(&mut self, frames: &mut [CoroutineFrame]) -> Result<()> {
+        let oom = |_| Error::new(ErrorKind::OutOfMemory).without_source_location();
+        let base = self.call_stack.len();
+        let header_count = frames
+            .iter()
+            .filter(|f| matches!(f, CoroutineFrame::Bytecode(_)))
+            .count();
+        self.call_stack.try_reserve(header_count).map_err(oom)?;
+        self.active_coroutine_frames.try_reserve(1).map_err(oom)?;
+        for saved in frames.iter_mut().rev() {
+            let saved = match saved {
+                CoroutineFrame::Bytecode(frame) => frame,
+                CoroutineFrame::XPCall(handler) => {
+                    handler.traceback_base = self.call_stack.len() - base;
+                    continue;
+                }
+                _ => continue,
+            };
+            let program = self.dynamic_program(saved.program_id)?;
+            let function = match saved.prototype {
+                Some(index) => program.functions.get(index as usize).ok_or_else(|| {
+                    Error::new(ErrorKind::InvalidProgram {
+                        reason: "suspended coroutine function prototype is missing",
+                    })
+                })?,
+                None => &program.main,
+            };
+            let mut header = CallStackFrame {
+                thread_stack_top: saved.thread_stack_top,
+                instruction: saved.pc.checked_sub(1).map(|pc| (saved.prototype, pc)),
+                program: Some(saved.program_id),
+                function: saved.current_function,
+                debug_name: try_clone_optional_string(function.debug_name.as_deref())?,
+                environment: saved.environment,
+                thread_environment: saved.thread_environment,
+                module_cohort: saved.module_cohort,
+                call_site: saved.call_site.clone(),
+                roots: Vec::new(),
+                stackless_roots: Vec::new(),
+                stackless_debug_frames: Vec::new(),
+            };
+            for activation in &saved.stackless_self_calls {
+                push_stackless_debug_frame_run(&mut header, &activation.debug_frame);
+            }
+            self.call_stack.push(header);
         }
+        Ok(())
     }
 
     fn resume_xpcall_error_handler(
@@ -13743,54 +13612,6 @@ impl Vm {
             error,
             fuel,
         )
-    }
-
-    fn resume_suspended_bytecode_frame(
-        &mut self,
-        frame: SuspendedBytecodeFrame,
-        resume_results: Vec<Value>,
-        fuel: &mut Execution<'_>,
-    ) -> VmFlowResult<Vec<Value>> {
-        let program = self.dynamic_program(frame.program_id)?;
-        let function = match frame.prototype {
-            Some(prototype) => program.functions.get(prototype as usize).ok_or_else(|| {
-                Error::new(ErrorKind::InvalidProgram {
-                    reason: "suspended coroutine function prototype is missing",
-                })
-            })?,
-            None => &program.main,
-        };
-        let captures = frame.captures;
-        self.run_function(
-            &program,
-            Some(frame.program_id),
-            function,
-            &[],
-            FunctionCallContext {
-                current_function: frame.current_function,
-                captures: &captures,
-                depth: frame.depth,
-                environment: frame.environment,
-                thread_environment: frame.thread_environment,
-                module_cohort: frame.module_cohort,
-                call_site: frame.call_site,
-                prototype: frame.prototype,
-            },
-            Some(ResumedFunctionState {
-                thread_stack_top: frame.thread_stack_top,
-                pc: frame.pc,
-                registers: frame.registers,
-                register_cells: frame.register_cells,
-                varargs: frame.varargs,
-                pending_return_prefixes: frame.pending_return_prefixes,
-                continuation: frame.continuation,
-                resume_results,
-                resume_error: None,
-                stackless_self_calls: frame.stackless_self_calls,
-            }),
-            fuel,
-        )
-        .map(into_vec_flow)
     }
 
     fn native_coroutine_resume(
@@ -13832,7 +13653,7 @@ impl Vm {
             return Ok(values);
         } else {
             let frames = std::mem::take(&mut self.coroutines[coroutine].frames);
-            self.resume_coroutine_frames(coroutine, frames, args[1..].to_vec(), fuel)
+            self.resume_coroutine_frames(coroutine, frames, Ok(args[1..].to_vec()), fuel)
         };
         let result = match flow {
             Ok(VmFlow::Call(_)) => return Err(escaped_deferred_call()),
@@ -13899,9 +13720,9 @@ impl Vm {
             // The upstream harness discards lua_resumeerror's status.
             return Ok(Vec::new());
         }
-        let frames = std::mem::take(&mut self.coroutines[coroutine].frames);
         let error = self.guest_error_from_value(args[1])?;
-        let flow = self.resume_coroutine_error(coroutine, frames, error, fuel);
+        let frames = std::mem::take(&mut self.coroutines[coroutine].frames);
+        let flow = self.resume_coroutine_frames(coroutine, frames, Err(error), fuel);
         let result = match flow {
             Ok(VmFlow::Call(_)) => return Err(escaped_deferred_call()),
             Ok(VmFlow::Return(_)) => {
@@ -13970,7 +13791,7 @@ impl Vm {
             self.resume_coroutine_frames(
                 coroutine,
                 frames,
-                args.get(1..).unwrap_or(&[]).to_vec(),
+                Ok(args.get(1..).unwrap_or(&[]).to_vec()),
                 fuel,
             )
         };
@@ -14036,7 +13857,6 @@ impl Vm {
             })
         })?;
         self.coroutines.push(CoroutineState {
-            suspended_caller_top: 0,
             handle,
             callee,
             thread_environment,
@@ -20162,9 +19982,8 @@ impl Vm {
                 .wrapping_sub(self.executed_instructions)
     }
 
-    /// True when execution must stay on exact per-instruction scalar
-    /// dispatch for instrumentation (conformance coverage or the opcode
-    /// census). Every fast-tier admission checks this single predicate.
+    /// True when interpreter shortcuts must give way to per-instruction
+    /// coverage or opcode census. Generated bodies use the same checkpoints.
     #[inline]
     fn scalar_instrumentation_forced(&self) -> bool {
         self.settings.enable_conformance_coverage || self.settings.enable_opcode_census
@@ -23295,7 +23114,6 @@ fn try_clone_coroutine_debug_snapshot(
 
 fn try_clone_coroutine_state(coroutine: &CoroutineState) -> Result<CoroutineState> {
     Ok(CoroutineState {
-        suspended_caller_top: coroutine.suspended_caller_top,
         handle: coroutine.handle,
         callee: coroutine.callee,
         thread_environment: coroutine.thread_environment,
@@ -27636,7 +27454,7 @@ mod unpack_stack_tests {
             ];
             let error = vm.guest_error_from_value(error_table).unwrap();
             let flow = vm
-                .resume_coroutine_error(coroutine, frames, error, &mut fuel)
+                .resume_coroutine_frames(coroutine, frames, Err(error), &mut fuel)
                 .unwrap();
             let VmFlow::Return(values) = flow else {
                 panic!("the handler must finish synchronously")
@@ -27650,7 +27468,7 @@ mod unpack_stack_tests {
                     Some("error in error handling")
                 );
             }
-            assert_eq!(vm.coroutines[coroutine].suspended_caller_top, 0);
+            assert_eq!(vm.current_thread_stack_top(), 0);
         }
     }
 }
@@ -31845,7 +31663,6 @@ mod inline_cache_tests {
         let live_root = vm.retain_value(Value::userdata(live_handle)).unwrap();
         for handle in [live_handle, dead_handle] {
             vm.coroutines.push(CoroutineState {
-                suspended_caller_top: 0,
                 handle,
                 callee: Value::nil(),
                 thread_environment: vm.globals,
@@ -31901,7 +31718,6 @@ mod inline_cache_tests {
             first_debug_info_level: 0,
         };
         vm.coroutines.push(CoroutineState {
-            suspended_caller_top: 0,
             handle: first_handle,
             callee: Value::nil(),
             thread_environment: environment,
@@ -31912,7 +31728,6 @@ mod inline_cache_tests {
             debug_snapshot: Some(snapshot(Value::userdata(second_handle))),
         });
         vm.coroutines.push(CoroutineState {
-            suspended_caller_top: 0,
             handle: second_handle,
             callee: Value::nil(),
             thread_environment: environment,
