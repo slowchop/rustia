@@ -92,12 +92,14 @@ impl AotBundle {
                         .find(|import| import.request == request)
                         .and_then(|import| self.module(import.target))
                         .or_else(|| {
-                            if self.declared.is_empty() {
-                                return None;
-                            }
                             let key = resolve_relative_module(parent.path, request).ok()?;
-                            self.declared.binary_search(&key.as_str()).ok()?;
-                            self.module(&key)
+                            let allowed = parent.imports.iter().any(|import| import.target == key)
+                                || self.declared.binary_search(&key.as_str()).is_ok();
+                            if allowed {
+                                self.module(&key)
+                            } else {
+                                None
+                            }
                         })
                     {
                         let program = self
