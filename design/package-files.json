@@ -1489,7 +1489,7 @@
       "version": "0.0.1",
       "manifest": "crates/rustia-vm/Cargo.toml",
       "publish": false,
-      "file_count": 56,
+      "file_count": 57,
       "files": [
         ".cargo_vcs_info.json",
         "Cargo.lock",
@@ -1538,6 +1538,7 @@
         "src/vm/import_continuations.rs",
         "src/vm/native_completion_tests.rs",
         "src/vm/native_continuations.rs",
+        "src/vm/native_depth.rs",
         "src/vm/program_entry.rs",
         "src/vm/program_entry_tests.rs",
         "src/vm/require/tests.rs",
