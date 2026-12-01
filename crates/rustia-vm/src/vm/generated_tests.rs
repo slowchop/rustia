@@ -179,3 +179,145 @@ fn generated_quota_stop_matches_interpreter_before_effect_and_inside_fold() {
         }
     }
 }
+
+#[test]
+fn scoped_host_calls_into_another_packaged_program_with_the_outer_fuel() {
+    // Equivalent plain bytecode is installed alongside both linked Rust entries.
+    // The outer function receives the dispatcher, the nested function and a number.
+    fn outer(frame: &mut GeneratedFrame<'_, '_>, pc: usize) -> Result<GeneratedExit> {
+        frame.checkpoint(pc)?;
+        match pc {
+            0 => Ok(GeneratedExit::Call {
+                next_pc: 1,
+                dst: 0,
+                count: 1,
+                callee: 0,
+                args_start: 1,
+                args_len: 2,
+            }),
+            1 => Ok(GeneratedExit::Return { first: 0, count: 1 }),
+            _ => Err(frame.invalid_pc(pc)),
+        }
+    }
+    fn inner(frame: &mut GeneratedFrame<'_, '_>, pc: usize) -> Result<GeneratedExit> {
+        match pc {
+            0 => {
+                frame.checkpoint(0)?;
+                if !frame.add(0, 0, 0)? {
+                    return Ok(GeneratedExit::Pending { next_pc: 1 });
+                }
+            }
+            1 => {}
+            _ => return Err(frame.invalid_pc(pc)),
+        }
+        frame.checkpoint(1)?;
+        Ok(GeneratedExit::Return { first: 0, count: 1 })
+    }
+    struct Bridge {
+        budgets: Vec<u64>,
+    }
+    impl VmHostDispatcher for Bridge {
+        fn invoke(
+            &mut self,
+            _: &mut Vm,
+            _: &(dyn std::any::Any + Send + Sync),
+            _: &[Value],
+        ) -> Result<Vec<Value>> {
+            unreachable!("the scoped dispatcher owns guest re-entry")
+        }
+        fn invoke_scoped(
+            &mut self,
+            call: &mut VmHostCall<'_>,
+            _: &(dyn std::any::Any + Send + Sync),
+            args: &[Value],
+        ) -> Result<Vec<Value>> {
+            self.budgets
+                .push(call.with_parts(|_, state, _| state.fuel_remaining().unwrap()));
+            let result = call.call(self, args[0], &args[1..]);
+            self.budgets
+                .push(call.with_parts(|_, state, _| state.fuel_remaining().unwrap()));
+            result
+        }
+    }
+    let caller = Program::new(
+        Function::with_params(
+            vec![
+                Instruction::with_aux(Opcode::Call, 0, 0, 1, 2),
+                Instruction::new(Opcode::Return, 0, 1, 0),
+            ],
+            3,
+            3,
+        ),
+        vec![],
+    )
+    .with_packaged_module("outer.luau")
+    .with_generated_bodies(Some(outer), &[])
+    .unwrap();
+    let nested = Program::new(
+        Function::with_params(
+            vec![
+                Instruction::new(Opcode::Add, 0, 0, 0),
+                Instruction::new(Opcode::Return, 0, 1, 0),
+            ],
+            1,
+            1,
+        ),
+        vec![],
+    )
+    .with_packaged_module("inner.luau")
+    .with_generated_bodies(Some(inner), &[])
+    .unwrap();
+    for mode in [AotExecutionMode::Enabled, AotExecutionMode::InterpreterOnly] {
+        // One outer Call, a host cost of 3, two inner instructions, one outer Return.
+        for limit in [5, 6, 7] {
+            let mut vm = Vm::with_settings(
+                Profile::ReproducibleStandard,
+                VmSettings {
+                    initial_fuel: Some(limit),
+                    ..VmSettings::default()
+                },
+            );
+            let host = vm
+                .register_host_function(HostFunctionOp::dispatched(
+                    "bridge",
+                    3,
+                    OpCapability::Pure,
+                    Arc::new(()),
+                ))
+                .unwrap();
+            let globals = vm.retain_globals().unwrap();
+            let outer = vm.retain_program_entry(caller.clone(), &globals).unwrap();
+            let inner = vm.retain_program_entry(nested.clone(), &globals).unwrap();
+            vm.start_aot_evidence(mode);
+            let mut dispatcher = Bridge { budgets: vec![] };
+            let mut state = vm.begin_execution();
+            let result = vm.call_retained_function_in(
+                outer.value(&vm).unwrap(),
+                &[host, inner.value(&vm).unwrap(), Value::number(21.)],
+                &mut state,
+                &mut dispatcher,
+            );
+            assert_eq!(dispatcher.budgets, [limit - 4, limit.saturating_sub(6)]);
+            assert_eq!(state.fuel_remaining(), Some(0));
+            if limit == 7 {
+                let values = result.unwrap();
+                assert_eq!(values.len(), 1);
+                assert_eq!(values[0].as_number(), Some(42.));
+            } else {
+                assert!(
+                    matches!(result.unwrap_err().kind, ErrorKind::FuelExhausted {limit: used} if used == limit)
+                );
+            }
+            let evidence = vm.take_aot_evidence().unwrap();
+            assert_eq!(evidence.bodies().len(), 2);
+            for (key, counts) in evidence.bodies() {
+                assert!(matches!(key.module.as_str(), "outer.luau" | "inner.luau"));
+                if mode == AotExecutionMode::Enabled {
+                    assert!(counts.generated > 0 && counts.interpreted == 0);
+                } else {
+                    assert!(counts.interpreted > 0 && counts.generated == 0);
+                }
+            }
+        }
+    }
+}

@@ -1112,6 +1112,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn table_unpack_reserves_slots_for_its_explicit_arguments() {
+        let output = compile_and_run_luau_conformance(
+            br##"
+                local t = table.create(8000, 1)
+                assert(select("#", table.unpack(t, 1, 7997)) == 7997)
+                local ok, message = pcall(table.unpack, t, 1, 7998)
+                assert(not ok and string.find(message, "too many results to unpack"))
+                assert(select("#", table.unpack(t, 3)) == 7998)
+                assert(select("#", table.unpack(t, 1, 2, "ignored")) == 2)
+                assert(select("#", table.unpack(t, 2, 1, "ignored")) == 0)
+                ok, message = pcall(table.unpack, t, 1, 7997, "ignored")
+                return not ok and string.find(message, "too many results to unpack") ~= nil
+            "##,
+            "unpack-boundary",
+            "conformance/fixtures/rustia-only/unpack-boundary.luau",
+            Profile::ReproducibleStandard,
+        )
+        .expect("the guest can catch the stack reservation error");
+        assert_eq!(output.value.as_bool(), Some(true));
+    }
+
+    #[test]
     fn conformance_limitedstack_matches_debug_harness() {
         let output = compile_and_run_luau_conformance(
             b"return limitedstack == true",
@@ -1125,6 +1147,46 @@ mod tests {
             output.value.as_bool(),
             Some(luau_conformance_limited_stack())
         );
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn nested_coroutine_boundary_preserves_suspended_work_after_caught_errors() {
+        std::thread::Builder::new()
+            .stack_size(128 * 1024 * 1024)
+            .spawn(|| {
+                let source = br#"
+                    local pending = coroutine.create(function() return coroutine.yield("start") end)
+                    assert(select(2, coroutine.resume(pending)) == "start")
+                    local count = 0
+                    local function worker()
+                        count += 1
+                        if count > 200 then return end
+                        pcall(1)
+                        if count == 200 then
+                            local ok, message = coroutine.resume(pending, "lost")
+                            assert(not ok and message == "C stack overflow")
+                        end
+                        coroutine.wrap(worker)()
+                    end
+                    local ok, message = pcall(worker)
+                    assert(not ok and string.find(message, "C stack overflow") and count == 200)
+                    local resumed, result = coroutine.resume(pending, "kept")
+                    assert(resumed and result == "kept" and coroutine.status(pending) == "dead")
+                    return true
+                "#;
+                let result = compile_and_run_luau_conformance(
+                    source,
+                    "coroutine-boundary",
+                    "",
+                    Profile::ReproducibleStandard,
+                )
+                .expect("nested resumes must preserve the native depth and suspended values");
+                assert_eq!(result.value.as_bool(), Some(true));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]

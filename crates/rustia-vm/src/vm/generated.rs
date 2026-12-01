@@ -661,7 +661,6 @@ impl Vm {
                                 prefixes,
                                 state,
                                 Vec::new(),
-                                0,
                                 callee,
                                 args,
                             )
@@ -739,7 +738,6 @@ impl Vm {
                         prefixes,
                         continuation,
                         Vec::new(),
-                        0,
                         request,
                     )
                 }
@@ -754,7 +752,6 @@ impl Vm {
                         prefixes,
                         continuation,
                         Vec::new(),
-                        0,
                         suspension,
                     )
                 }

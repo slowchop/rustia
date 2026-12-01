@@ -25,3 +25,5 @@ The library reads manifests, catalogs, and fixture source from disk and executes
 ## Verification
 
 From the repository root, run `cargo test --locked -p rustia-conformance`.
+
+The native coroutine-depth test runs the 200-entry boundary on a dedicated large-stack thread, including debug builds.

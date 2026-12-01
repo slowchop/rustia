@@ -178,13 +178,14 @@ fn hard_error_unwind_releases_all_pending_require_frames() {
         state: &mut state,
         hosts: &mut hosts,
     };
-    let result = vm.propagate_coroutine_error(
-        vec![
-            CoroutineFrame::Require(inner),
-            CoroutineFrame::PCall,
-            CoroutineFrame::Require(outer),
-        ],
-        Error::new(ErrorKind::FuelExhausted { limit: 10 }),
+    vm.active_coroutine_frames.push(vec![
+        CoroutineFrame::Require(outer),
+        CoroutineFrame::PCall,
+        CoroutineFrame::Require(inner),
+    ]);
+    let result = vm.drive_pending_frames(
+        Err(Error::new(ErrorKind::FuelExhausted { limit: 10 })),
+        0,
         &mut execution,
     );
     assert!(matches!(
@@ -222,7 +223,6 @@ fn rejected_suspension_cleans_loads_before_discarding_frames() {
         Vec::new(),
         BytecodeContinuation::WriteFirst { register: 0 },
         Vec::new(),
-        0,
         CoroutineYield {
             yielded: Vec::new(),
             frames: vec![CoroutineFrame::Require(load)],

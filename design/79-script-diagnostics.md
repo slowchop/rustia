@@ -124,3 +124,15 @@ shape on every profile. `debug.traceback` relied on the missing call site of
 `return debug.traceback(...)` to find its first line; it now starts at the
 function that calls it for every call shape (it returned an empty string for a
 fixed-result call before).
+
+### Guest traceback locations and resumed callers
+
+A guest call saves its caller's source location. Live `debug.traceback` pairs each
+function with its own current line, including calls between packaged and
+runtime-supplied programs. Guest inspection stays within the current coroutine.
+
+A coroutine restores its saved guest frames before
+a resumed block or error handler runs. `debug.info` can identify the same caller
+on either side of a yield.
+The [downstream checks](../demos/gameplay-aot/tests/suspension.rs) run with
+generated code enabled and with the interpreter selected.
