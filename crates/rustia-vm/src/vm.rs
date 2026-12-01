@@ -13725,9 +13725,15 @@ impl Vm {
     fn resume_xpcall_error_handler(
         &mut self,
         frame: SuspendedXPCallFrame,
-        error: Error,
+        mut error: Error,
         fuel: &mut Execution<'_>,
     ) -> Result<Vec<Value>> {
+        // A stackless protected target (including a resumed coroutine) has
+        // already left luaD_pcall. Luau's resume_handle resets nCcalls to
+        // baseCcalls before it invokes the protected continuation.
+        if !frame.native {
+            error.native_call_depth = 0;
+        }
         let program = self.dynamic_program(frame.program_id)?;
         self.handle_xpcall_error(
             &program,
