@@ -93,3 +93,6 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(all(test, feature = "aot-evidence"))]
+mod data_tests;

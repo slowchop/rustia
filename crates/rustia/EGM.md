@@ -10,6 +10,7 @@ by `node tools/sync-project-copy.js`.
 
 ## Interface
 
+- Configuring an AOT bundle installs its static and declared-module registry ahead of the builder’s previous resolver. Module execution and cache ownership stay with each VM installation. [Resolver](src/aot.rs)
 - `aot-evidence` adds per-body execution diagnostics to `aot`. [Facade API](src/aot_evidence.rs)
 
 - [`src/EGM.md`](./src/EGM.md) documents the facade implementation and exports.

@@ -2,7 +2,7 @@
 
 ## Overview
 
-This host-side crate implements the Cargo build step for gameplay callbacks and ordinary chunks. It reads package metadata, captures the reachable Luau files, and emits Rust and versioned bytecode images in Cargo's output directory. [Parent map](../EGM.md)
+This host-side crate implements the Cargo build step for gameplay callbacks and ordinary chunks. It reads package metadata, captures the entry, declared computed targets and their static dependencies, and emits Rust and versioned bytecode images in Cargo's output directory. [Parent map](../EGM.md)
 
 ## Interface
 

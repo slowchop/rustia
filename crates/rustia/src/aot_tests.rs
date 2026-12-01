@@ -221,3 +221,51 @@ fn override_and_restore_update_captured_and_required_function_together() {
     assert_eq!(game.native_calls(&lua, "add.luau").unwrap(), 2);
     fs::remove_dir(dir).unwrap();
 }
+
+#[test]
+fn stacked_registries_route_computed_requests_only_for_their_own_referrers() {
+    let modules: &'static [_] = vec![
+        module(
+            "entry.luau",
+            "local v = require(choice); return v",
+            AotNative::Bytecode,
+            &[],
+        ),
+        module("value.luau", "return 17", AotNative::Bytecode, &[]),
+    ]
+    .leak();
+    // Two registrations share the exact code images and source identity.
+    let restricted = Box::leak(Box::new(
+        AotBundle::from_generated("entry.luau", [3; 32], [4; 32], modules)
+            .with_registry([5; 32], &[]),
+    ));
+    let visible = Box::leak(Box::new(
+        AotBundle::from_generated("entry.luau", [3; 32], [4; 32], modules)
+            .with_registry([6; 32], &["value.luau"]),
+    ));
+    let fallback = crate::ServiceModuleResolver::from_fn(|request, _| {
+        assert_eq!(request, "./value");
+        Ok(crate::ModuleSource::new("external", "return 23"))
+    });
+    for (first, second) in [(&*visible, &*restricted), (&*restricted, &*visible)] {
+        let mut vm = crate::RustiaBuilder::standard()
+            .module_resolver(fallback.clone())
+            .aot_bundle(first)
+            .aot_bundle(second)
+            .build()
+            .unwrap();
+        vm.insert_global("choice", "./value").unwrap();
+        assert_eq!(
+            visible.run(&mut vm).unwrap()[0].as_number(&vm).unwrap(),
+            Some(17.)
+        );
+        assert_eq!(
+            restricted.run(&mut vm).unwrap()[0].as_number(&vm).unwrap(),
+            Some(23.)
+        );
+        assert_eq!(
+            vm.load("return require('./value')").eval::<i64>().unwrap(),
+            23
+        );
+    }
+}

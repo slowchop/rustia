@@ -6,6 +6,9 @@
 #[derive(Debug)]
 pub struct GeneratedError(rustia_vm::Error);
 
+mod library;
+pub use library::GeneratedBuiltin;
+
 #[doc(hidden)]
 pub type GeneratedResult<T> = std::result::Result<T, GeneratedError>;
 
@@ -186,5 +189,27 @@ impl GeneratedFrame<'_, '_, '_> {
 
     pub fn invalid_pc(&self, pc: usize) -> GeneratedError {
         GeneratedError(self.0.invalid_pc(pc))
+    }
+}
+
+impl GeneratedFrame<'_, '_, '_> {
+    frame_operations! {
+        new_array(dst:u8,first:u8,count:u8,hash:i32) -> ();
+        negate(dst:u8,src:u8) -> bool;
+        length(dst:u8,src:u8) -> bool;
+        concatenate(dst:u8,left:u8,right:u8) -> bool;
+        get_index(dst:u8,object:u8,key:u8) -> bool;
+        set_index(object:u8,key:u8,value:u8) -> bool;
+        get_table_ks(dst:u8,object:u8,key_register:u8,index:i32) -> bool;
+        set_table_ks(object:u8,value:u8,key_register:u8,index:i32) -> bool;
+        ipairs_prep(base:u8) -> bool;
+        ipairs_loop(base:u8) -> bool;
+        pairs_prep(base:u8) -> bool;
+        pairs_loop(base:u8) -> bool;
+        generic_iterator(base:u8,captures:u8,vars:u8,target:usize,backedge:bool) -> Option<bool>;
+        generalized_prep(base:u8,captures:u8,vars:u8,target:i32) -> Option<bool>;
+        generalized_loop(base:u8,captures:u8,vars:u8,target:usize) -> Option<bool>;
+        append_varargs(object:u8,start:usize) -> ();
+        append_call(object:u8,callee:u8,count:u8,start:usize,with_varargs:bool) -> bool;
     }
 }

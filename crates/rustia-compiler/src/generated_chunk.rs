@@ -1,8 +1,10 @@
 //! Generate build-time Rust for complete bytecode bodies of a frozen chunk.
 //! Each body owns its branch destinations. Values and suspension stay in the VM.
+mod data;
 use crate::{CompileError, Result};
 use rustia_vm::{liveness::ControlFlowGraph, Function, Instruction, Opcode, Program};
 use std::fmt::Write;
+mod library;
 
 /// An instruction for which this backend cannot generate a complete body.
 pub struct Gap {
@@ -56,6 +58,12 @@ pub fn generate_body(program: &Program, prototype: Option<usize>) -> Result<Lowe
 }
 
 fn lower(ins: Instruction, next: usize) -> std::result::Result<Step, &'static str> {
+    if let Some(step) = data::lower(ins, next) {
+        return step;
+    }
+    if let Some(step) = library::lower(ins) {
+        return Ok(step);
+    }
     use Opcode::*;
     let Instruction { op, a, b, c, aux } = ins;
     let step = match op {
