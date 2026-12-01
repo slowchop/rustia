@@ -120,6 +120,8 @@ pub const MODULE_RESOLUTION_ABI_VERSION: u32 = 3;
 /// callback and resolver effects remain outside the transaction.
 pub const INSTALL_TRANSACTION_ABI_VERSION: u32 = 1;
 const LUAU_CONFORMANCE_CALL_LIMIT: usize = 20_000;
+// Luau 0.709 resume_start checks LUAI_MAXCCALLS before entering a coroutine. The entry thread occupies the first slot.
+const LUAU_NATIVE_CALL_LIMIT: usize = 200;
 const CONSTANT_ATOM_EMPTY: u32 = 0;
 const SITE_CACHE_CLOSURE_CALL_EMPTY: u32 = u32::MAX - 4;
 const SITE_CACHE_FAST_CALL_EMPTY: u32 = u32::MAX - 3;
@@ -12146,6 +12148,10 @@ impl Vm {
             .map(|value| vec![value])
     }
 
+    fn conformance_native_call_depth(&self) -> usize {
+        self.running_coroutines.len().saturating_add(1)
+    }
+
     fn check_recursion_depth(&self, depth: usize) -> Result<()> {
         if self.recursion_depth_exceeded(depth) {
             return Err(self.recursion_limit_error());
@@ -14251,6 +14257,10 @@ impl Vm {
                 .intern_string_value_bytes(b"cannot resume dead coroutine");
             return Ok(vec![Value::boolean(false), message]);
         }
+        if self.conformance_native_call_depth() >= LUAU_NATIVE_CALL_LIMIT {
+            let message = self.heap.intern_string_value_bytes(b"C stack overflow");
+            return Ok(vec![Value::boolean(false), message]);
+        }
         let flow = if !self.coroutines[coroutine].initialized {
             let callee = self.coroutines[coroutine].callee;
             self.start_coroutine(program, coroutine, callee, &args[1..], depth, fuel)
@@ -14325,6 +14335,10 @@ impl Vm {
             }));
         }
 
+        if self.conformance_native_call_depth() >= LUAU_NATIVE_CALL_LIMIT {
+            // The upstream harness discards lua_resumeerror's status.
+            return Ok(Vec::new());
+        }
         let frames = std::mem::take(&mut self.coroutines[coroutine].frames);
         let error = self.guest_error_from_value(args[1])?;
         let flow = self.resume_coroutine_error(coroutine, frames, error, fuel);
@@ -14376,6 +14390,11 @@ impl Vm {
         if self.coroutines[coroutine].dead {
             return Err(Error::new(ErrorKind::RuntimeError {
                 message: "cannot resume dead coroutine".to_owned(),
+            }));
+        }
+        if self.conformance_native_call_depth() >= LUAU_NATIVE_CALL_LIMIT {
+            return Err(Error::new(ErrorKind::RuntimeError {
+                message: "C stack overflow".to_owned(),
             }));
         }
         let flow = if !self.coroutines[coroutine].initialized {

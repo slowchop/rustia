@@ -1127,6 +1127,46 @@ mod tests {
         );
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn nested_coroutine_boundary_preserves_suspended_work_after_caught_errors() {
+        std::thread::Builder::new()
+            .stack_size(128 * 1024 * 1024)
+            .spawn(|| {
+                let source = br#"
+                    local pending = coroutine.create(function() return coroutine.yield("start") end)
+                    assert(select(2, coroutine.resume(pending)) == "start")
+                    local count = 0
+                    local function worker()
+                        count += 1
+                        if count > 200 then return end
+                        pcall(1)
+                        if count == 200 then
+                            local ok, message = coroutine.resume(pending, "lost")
+                            assert(not ok and message == "C stack overflow")
+                        end
+                        coroutine.wrap(worker)()
+                    end
+                    local ok, message = pcall(worker)
+                    assert(not ok and string.find(message, "C stack overflow") and count == 200)
+                    local resumed, result = coroutine.resume(pending, "kept")
+                    assert(resumed and result == "kept" and coroutine.status(pending) == "dead")
+                    return true
+                "#;
+                let result = compile_and_run_luau_conformance(
+                    source,
+                    "coroutine-boundary",
+                    "",
+                    Profile::ReproducibleStandard,
+                )
+                .expect("nested resumes must preserve the native depth and suspended values");
+                assert_eq!(result.value.as_bool(), Some(true));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
     #[test]
     fn conformance_prelude_installs_native_supported_probe() {
         let output = compile_and_run_luau_conformance(
