@@ -14,6 +14,8 @@ Package metadata: [Cargo.toml](./Cargo.toml).
 
 The optional `bundled-program` feature reads and writes trusted compiled bytecode for the Cargo bundler. [Codec](src/bundled_program.rs)
 
+The opt-in `aot` feature installs trusted generated entries for the chunk and supported prototypes, preserving the original VM registers, budgets, and continuations. [Generated frame](src/vm/generated.rs)
+
 The opt-in `aot-evidence` feature provides engine-owned execution reports for packaged-code acceptance. A host can run the same program with generated callbacks enabled or suppressed. [Execution evidence](src/aot_evidence.rs)
 
 ## Invariants

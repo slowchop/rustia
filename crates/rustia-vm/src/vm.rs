@@ -3,6 +3,9 @@
 #[cfg(feature = "aot")]
 mod aot;
 #[cfg(feature = "aot")]
+#[doc(hidden)]
+pub mod generated;
+#[cfg(feature = "aot")]
 pub use aot::AotCallback;
 mod builtin_arguments;
 mod bytecode_calls;
@@ -1294,6 +1297,10 @@ impl LoadedProgram {
     }
 
     fn leaf_call_plan(&self, prototype: u32) -> Option<LeafCallPlan> {
+        #[cfg(feature = "aot")]
+        if self.program.generated_body(Some(prototype)).is_some() {
+            return None;
+        }
         self.function_inline_caches
             .get(prototype as usize)?
             .leaf_call_plan
@@ -4161,6 +4168,48 @@ impl Vm {
         self.run_with_execution_in_environment(program, environment, module_cohort, &mut execution)
     }
 
+    /// Execute a mounted chunk and retain its exact return count, including zero.
+    #[cfg(feature = "aot")]
+    #[doc(hidden)]
+    pub fn run_installation_values_with_environment(
+        &mut self,
+        program: &Program,
+        environment: Value,
+        module_cohort: u32,
+    ) -> Result<Vec<Value>> {
+        let mut state = self.begin_execution();
+        self.run_installation_values_in_environment(
+            program,
+            environment,
+            module_cohort,
+            &mut state,
+            &mut RejectHostDispatcher,
+        )
+    }
+
+    #[cfg(feature = "aot")]
+    #[doc(hidden)]
+    pub fn run_installation_values_in_environment<F: VmHostDispatcher>(
+        &mut self,
+        program: &Program,
+        environment: Value,
+        module_cohort: u32,
+        state: &mut VmExecution,
+        host: &mut F,
+    ) -> Result<Vec<Value>> {
+        let environment = environment.as_table().ok_or_else(|| {
+            Error::new(ErrorKind::TypeError { expected: "table" }).without_source_location()
+        })?;
+        let mut execution = Execution { state, hosts: host };
+        self.run_values_with_execution_in_environment(
+            program,
+            environment,
+            module_cohort,
+            &mut execution,
+        )
+        .map(ReturnValues::into_vec)
+    }
+
     /// Executes a top-level program without retaining it in the VM.
     ///
     /// The caller must keep `program` alive for the call. Nested function
@@ -4260,6 +4309,22 @@ impl Vm {
         module_cohort: u32,
         execution: &mut Execution<'_>,
     ) -> Result<Value> {
+        self.run_values_with_execution_in_environment(
+            program,
+            environment,
+            module_cohort,
+            execution,
+        )
+        .map(first_result_or_nil)
+    }
+
+    fn run_values_with_execution_in_environment(
+        &mut self,
+        program: &Program,
+        environment: u32,
+        module_cohort: u32,
+        execution: &mut Execution<'_>,
+    ) -> Result<ReturnValues> {
         self.ensure_hardened_transaction(execution.state)?;
         self.prepare_guest_execution(program)?;
         let program_id = self.retain_dynamic_program_ref(program)?;
@@ -4292,7 +4357,7 @@ impl Vm {
                 return Err(non_yieldable_boundary_error());
             }
         };
-        Ok(first_result_or_nil(results))
+        Ok(results)
     }
 
     pub fn call_function(
@@ -4571,10 +4636,17 @@ impl Vm {
                 }
                 (registers, register_cells, varargs, 0usize, Vec::new(), None)
             };
-            // Both fresh frames that passed AOT selection and resumed continuations
-            // enter the interpreter here, before the scalar, tape or HotIR lanes.
+            #[cfg(feature = "aot")]
+            let generated = program_id.and_then(|id| {
+                let body = self.enabled_generated_body(program, context.prototype)?;
+                // A continuation suspended in the interpreter can have compressed
+                // self-calls to unwind there if the host changes observation modes.
+                (stackless_self_calls.is_empty() && tail_call_count == 0).then_some((id, body))
+            });
             #[cfg(feature = "aot-evidence")]
-            self.record_interpreter_entry(program, context.prototype);
+            if generated.is_none() {
+                self.record_interpreter_entry(program, context.prototype);
+            }
             // A completed child may have changed shared local cells while the
             // caller's registers were saved. Read them before applying results,
             // matching the ordinary inline call return order.
@@ -4943,6 +5015,23 @@ impl Vm {
                     }
                 }
 
+                #[cfg(feature = "aot")]
+                if let Some((id, body)) = generated {
+                    return self.run_generated_frame(
+                        body,
+                        program,
+                        id,
+                        function,
+                        &context,
+                        pc,
+                        registers,
+                        register_cells,
+                        varargs,
+                        pending_return_prefixes,
+                        fuel,
+                    );
+                }
+
                 let loop_result = (|| -> VmFlowResult<ReturnValues> {
                     loop {
                         // Tape-covered instructions need no canonical fetch. Calls and
@@ -5084,60 +5173,19 @@ impl Vm {
                             // accounting and refreshed roots before deopt. Run
                             // only its semantic implementation below.
                         } else {
-                            // Folded logical instructions all have fuel cost
-                            // one, so the restored schedule is the
-                            // instruction's own cost plus its extra units.
-                            let extra_units =
-                                logical_unit_at(frame_logical_units, pc).saturating_sub(1);
-                            let own_cost = self
-                                .instruction_fuel_cost(instruction)
-                                .map_err(|e| e.at_pc(pc))?;
-                            let fuel_cost = own_cost.saturating_add(extra_units);
-                            // Registers are unchanged until this instruction's
-                            // own semantics run below, so one check against the
-                            // group's whole prospective distance covers every
-                            // charge in the loop beneath it: nothing about the
-                            // root snapshot's accuracy depends on how many of
-                            // those charges the fuel budget actually affords.
-                            let weak_collection_due = self.weak_collection_due_within(fuel_cost);
-                            if weak_collection_due
-                                || self.settings.memory_limit_bytes.is_some()
-                                || instruction_may_invoke_guest(&registers, instruction)
-                            {
-                                #[cfg(any(test, feature = "executor-diagnostics"))]
-                                self.note_root_refresh_trigger(instruction.op, false);
-                                self.update_current_gc_roots(
-                                    &registers,
-                                    &register_cells,
-                                    &varargs,
-                                    &pending_return_prefixes,
-                                );
-                            }
-                            // Charge one folded unit at a time -- each costs
-                            // exactly one fuel, by the invariant above -- with
-                            // its own `executed_instructions` advance and
-                            // `maybe_collect` call, so a budget that runs out
-                            // inside this group leaves the schedule exactly
-                            // where the unoptimized program would have left it
-                            // after charging that many folded instructions,
-                            // instead of discarding the whole group's
-                            // already-earned progress (design/58-vm-core2.md
-                            // §C2.3, "fuel exhaustion mid-group"). Real
-                            // dispatch below only ever runs once every unit in
-                            // the group -- folded and own -- has been charged.
-                            for _ in 0..extra_units {
-                                charge_fuel(&mut fuel.state.fuel, fuel.state.fuel_limit, 1)
-                                    .map_err(|error| error.at_pc(pc))?;
-                                self.executed_instructions =
-                                    self.executed_instructions.wrapping_add(1);
-                                self.maybe_collect()?;
-                            }
-                            charge_fuel(&mut fuel.state.fuel, fuel.state.fuel_limit, own_cost)
-                                .map_err(|error| error.at_pc(pc))?;
-                            self.executed_instructions = self.executed_instructions.wrapping_add(1);
-                            self.maybe_collect()?;
-                            self.record_coverage_hit(program_id, context.prototype, function, pc);
-                            self.record_opcode_execution(instruction.op);
+                            self.charge_frame_instruction(
+                                program_id,
+                                context.prototype,
+                                function,
+                                frame_logical_units,
+                                pc,
+                                instruction,
+                                &registers,
+                                &register_cells,
+                                &varargs,
+                                &pending_return_prefixes,
+                                fuel,
+                            )?;
                         }
 
                         pc += 1;
@@ -20020,6 +20068,75 @@ impl Vm {
             clear_register_cell(register_cells, visible)?;
         }
         Ok(true)
+    }
+
+    fn charge_frame_instruction(
+        &mut self,
+        program_id: Option<u32>,
+        prototype: Option<u32>,
+        function: &Function,
+        units: Option<&[u32]>,
+        pc: usize,
+        instruction: Instruction,
+        registers: &[Value],
+        register_cells: &[Option<u32>],
+        varargs: &[Value],
+        pending_return_prefixes: &[Value],
+        fuel: &mut Execution<'_>,
+    ) -> Result<()> {
+        // Folded logical instructions all have fuel cost
+        // one, so the restored schedule is the
+        // instruction's own cost plus its extra units.
+        let extra_units = logical_unit_at(units, pc).saturating_sub(1);
+        let own_cost = self
+            .instruction_fuel_cost(instruction)
+            .map_err(|e| e.at_pc(pc))?;
+        let fuel_cost = own_cost.saturating_add(extra_units);
+        // Registers are unchanged until this instruction's
+        // own semantics run below, so one check against the
+        // group's whole prospective distance covers every
+        // charge in the loop beneath it: nothing about the
+        // root snapshot's accuracy depends on how many of
+        // those charges the fuel budget actually affords.
+        let weak_collection_due = self.weak_collection_due_within(fuel_cost);
+        if weak_collection_due
+            || self.settings.memory_limit_bytes.is_some()
+            || instruction_may_invoke_guest(registers, instruction)
+        {
+            #[cfg(any(test, feature = "executor-diagnostics"))]
+            self.note_root_refresh_trigger(instruction.op, false);
+            self.update_current_gc_roots(
+                registers,
+                register_cells,
+                varargs,
+                pending_return_prefixes,
+            );
+        }
+        // Charge one folded unit at a time -- each costs
+        // exactly one fuel, by the invariant above -- with
+        // its own `executed_instructions` advance and
+        // `maybe_collect` call, so a budget that runs out
+        // inside this group leaves the schedule exactly
+        // where the unoptimized program would have left it
+        // after charging that many folded instructions,
+        // instead of discarding the whole group's
+        // already-earned progress (design/58-vm-core2.md
+        // §C2.3, "fuel exhaustion mid-group"). Real
+        // dispatch below only ever runs once every unit in
+        // the group -- folded and own -- has been charged.
+        for _ in 0..extra_units {
+            charge_fuel(&mut fuel.state.fuel, fuel.state.fuel_limit, 1)
+                .map_err(|error| error.at_pc(pc))?;
+            self.executed_instructions = self.executed_instructions.wrapping_add(1);
+            self.maybe_collect()?;
+        }
+        charge_fuel(&mut fuel.state.fuel, fuel.state.fuel_limit, own_cost)
+            .map_err(|error| error.at_pc(pc))?;
+        self.executed_instructions = self.executed_instructions.wrapping_add(1);
+        self.maybe_collect()?;
+        self.record_coverage_hit(program_id, prototype, function, pc);
+        self.record_opcode_execution(instruction.op);
+        Ok(())
     }
 
     fn instruction_fuel_cost(&self, instruction: Instruction) -> Result<u64> {

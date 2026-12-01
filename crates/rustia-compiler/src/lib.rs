@@ -66,6 +66,8 @@ pub mod callback_source;
 #[doc(hidden)]
 pub mod compiled_call;
 pub mod compiled_host_call;
+#[doc(hidden)]
+pub mod generated_chunk;
 pub mod hosted_rust;
 mod o2;
 mod repeat_condition;
@@ -342,7 +344,8 @@ impl Compiler {
 
     fn compile_chunk(mut self, chunk: &Chunk) -> Result<Program> {
         self.compile_block(&chunk.statements)?;
-        self.emit_instruction(Instruction::new(Opcode::Halt, 0, 0, 0));
+        // A caller can observe the result count of a loadstring chunk.
+        self.emit_instruction(Instruction::new(Opcode::Return, 0, 0, 0));
         if !self.capture_hints.is_empty()
             && self.capture_hints.len() != self.functions.len().saturating_add(1)
         {

@@ -52,6 +52,9 @@ pub use host_object::{
 };
 pub use profile::{GuestSurface, Profile};
 pub use value::{Value, ValueKind};
+#[cfg(feature = "aot")]
+#[doc(hidden)]
+pub use vm::generated::{GeneratedBody, GeneratedExit, GeneratedFrame};
 pub use vm::{
     ClockProvider, EntropyProvider, HardenedLeafProgram, LoadStringCompiler, ModuleResolver,
     ResolvedModule, RetainedValue, StdoutSink, Vm, VmExecution, VmHostCall, VmHostDispatcher,

@@ -11,6 +11,10 @@ const MANIFEST: &str = "[package.metadata.rustia.bundles.gameplay]\nroot='script
 fn typed_manifest_rejects_mistakes() {
     for (config, message) in [
         (MANIFEST.replace("moddable", "modable"), "unknown"),
+        (format!("{MANIFEST}\nmode=123"), "mode"),
+        (format!("{MANIFEST}\nmode='stric-chunk'"), "mode"),
+        (format!("{MANIFEST}\nmode='chunk'"), "moddable paths"),
+        (format!("{MANIFEST}\nmode='strict-chunk'"), "moddable paths"),
         (MANIFEST.replace("score.luau", "../score.luau"), "canonical"),
         (
             MANIFEST.replace("['damage.luau']", "'damage.luau'"),

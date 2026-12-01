@@ -1,0 +1,130 @@
+//! Code-generation interface shared with the matching Cargo build helper.
+//! A generated body can operate on its own registers by index. The engine
+//! retains ownership of live values, error payloads and suspended calls.
+
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct GeneratedError(rustia_vm::Error);
+
+#[doc(hidden)]
+pub type GeneratedResult<T> = std::result::Result<T, GeneratedError>;
+
+#[doc(hidden)]
+pub enum GeneratedExit {
+    Return {
+        first: u8,
+        count: u8,
+    },
+    Halt,
+    Call {
+        next_pc: usize,
+        dst: u8,
+        count: u8,
+        callee: u8,
+        args_start: u8,
+        args_len: u8,
+    },
+    Pending {
+        next_pc: usize,
+    },
+}
+
+impl GeneratedExit {
+    fn into_engine(self) -> rustia_vm::GeneratedExit {
+        use rustia_vm::GeneratedExit as Exit;
+        match self {
+            Self::Return { first, count } => Exit::Return { first, count },
+            Self::Halt => Exit::Halt,
+            Self::Call {
+                next_pc,
+                dst,
+                count,
+                callee,
+                args_start,
+                args_len,
+            } => Exit::Call {
+                next_pc,
+                dst,
+                count,
+                callee,
+                args_start,
+                args_len,
+            },
+            Self::Pending { next_pc } => Exit::Pending { next_pc },
+        }
+    }
+}
+
+#[doc(hidden)]
+pub trait AotGeneratedCode {
+    fn execute(frame: &mut GeneratedFrame<'_, '_, '_>, pc: usize)
+        -> GeneratedResult<GeneratedExit>;
+}
+
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct GeneratedBody(pub(crate) rustia_vm::GeneratedBody);
+
+impl GeneratedBody {
+    pub const fn of<B: AotGeneratedCode>() -> Self {
+        Self(call::<B>)
+    }
+}
+
+fn call<B: AotGeneratedCode>(
+    frame: &mut rustia_vm::GeneratedFrame<'_, '_>,
+    pc: usize,
+) -> rustia_vm::Result<rustia_vm::GeneratedExit> {
+    B::execute(&mut GeneratedFrame(frame), pc)
+        .map(GeneratedExit::into_engine)
+        .map_err(|error| error.0)
+}
+
+#[doc(hidden)]
+pub struct GeneratedFrame<'frame, 'vm, 'host>(&'frame mut rustia_vm::GeneratedFrame<'vm, 'host>);
+
+// These methods forward only register indices, constant indices, PC values,
+// and branch decisions. Preserve the original VM error through the adapter.
+macro_rules! frame_operations {
+    ($($name:ident($($arg:ident: $ty:ty),*) -> $result:ty;)*) => {$(
+        #[inline]
+        pub fn $name(&mut self, $($arg: $ty),*) -> GeneratedResult<$result> {
+            self.0.$name($($arg),*).map_err(GeneratedError)
+        }
+    )*};
+}
+
+impl GeneratedFrame<'_, '_, '_> {
+    frame_operations! {
+        checkpoint(pc: usize) -> ();
+        load_const(dst: u8, index: usize) -> ();
+        copy(dst: u8, src: u8) -> ();
+        clear_local(reg: u8) -> ();
+        load_function(dst: u8, index: i32) -> ();
+        not(dst: u8, src: u8) -> ();
+        coerce_for_number(dst: u8, src: u8, role: u8) -> ();
+        truthy(reg: u8) -> bool;
+        for_prep(base: u8) -> bool;
+        for_loop(base: u8) -> bool;
+        get_global(dst: u8, key: i32) -> bool;
+        set_global(src: u8, key: i32) -> bool;
+        get_import(dst: u8, descriptor: i32) -> bool;
+        add(dst: u8, lhs: u8, rhs: u8) -> bool;
+        sub(dst: u8, lhs: u8, rhs: u8) -> bool;
+        mul(dst: u8, lhs: u8, rhs: u8) -> bool;
+        div(dst: u8, lhs: u8, rhs: u8) -> bool;
+        floor_div(dst: u8, lhs: u8, rhs: u8) -> bool;
+        modulo(dst: u8, lhs: u8, rhs: u8) -> bool;
+        pow(dst: u8, lhs: u8, rhs: u8) -> bool;
+        equal(dst: u8, lhs: u8, rhs: u8) -> bool;
+        not_equal(dst: u8, lhs: u8, rhs: u8) -> bool;
+        less(dst: u8, lhs: u8, rhs: u8) -> bool;
+        less_equal(dst: u8, lhs: u8, rhs: u8) -> bool;
+        greater(dst: u8, lhs: u8, rhs: u8) -> bool;
+        greater_equal(dst: u8, lhs: u8, rhs: u8) -> bool;
+    }
+
+    pub fn invalid_pc(&self, pc: usize) -> GeneratedError {
+        GeneratedError(self.0.invalid_pc(pc))
+    }
+}
