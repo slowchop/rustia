@@ -2,6 +2,10 @@
 //! Generated Rust owns its control flow. The VM owns values, captures, budgets,
 //! error locations and transfers that suspend the running chunk.
 use super::*;
+mod library;
+pub use library::GeneratedBuiltin;
+
+mod data;
 
 pub type GeneratedBody =
     for<'a, 'h> fn(&mut GeneratedFrame<'a, 'h>, usize) -> Result<GeneratedExit>;
@@ -37,7 +41,7 @@ pub struct GeneratedFrame<'a, 'h> {
     varargs: &'a [Value],
     prefixes: &'a [Value],
     fuel: &'a mut Execution<'h>,
-    pending: Option<(DeferredBytecodeCall, BytecodeContinuation)>,
+    pending: Option<(VmFlow<ReturnValues>, BytecodeContinuation)>,
 }
 
 macro_rules! binary_operations {
@@ -162,7 +166,10 @@ impl GeneratedFrame<'_, '_> {
                 Ok(true)
             }
             ImplicitStep::Call(request) => {
-                self.pending = Some((request, BytecodeContinuation::WriteFirst { register: dst }));
+                self.pending = Some((
+                    VmFlow::Call(request),
+                    BytecodeContinuation::WriteFirst { register: dst },
+                ));
                 Ok(false)
             }
         }
@@ -204,7 +211,7 @@ impl GeneratedFrame<'_, '_> {
             self.fuel,
         )?;
         if let ImplicitStep::Call(request) = step {
-            self.pending = Some((request, BytecodeContinuation::Discard));
+            self.pending = Some((VmFlow::Call(request), BytecodeContinuation::Discard));
             return Ok(false);
         }
         Ok(true)
@@ -237,7 +244,7 @@ impl GeneratedFrame<'_, '_> {
             }
             ImplicitStep::Call(request) => {
                 self.pending = Some((
-                    request,
+                    VmFlow::Call(request),
                     BytecodeContinuation::Import {
                         register: dst,
                         state,
@@ -301,7 +308,7 @@ impl GeneratedFrame<'_, '_> {
             }
             ImplicitStep::Call(request) => {
                 self.pending = Some((
-                    request,
+                    VmFlow::Call(request),
                     BytecodeContinuation::WriteTruthy {
                         register: dst,
                         invert,
@@ -399,12 +406,12 @@ impl Vm {
                     )));
                 }
                 GeneratedExit::Pending { next_pc } => {
-                    let (request, continuation) = frame.pending.take().ok_or_else(|| {
+                    let (flow, continuation) = frame.pending.take().ok_or_else(|| {
                         stopped(Error::new(ErrorKind::InvalidProgram {
                             reason: "generated entry did not request a transfer",
                         }))
                     })?;
-                    (next_pc, continuation, VmFlow::Call(request))
+                    (next_pc, continuation, flow)
                 }
                 GeneratedExit::Call {
                     next_pc,

@@ -25,6 +25,7 @@ use native_continuations::NativeFrameStorage;
 mod program_entry;
 mod require;
 mod scoped_host;
+mod table_instructions;
 pub use captures::{CaptureStorage, FunctionInspection, InspectedFunctionKind, RetainedCapture};
 use host_objects::HostObjectTypeBinding;
 use require::{try_clone_module_load, try_clone_module_loads, ModuleLoad, SuspendedRequireFrame};
@@ -6079,47 +6080,7 @@ impl Vm {
                                     })?;
                             }
                             Opcode::NewArray => {
-                                let first = instruction.b as usize;
-                                let len = instruction.c as usize;
-                                let end = first.checked_add(len).ok_or_else(|| {
-                                    Error::new(ErrorKind::InvalidProgram {
-                                        reason: "array literal register window overflow",
-                                    })
-                                    .at_pc(pc - 1)
-                                })?;
-                                if end > registers.len() {
-                                    return Err(Error::new(ErrorKind::RegisterOutOfBounds {
-                                        register: end,
-                                        max: registers.len(),
-                                    })
-                                    .at_pc(pc - 1));
-                                }
-                                // `compile_table_to` carries the constructor's
-                                // hash-field count in aux; only the PUC layout
-                                // consumes the pre-sizing hint.
-                                let table = if self.profile.is_puc51_compat() {
-                                    let hash_size =
-                                        usize::try_from(instruction.aux).map_err(|_| {
-                                            Error::new(ErrorKind::InvalidProgram {
-                                                reason: "negative table constructor hash hint",
-                                            })
-                                            .at_pc(pc - 1)
-                                        })?;
-                                    let values = &registers[first..end];
-                                    self.ensure_memory_growth(
-                                        VmCell::puc_table_live_bytes(values.len(), hash_size),
-                                        values,
-                                    )
-                                    .map_err(|error| error.at_pc(pc - 1))?;
-                                    self.heap
-                                        .try_alloc_puc_table_from_parts(values.to_vec(), hash_size)
-                                        .ok_or_else(|| {
-                                            Error::new(ErrorKind::OutOfMemory).at_pc(pc - 1)
-                                        })?
-                                } else {
-                                    self.heap.alloc_array_table(&registers[first..end])
-                                };
-                                set_register(&mut registers, instruction.a, Value::table(table))
+                                self.construct_table(&mut registers, instruction)
                                     .map_err(|e| e.at_pc(pc - 1))?;
                             }
                             Opcode::IpairsPrep => {
@@ -6560,27 +6521,16 @@ impl Vm {
                                         attach_instruction_source(program, function, pc - 1, e)
                                     })?;
                                 let key = self
-                                    .instruction_string_key_value(
+                                    .load_table_key(
                                         program,
                                         program_id,
-                                        instruction.aux,
-                                        "negative table-key constant index",
-                                        "table-key constant must be a string",
+                                        instruction,
+                                        object,
+                                        &mut registers,
                                     )
                                     .map_err(|e| {
                                         attach_instruction_source(program, function, pc - 1, e)
                                     })?;
-                                let key = self.canonicalize_existing_string_key(
-                                    program_id,
-                                    instruction.aux,
-                                    key,
-                                );
-                                self.advance_fused_instruction_steps_with_root(1, object)?;
-                                if instruction.c != 0 {
-                                    set_register(&mut registers, instruction.c, key).map_err(
-                                        |e| attach_instruction_source(program, function, pc - 1, e),
-                                    )?;
-                                }
                                 let value = self
                                     .get_index_value_with_inline_cache_step(
                                         program,
@@ -6777,43 +6727,17 @@ impl Vm {
                                     get_register(&registers, instruction.b).map_err(|e| {
                                         attach_instruction_source(program, function, pc - 1, e)
                                     })?;
-                                let expected_key = self
-                                    .instruction_string_key_value(
+                                let key = self
+                                    .store_table_key(
                                         program,
                                         program_id,
                                         instruction.aux,
-                                        "negative table-key constant index",
-                                        "table-key constant must be a string",
+                                        object,
+                                        preloaded_key,
                                     )
                                     .map_err(|e| {
                                         attach_instruction_source(program, function, pc - 1, e)
                                     })?;
-                                let key = if let Some(preloaded_key) = preloaded_key {
-                                    let matches = self
-                                        .raw_equal_values(preloaded_key, expected_key)
-                                        .map_err(|e| {
-                                            attach_instruction_source(program, function, pc - 1, e)
-                                        })?;
-                                    if !matches {
-                                        return Err(attach_instruction_source(
-                                            program,
-                                            function,
-                                            pc - 1,
-                                            Error::new(ErrorKind::InvalidProgram {
-                                                reason: "preloaded table-key register does not match the constant",
-                                            }),
-                                        ));
-                                    }
-                                    expected_key
-                                } else {
-                                    self.advance_fused_instruction_steps_with_root(1, object)?;
-                                    expected_key
-                                };
-                                let key = self.canonicalize_existing_string_key(
-                                    program_id,
-                                    instruction.aux,
-                                    key,
-                                );
                                 let step = self
                                     .set_index_value_with_inline_cache_step(
                                         program,

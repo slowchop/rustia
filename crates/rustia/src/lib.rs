@@ -235,7 +235,7 @@ pub use function::{
 #[cfg(feature = "aot")]
 #[doc(hidden)]
 pub use generated_frame::{
-    AotGeneratedCode, GeneratedBody, GeneratedError, GeneratedExit, GeneratedFrame, GeneratedResult,
+    AotGeneratedCode, GeneratedBody, GeneratedBuiltin, GeneratedError, GeneratedExit, GeneratedFrame, GeneratedResult,
 };
 pub use host_function::{HostFunction, IntoHostFunctionDefinition};
 pub use invocation::{
