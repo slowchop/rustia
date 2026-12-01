@@ -37,6 +37,16 @@ root = "counter"
 entry = "suspension.luau"
 mode = "strict-chunk"
 
+[package.metadata.rustia.bundles.data]
+root = "counter"
+entry = "data.luau"
+mode = "strict-chunk"
+
+[package.metadata.rustia.bundles.library]
+root = "counter"
+entry = "library.luau"
+mode = "strict-chunk"
+
 [features]
 aot-evidence = ["rustia/aot-evidence"]
 native-dev = ["dep:libloading", "dep:rustia-build", "rustia-build/dev-native", "dep:tempfile"]

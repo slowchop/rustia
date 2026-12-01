@@ -10,4 +10,6 @@ The `round` strict bundle and [chunk host](src/chunk_main.rs) exercise compiled 
 
 The [suspension bundle](counter/suspension.luau) and [tests](tests/suspension.rs) check resumed guest frames, host effects, errors and calls through runtime-compiled source in two independent VMs.
 
+The [data fixture](counter/data.luau) checks table identity, mutation, metamethods and iterator suspension in strict chunk mode. The [data tests](src/data_tests.rs) compare the public generated and interpreter-only execution modes. The [library fixture](counter/library.luau) and [public API test](tests/library_operations.rs) check math, binary strings, buffers, vectors, a sort comparator and userdata metamethods, including their guest-visible side effects.
+
 From this directory run `cargo test --locked --features native-dev,aot-evidence`. The same linked callback runs in generated and interpreter-only modes, and a forced interpreter entry identifies the packaged module. The [package check](../../tools/check-gameplay-aot.js) executes source-free release packages. Build output belongs to Cargo's target directory. A development session reads only permitted override paths and writes compiler output to its scratch directory. [Demo map](../EGM.md)

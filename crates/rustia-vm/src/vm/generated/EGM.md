@@ -1,0 +1,7 @@
+# Generated frame operations
+
+[Generated frames](../generated.rs) retain the VM register file, captures, values and fuel across generated Rust entries and guest calls.
+
+[data.rs](data.rs) implements table allocation, indexed reads and writes, constructor appends, unary operators, concatenation and iterator steps. The original iterator window and branch target are saved across calls and coroutine yields.
+
+[library.rs](library.rs) provides statically selected standard-library operations on a generated frame.
