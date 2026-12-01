@@ -216,6 +216,10 @@ run("cargo", ["test", "--locked", "--manifest-path", gameplayManifest, "--featur
 run("cargo", ["test", "--locked", "-p", "rustia-vm", "--features", "aot-evidence,bundled-program", "--lib"]);
 run("cargo", ["test", "--locked", "-p", "rustia-build", "--features", "dev-native", "--lib"]);
 run("cargo", ["run", "--locked", "-p", "rustia-conformance", "--features", "aot-evidence", "--", "--check-aot-coverage", "."]);
+run("python3", ["tools/test-compiled-corpus.py"]);
+run("cargo", ["test", "--locked", "-p", "rustia-conformance", "--features", "compiled-corpus", "--lib", "compiled_corpus"]);
+run("python3", ["tools/check-compiled-corpus.py", "--jobs", "2"]);
+run("python3", ["tools/check-compiled-corpus.py", "--profile", "release", "--jobs", "2", "--case", "upstream.luau-0-709.calls", "--case", "upstream.luau-0-709.coroutine", "--case", "upstream.luau-0-709.pcall", "--case", "upstream.luau-0-709.errors"]);
 run("cargo", ["run", "--release", "--locked", "-p", "rustia-conformance", "--", ".", "upstream.luau-0-709.calls"]);
 run("cargo", ["test", "--locked", "-p", "rustia", "--features", "aot-evidence", "--lib", "aot::tests"]);
 run("cargo", ["test", "--locked", "-p", "rustia", "--features", "aot", "--doc", "AotBundle::mount"]);
@@ -258,6 +262,7 @@ const packageScripts = new Set([
   "tools/check-facade-api.js", "tools/check-gameplay-aot.js",
 ]);
 function stageOf({ command, args }) {
+  if (command === "python3" && args[0] === "tools/check-compiled-corpus.py") return "release";
   if (command === "cargo") {
     if (args[0] === "test" && args.includes("--workspace")) return "workspace";
     return ["fmt", "metadata", "fetch"].includes(args[0]) ? "quick" : "release";

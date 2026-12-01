@@ -103,8 +103,11 @@ mod tests {
             assert!(vm
                 .load(
                     r#"
-                behavior = "cycle"
+                behavior = "fail"
                 local ok, message = pcall(lookup, "./state")
+                assert(not ok and string.find(message, "initialization refused", 1, true))
+                behavior = "cycle"
+                ok, message = pcall(lookup, "./state")
                 assert(not ok and string.find(message, "in the process of being required", 1, true))
                 behavior = "wait"
                 local owner = coroutine.create(function() return lookup("./state") end)
@@ -119,6 +122,9 @@ mod tests {
             "#
                 )
                 .eval::<bool>()?);
+            let evidence = vm.take_aot_evidence().unwrap();
+            check_mode(&evidence, mode)?;
+            vm.start_aot_evidence(mode);
             let fresh = bundle.run(&mut vm)?;
             vm.globals()?.set_live(&mut vm, "new_lookup", &fresh[0])?;
             assert!(vm
@@ -129,6 +135,109 @@ mod tests {
             "#
                 )
                 .eval::<bool>()?);
+            check_mode(&vm.take_aot_evidence().unwrap(), mode)?;
+        }
+        Ok(())
+    }
+
+    fn check_mode(evidence: &rustia::AotExecutionEvidence, mode: AotExecutionMode) -> Result<()> {
+        match mode {
+            AotExecutionMode::Enabled => evidence.require_packaged_aot()?,
+            AotExecutionMode::InterpreterOnly => {
+                let mut rows = evidence.bodies().filter(|row| row.packaged).peekable();
+                assert!(rows.peek().is_some());
+                assert!(rows.all(|row| row.generated == 0 && row.interpreted > 0));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cancelling_an_owner_releases_its_claim_and_resumes_the_new_packaged_owner() -> Result<()> {
+        let bundle = &scripts::IMPORTS;
+        for mode in [AotExecutionMode::Enabled, AotExecutionMode::InterpreterOnly] {
+            let mut vm = RustiaBuilder::standard().aot_bundle(bundle).build()?;
+            vm.start_aot_evidence(mode);
+            let lookup = bundle.run(&mut vm)?;
+            vm.globals()?.set_live(&mut vm, "lookup", &lookup[0])?;
+            vm.exec(
+                r#"
+                behavior = "wait"
+                local first = coroutine.create(function() return lookup("./state") end)
+                local ok, stage = coroutine.resume(first)
+                assert(ok and stage == "loading")
+                assert(coroutine.close(first))
+                second = coroutine.create(function() return lookup("./state") end)
+                ok, stage = coroutine.resume(second)
+                assert(ok and stage == "loading")
+            "#,
+            )?;
+            check_mode(&vm.take_aot_evidence().unwrap(), mode)?;
+            // Observe only the resume; earlier generated entries cannot satisfy this check.
+            vm.start_aot_evidence(mode);
+            vm.exec(
+                r#"
+                local ok, state = coroutine.resume(second)
+                assert(ok and state.read() == 42 and coroutine.status(second) == "dead")
+                resumed_state = state
+            "#,
+            )?;
+            let evidence = vm.take_aot_evidence().unwrap();
+            check_mode(&evidence, mode)?;
+            assert!(evidence
+                .bodies()
+                .any(|r| r.packaged && r.module.ends_with("/state.luau") && r.prototype.is_none()));
+            assert!(evidence
+                .bodies()
+                .any(|r| r.packaged && r.module.ends_with("/state.luau") && r.prototype.is_some()));
+            assert!(evidence.bodies().any(|r| r.packaged
+                && r.module.ends_with("/import.luau")
+                && r.prototype.is_some()));
+            vm.exec("assert(lookup('./state') == resumed_state)")?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn packaged_import_calls_host_source_and_reenters_packaged_code() -> Result<()> {
+        for mode in [AotExecutionMode::Enabled, AotExecutionMode::InterpreterOnly] {
+            let resolver = ServiceModuleResolver::from_fn(|key, referrer| {
+                assert_eq!(key, "bridge");
+                assert!(referrer.is_some_and(|name| name.ends_with("/import.luau")));
+                Ok(ModuleSource::new(
+                    "runtime-bridge",
+                    "return function(path) local state = lookup(path); return state.read() + 7 end",
+                ))
+            });
+            let bundle = &scripts::IMPORTS;
+            let mut vm = RustiaBuilder::standard()
+                .module_resolver(resolver)
+                .aot_bundle(bundle)
+                .build()?;
+            let values = bundle.run(&mut vm)?;
+            vm.globals()?.set_live(&mut vm, "lookup", &values[0])?;
+            let lookup = values[0].as_function(&vm)?.unwrap();
+            vm.start_aot_evidence(mode);
+            let score: i64 = lookup.call(&mut vm, ("bridge", "./state"))?;
+            assert_eq!(score, 50);
+            let evidence = vm.take_aot_evidence().unwrap();
+            check_mode(&evidence, mode)?;
+            let imported = evidence
+                .bodies()
+                .find(|r| r.packaged && r.module.ends_with("/import.luau") && r.prototype.is_some())
+                .unwrap();
+            assert!(imported.generated + imported.interpreted >= 2);
+            assert!(evidence.bodies().any(|r| !r.packaged
+                && r.module == "runtime-bridge"
+                && r.prototype.is_none()
+                && r.interpreted > 0));
+            assert!(evidence.bodies().any(|r| !r.packaged
+                && r.module == "runtime-bridge"
+                && r.prototype.is_some()
+                && r.interpreted > 0));
+            assert!(evidence
+                .bodies()
+                .any(|r| r.packaged && r.module.ends_with("/state.luau") && r.prototype.is_some()));
         }
         Ok(())
     }

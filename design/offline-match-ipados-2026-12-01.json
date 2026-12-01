@@ -1,0 +1,79 @@
+{
+  "date": "2026-12-01",
+  "source_commit": "7e838edbc6d37166a8491f8ed0d5b73cdfc7a5fc",
+  "package": "demos/gameplay-aot",
+  "binary": "rustia-offline-match",
+  "target": "aarch64-apple-ios",
+  "execution_environment": "Physical Arm64 iPad running iPadOS 27.2.1, launched over USB.",
+  "build": "Cargo release with aot-evidence. The ranked helper uses power * 2 in stock and power * 3 in rebuilt.",
+  "packages": {
+    "stock": {
+      "executable_sha256_before_signing": "3231fb828d7739e9b9e586b34bf5af5f939bd59a3ef95a7c02c5c22776a39eea",
+      "loose_luau_files": 0,
+      "stdout": "ranked=6,14 hits=[6, 8] casual=3,7 hits=[3, 4]",
+      "exit_code": 0
+    },
+    "rebuilt": {
+      "executable_sha256_before_signing": "04c76fe69589eafdda7e01b321583cd9988fdfdb7291af2d103b68c8c6be83fa",
+      "loose_luau_files": 0,
+      "stdout": "ranked=9,21 hits=[9, 12] casual=3,7 hits=[3, 4]",
+      "exit_code": 0
+    }
+  },
+  "execution_checks": [
+    "Both VMs required compiled startup of entry, combat and the selected rules module.",
+    "Each turn required generated entry for advance, tick and damage. A packaged interpreter entry fails the run.",
+    "Both Rust damage logs summed to their VM scores. The delivered packages contained no complete original or edited Luau input."
+  ],
+  "network_control": "The control connected to api.github.com on TCP port 443 before the test and saved the numeric address. Each later probe used that same address. The iPad Wi-Fi setting was turned off for both games and restored to its original value. All temporary test apps were removed.",
+  "observations": [
+    {
+      "phase": "rustia-online",
+      "tcp": "connected",
+      "path_before": "satisfied",
+      "path_after": "satisfied",
+      "errno": 0,
+      "kernel_no_route": false
+    },
+    {
+      "phase": "rustia-offline",
+      "tcp": "failed",
+      "path_before": "unsatisfied",
+      "path_after": "unsatisfied",
+      "errno": 51,
+      "kernel_no_route": true
+    },
+    {
+      "game": "stock",
+      "exit_code": 0
+    },
+    {
+      "phase": "rustia-offline",
+      "tcp": "failed",
+      "path_before": "unsatisfied",
+      "path_after": "unsatisfied",
+      "errno": 51,
+      "kernel_no_route": true
+    },
+    {
+      "game": "rebuilt",
+      "exit_code": 0
+    },
+    {
+      "phase": "rustia-offline",
+      "tcp": "failed",
+      "path_before": "unsatisfied",
+      "path_after": "unsatisfied",
+      "errno": 51,
+      "kernel_no_route": true
+    },
+    {
+      "phase": "rustia-restored",
+      "tcp": "connected",
+      "path_before": "satisfied",
+      "path_after": "satisfied",
+      "errno": 0,
+      "kernel_no_route": false
+    }
+  ]
+}

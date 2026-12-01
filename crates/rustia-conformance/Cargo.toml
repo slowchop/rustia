@@ -1,5 +1,6 @@
 [package]
 name = "rustia-conformance"
+default-run = "rustia-conformance"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,6 +16,7 @@ include = ["src/**", "tests/**", "corpus/**", "LICENSE-*"]
 
 [features]
 aot-evidence = ["rustia-vm/aot-evidence"]
+compiled-corpus = ["aot-evidence", "rustia-vm/bundled-program"]
 
 [dependencies]
 rustia.workspace = true
@@ -28,3 +30,8 @@ workspace = true
 [[bin]]
 name = "rustia-conformance"
 path = "src/main.rs"
+
+[[bin]]
+name = "rustia-emit-corpus"
+path = "src/emit_corpus.rs"
+required-features = ["compiled-corpus"]

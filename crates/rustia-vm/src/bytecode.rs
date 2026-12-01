@@ -41,6 +41,10 @@ pub struct Program {
 /// deterministic-collection boundaries; the VM fires one collection per
 /// crossed boundary at that instruction's edge, so the collection lattice is
 /// the unoptimized program's.
+#[cfg_attr(
+    feature = "bundled-program",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProgramLogicalUnits {
     main: Box<[u32]>,
@@ -78,6 +82,19 @@ impl ProgramLogicalUnits {
     /// identity, matching the VM's treatment of a missing unit as one.
     pub fn function_is_identity(&self, prototype: Option<usize>) -> bool {
         self.function_units(prototype).iter().all(|unit| *unit == 1)
+    }
+
+    #[cfg(feature = "bundled-program")]
+    pub(crate) fn fits(&self, main: &Function, functions: &[Function]) -> bool {
+        let valid =
+            |units: &[u32], f: &Function| units.len() == f.code.len() && !units.contains(&0);
+        valid(&self.main, main)
+            && self.functions.len() == functions.len()
+            && self
+                .functions
+                .iter()
+                .zip(functions)
+                .all(|(units, f)| valid(units, f))
     }
 
     fn function_units(&self, prototype: Option<usize>) -> &[u32] {

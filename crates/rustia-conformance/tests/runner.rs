@@ -1,7 +1,7 @@
 use rustia_conformance::{
     list_repository_pending, repository_from_crate_manifest, run_repository, run_repository_case,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process;
@@ -50,6 +50,7 @@ fn upstream_luau_0709_inventory_is_complete() {
 
     let provenance =
         fs::read_to_string(repo.join("conformance/upstream/luau-0.709/PROVENANCE.tsv")).unwrap();
+    let official_cases = official_oracle_cases(&repo);
     let mut provenance_paths = BTreeSet::new();
     for (line_number, line) in provenance.lines().enumerate() {
         if line.is_empty() || line.starts_with('#') {
@@ -65,8 +66,9 @@ fn upstream_luau_0709_inventory_is_complete() {
             "conformance/upstream/luau-0.709/tests/conformance/",
             line_number + 1,
         );
-        assert_valid_oracle_command(fields[6], line_number + 1);
-        provenance_paths.insert(fields[3].to_owned());
+        assert!(fields[6].starts_with("<build>/Luau.Conformance "));
+        assert_valid_oracle_command(fields[6], fields[2], &official_cases, line_number + 1);
+        assert!(provenance_paths.insert(fields[3].to_owned()));
     }
     assert_eq!(provenance_paths, copied);
 }
@@ -352,6 +354,7 @@ fn upstream_luau_0709_derived_fixtures_have_provenance() {
     let provenance =
         fs::read_to_string(repo.join("conformance/fixtures/upstream-luau-0.709/PROVENANCE.tsv"))
             .unwrap();
+    let official_cases = official_oracle_cases(&repo);
     let mut provenance_paths = BTreeSet::new();
     for (line_number, line) in provenance.lines().enumerate() {
         if line.is_empty() || line.starts_with('#') {
@@ -367,7 +370,7 @@ fn upstream_luau_0709_derived_fixtures_have_provenance() {
             "conformance/fixtures/upstream-luau-0.709/",
             line_number + 1,
         );
-        assert_valid_oracle_command(fields[6], line_number + 1);
+        assert_valid_oracle_command(fields[6], fields[2], &official_cases, line_number + 1);
         if fields[6].starts_with("source-inspection:") {
             assert!(
                 fields[2].contains("VM/src/") || fields[2] == "tests/Conformance.test.cpp",
@@ -1052,11 +1055,71 @@ fn assert_safe_slash_path(path: &str, line_number: usize) {
     );
 }
 
-fn assert_valid_oracle_command(command: &str, line_number: usize) {
-    let valid = command.starts_with(
-        "LUAU_CONFORMANCE_SOURCE_DIR=<upstream>/tests/conformance \
-         <build>/Luau.Conformance --test-case=Conformance/",
-    ) || command
+fn official_oracle_cases(repo: &Path) -> BTreeMap<String, String> {
+    let receipt =
+        fs::read_to_string(repo.join("conformance/upstream/luau-0.709/oracle-results.tsv"))
+            .unwrap();
+    let mut cases = BTreeMap::new();
+    for row in receipt.lines().filter(|line| !line.starts_with('#')) {
+        let columns: Vec<_> = row.split('\t').collect();
+        assert_eq!(columns.len(), 6);
+        let name = columns[3];
+        let executed = columns[5].split(',').any(|count| {
+            count
+                .split_once(':')
+                .is_some_and(|(case, n)| case == name && n.parse::<usize>().is_ok_and(|n| n > 0))
+        });
+        assert!(
+            executed,
+            "official case {name} did not finish {}",
+            columns[0]
+        );
+        assert!(cases
+            .insert(format!("tests/conformance/{}", columns[0]), name.to_owned())
+            .is_none());
+    }
+    assert_eq!(cases.len(), 49);
+    cases
+}
+
+fn assert_valid_oracle_command(
+    command: &str,
+    sources: &str,
+    cases: &BTreeMap<String, String>,
+    line_number: usize,
+) {
+    if command.starts_with("<build>/Luau.Conformance ") {
+        let names: Vec<_> = sources
+            .split(',')
+            .map(str::trim)
+            .filter(|source| source.ends_with(".luau"))
+            .map(|source| {
+                cases
+                    .get(source)
+                    .unwrap_or_else(|| panic!("unmapped official source {source}"))
+                    .as_str()
+            })
+            .collect();
+        assert!(!names.is_empty());
+        let native = if names
+            .iter()
+            .any(|name| matches!(*name, "Native" | "NativeTypeAnnotations"))
+        {
+            " --codegen"
+        } else {
+            ""
+        };
+        assert_eq!(
+            command,
+            format!(
+                "<build>/Luau.Conformance --fflags=false{native} --run_test=Conformance/{}",
+                names.join(",")
+            ),
+            "incorrect official oracle selection on provenance line {line_number}"
+        );
+        return;
+    }
+    let valid = command
         .starts_with("<build>/Luau.Repl conformance/fixtures/upstream-luau-0.709/")
         || command.starts_with("<build>/luau --fflags=false conformance/fixtures/upstream-luau-0.709/")
         || command.starts_with("<build>/luau --fflags=false,LuauExplicitTypeInstantiationSyntax=true conformance/fixtures/upstream-luau-0.709/")
@@ -1079,6 +1142,11 @@ fn aot_coverage_separates_rejections_uncalled_bodies_and_dynamic_chunks() {
         "case.nested\tstdlib\ttest.aot\tReproducibleStandard\tluau-0.709\tnumber:42\tconformance/fixtures/nested.luau",
         "case.bad\tstdlib\ttest.aot\tReproducibleStandard\tluau-0.709\terror_contains:expression\tconformance/fixtures/bad.luau",
     ]);
+    fs::write(
+        repo.path().join("conformance/compiled-error-phases.tsv"),
+        "case.bad\tfrontend\n",
+    )
+    .unwrap();
     let report = rustia_conformance::aot_coverage::measure(repo.path(), true).unwrap();
     assert!(report
         .detail
@@ -1114,6 +1182,11 @@ fn aot_coverage_observes_harness_and_fingerprints_manifest_expectations() {
         "case.harness\tstdlib\ttest.aot\tReproducibleStandard\tluau-0.709\tnumber:42\t{path}"
     );
     repo.write_manifest(&row);
+    fs::write(
+        repo.path().join("conformance/compiled-error-phases.tsv"),
+        "",
+    )
+    .unwrap();
     let original = rustia_conformance::aot_coverage::measure(repo.path(), true).unwrap();
     repo.write_manifest(&row.replace("number:42", "pass"));
     let weakened = rustia_conformance::aot_coverage::measure(repo.path(), true).unwrap();
@@ -1147,4 +1220,41 @@ fn aot_coverage_observes_harness_and_fingerprints_manifest_expectations() {
         };
         assert_ne!(digest(&original.summary), digest(&weakened.summary));
     }
+}
+
+#[cfg(feature = "compiled-corpus")]
+#[test]
+fn compiled_corpus_emitter_and_inventory_reject_a_matching_error_at_the_wrong_phase() {
+    let repo = FixtureRepo::new("wrong-phase");
+    repo.write_ref("test.phase\tstdlib\tupstream\tluau-0.709\tRuntime error control.");
+    repo.write_manifest("case.runtime\tstdlib\ttest.phase\tReproducibleStandard\tluau-0.709\terror_contains:arguments\tconformance/fixtures/arity.luau");
+    fs::write(
+        repo.path().join("conformance/compiled-error-phases.tsv"),
+        "case.runtime\truntime\n",
+    )
+    .unwrap();
+    repo.write_fixture("arity.luau", "return type(1");
+    for mode in ["default", "reachability-exact"] {
+        let error = rustia_conformance::compiled_corpus::emit(
+            repo.path(),
+            &repo.path().join("shard"),
+            mode,
+            0,
+            1,
+        )
+        .unwrap_err();
+        let diagnostic = error.to_string();
+        assert!(
+            diagnostic.contains("expected guest execution"),
+            "{diagnostic}"
+        );
+        assert!(diagnostic.contains("arguments"), "{diagnostic}");
+    }
+    assert!(
+        rustia_conformance::aot_coverage::measure(repo.path(), false)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("expected guest execution")
+    );
 }

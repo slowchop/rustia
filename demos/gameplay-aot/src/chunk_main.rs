@@ -73,8 +73,17 @@ mod tests {
                         assert_eq!(values[0].as_number(vm)?, Some(22.0));
                         assert!(values[2].is_nil(vm)?);
                         let award = values[1].as_function(vm)?.unwrap();
-                        let result: (f64, Option<f64>) = award.call(vm, -3)?;
-                        assert_eq!(result, (0.0, None));
+                        // Bundle globals belong to this installation.
+                        vm.globals()?.set_live(vm, "round_award", &values[1])?;
+                        assert_eq!(
+                            vm.eval::<i64>("return getfenv(round_award).round_score")?,
+                            22
+                        );
+                        let arg = vm.load("return -3").eval_live()?;
+                        let result = award.call_values(vm, &[arg])?;
+                        assert_eq!(result.len(), 2);
+                        assert_eq!(result[0].as_number(vm)?, Some(0.0));
+                        assert!(result[1].is_nil(vm)?);
                     }
                 }
             }
