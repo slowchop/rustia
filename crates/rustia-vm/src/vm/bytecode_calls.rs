@@ -362,6 +362,7 @@ impl Vm {
             .map_err(|_| Error::new(ErrorKind::OutOfMemory).without_source_location())?;
         let environment = self.current_environment()?;
         self.call_stack.push(CallStackFrame {
+            thread_stack_top: self.current_thread_stack_top(),
             instruction: None,
             program: Some(program_id),
             function: None,
@@ -400,6 +401,7 @@ impl Vm {
             .map_err(|_| Error::new(ErrorKind::OutOfMemory).without_source_location())?;
         let environment = self.current_environment()?;
         self.call_stack.push(CallStackFrame {
+            thread_stack_top: self.current_thread_stack_top(),
             instruction: None,
             program: None,
             function: None,
@@ -605,6 +607,7 @@ impl Vm {
                 prototype: frame.prototype,
             },
             Some(ResumedFunctionState {
+                thread_stack_top: frame.thread_stack_top,
                 pc: frame.pc,
                 registers: frame.registers,
                 register_cells: frame.register_cells,
@@ -710,6 +713,7 @@ impl Vm {
         let depth = state.depth;
         let call_site = state.call_site.clone();
         let caller = SuspendedBytecodeFrameStorage::try_new(SuspendedBytecodeFrame {
+            thread_stack_top: self.current_thread_stack_top(),
             program_id,
             prototype: context.prototype,
             current_function: context.current_function,

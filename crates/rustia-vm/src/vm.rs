@@ -3,6 +3,9 @@
 #[cfg(feature = "aot")]
 mod aot;
 #[cfg(feature = "aot")]
+#[doc(hidden)]
+pub mod generated;
+#[cfg(feature = "aot")]
 pub use aot::AotCallback;
 mod builtin_arguments;
 mod bytecode_calls;
@@ -76,7 +79,11 @@ use std::num::NonZeroU64;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 
-const MAX_TABLE_UNPACK_RESULTS: usize = 7_999;
+// Luau 0.709 LUAI_MAXCSTACK and MAX_STACK_SIZE with its default 16-byte TValue.
+// Count logical guest slots independently of Rustia's heap representation and host quotas.
+const LUAU_NATIVE_STACK_SLOTS: usize = 8_000;
+const MAX_UTF8_CODEPOINT_RESULTS: usize = LUAU_NATIVE_STACK_SLOTS - 1;
+const LUAU_THREAD_STACK_SLOTS: usize = (1 << 30) / 16;
 const READONLY_TABLE_ERROR: &str = "attempt to modify a readonly table";
 const LUAU_UTF8_CHARPATTERN: &[u8] = b"[\0-\x7f\xc2-\xf4][\x80-\xbf]*";
 const LUAU_RECURSIVE_REVERSE_GSUB_PATTERN: &[u8] = b"(.)(.+)";
@@ -1290,6 +1297,10 @@ impl LoadedProgram {
     }
 
     fn leaf_call_plan(&self, prototype: u32) -> Option<LeafCallPlan> {
+        #[cfg(feature = "aot")]
+        if self.program.generated_body(Some(prototype)).is_some() {
+            return None;
+        }
         self.function_inline_caches
             .get(prototype as usize)?
             .leaf_call_plan
@@ -2176,6 +2187,7 @@ struct StandardGlobalHandles {
 
 #[derive(Clone)]
 struct CallStackFrame {
+    thread_stack_top: usize,
     instruction: Option<(Option<u32>, usize)>,
     program: Option<u32>,
     function: Option<Value>,
@@ -2292,6 +2304,7 @@ enum BufferFloatKind {
 
 #[derive(Clone)]
 struct CoroutineState {
+    suspended_caller_top: usize,
     handle: u32,
     callee: Value,
     thread_environment: u32,
@@ -2442,6 +2455,7 @@ enum CoroutineFrame {
 
 #[derive(Clone)]
 struct SuspendedBytecodeFrame {
+    thread_stack_top: usize,
     program_id: u32,
     prototype: Option<u32>,
     current_function: Option<Value>,
@@ -2512,6 +2526,7 @@ struct SuspendedXPCallFrame {
 }
 
 struct ResumedFunctionState {
+    thread_stack_top: usize,
     pc: usize,
     registers: RegisterValues,
     register_cells: RegisterCells,
@@ -2526,6 +2541,7 @@ struct ResumedFunctionState {
 
 #[derive(Clone)]
 struct StacklessSelfCallFrame {
+    thread_stack_top: usize,
     pc: usize,
     registers: RegisterValues,
     register_cells: RegisterCells,
@@ -4156,6 +4172,48 @@ impl Vm {
         self.run_with_execution_in_environment(program, environment, module_cohort, &mut execution)
     }
 
+    /// Execute a mounted chunk and retain its exact return count, including zero.
+    #[cfg(feature = "aot")]
+    #[doc(hidden)]
+    pub fn run_installation_values_with_environment(
+        &mut self,
+        program: &Program,
+        environment: Value,
+        module_cohort: u32,
+    ) -> Result<Vec<Value>> {
+        let mut state = self.begin_execution();
+        self.run_installation_values_in_environment(
+            program,
+            environment,
+            module_cohort,
+            &mut state,
+            &mut RejectHostDispatcher,
+        )
+    }
+
+    #[cfg(feature = "aot")]
+    #[doc(hidden)]
+    pub fn run_installation_values_in_environment<F: VmHostDispatcher>(
+        &mut self,
+        program: &Program,
+        environment: Value,
+        module_cohort: u32,
+        state: &mut VmExecution,
+        host: &mut F,
+    ) -> Result<Vec<Value>> {
+        let environment = environment.as_table().ok_or_else(|| {
+            Error::new(ErrorKind::TypeError { expected: "table" }).without_source_location()
+        })?;
+        let mut execution = Execution { state, hosts: host };
+        self.run_values_with_execution_in_environment(
+            program,
+            environment,
+            module_cohort,
+            &mut execution,
+        )
+        .map(ReturnValues::into_vec)
+    }
+
     /// Executes a top-level program without retaining it in the VM.
     ///
     /// The caller must keep `program` alive for the call. Nested function
@@ -4255,6 +4313,22 @@ impl Vm {
         module_cohort: u32,
         execution: &mut Execution<'_>,
     ) -> Result<Value> {
+        self.run_values_with_execution_in_environment(
+            program,
+            environment,
+            module_cohort,
+            execution,
+        )
+        .map(first_result_or_nil)
+    }
+
+    fn run_values_with_execution_in_environment(
+        &mut self,
+        program: &Program,
+        environment: u32,
+        module_cohort: u32,
+        execution: &mut Execution<'_>,
+    ) -> Result<ReturnValues> {
         self.ensure_hardened_transaction(execution.state)?;
         self.prepare_guest_execution(program)?;
         let program_id = self.retain_dynamic_program_ref(program)?;
@@ -4287,7 +4361,7 @@ impl Vm {
                 return Err(non_yieldable_boundary_error());
             }
         };
-        Ok(first_result_or_nil(results))
+        Ok(results)
     }
 
     pub fn call_function(
@@ -4404,6 +4478,37 @@ impl Vm {
         });
     }
 
+    // A resumed coroutine owns a separate value stack. Saved bytecode frames carry
+    // their logical top because their callers' Rust frames may already have unwound.
+    fn current_thread_stack_top(&self) -> usize {
+        let base = self
+            .running_coroutine_stack_bases
+            .last()
+            .copied()
+            .unwrap_or(0);
+        if let Some(frame) = self.call_stack[base..].last() {
+            return frame.thread_stack_top;
+        }
+        self.running_coroutines
+            .last()
+            .map_or(0, |&running| self.coroutines[running].suspended_caller_top)
+    }
+
+    fn set_thread_stack_top(&mut self, top: usize) {
+        self.call_stack
+            .last_mut()
+            .expect("active bytecode frame")
+            .thread_stack_top = top;
+    }
+
+    fn enter_stackless_thread_frame(&mut self, register_count: usize, vararg_count: usize) {
+        self.set_thread_stack_top(thread_frame_top(
+            self.current_thread_stack_top(),
+            register_count,
+            vararg_count,
+        ));
+    }
+
     fn run_function_step(
         &mut self,
         program: &Program,
@@ -4414,7 +4519,23 @@ impl Vm {
         resumed: Option<ResumedFunctionState>,
         fuel: &mut Execution<'_>,
     ) -> VmFlowResult<ReturnValues> {
+        let thread_stack_top = resumed.as_ref().map_or_else(
+            || {
+                let vararg_count = if function.is_vararg {
+                    args.len().saturating_sub(function.parameter_count)
+                } else {
+                    0
+                };
+                thread_frame_top(
+                    self.current_thread_stack_top(),
+                    function.max_registers,
+                    vararg_count,
+                )
+            },
+            |state| state.thread_stack_top,
+        );
         self.call_stack.push(CallStackFrame {
+            thread_stack_top,
             instruction: None,
             program: program_id,
             function: context.current_function,
@@ -4520,10 +4641,17 @@ impl Vm {
                 }
                 (registers, register_cells, varargs, 0usize, Vec::new(), None)
             };
-            // Both fresh frames that passed AOT selection and resumed continuations
-            // enter the interpreter here, before the scalar, tape or HotIR lanes.
+            #[cfg(feature = "aot")]
+            let generated = program_id.and_then(|id| {
+                let body = self.enabled_generated_body(program, context.prototype)?;
+                // A continuation suspended in the interpreter can have compressed
+                // self-calls to unwind there if the host changes observation modes.
+                (stackless_self_calls.is_empty() && tail_call_count == 0).then_some((id, body))
+            });
             #[cfg(feature = "aot-evidence")]
-            self.record_interpreter_entry(program, context.prototype);
+            if generated.is_none() {
+                self.record_interpreter_entry(program, context.prototype);
+            }
             // A completed child may have changed shared local cells while the
             // caller's registers were saved. Read them before applying results,
             // matching the ordinary inline call return order.
@@ -4538,6 +4666,7 @@ impl Vm {
                             return Ok(VmFlow::Return(returned));
                         };
                         let StacklessSelfCallFrame {
+                            thread_stack_top,
                             pc: frame_pc,
                             registers: frame_registers,
                             register_cells: frame_register_cells,
@@ -4549,6 +4678,7 @@ impl Vm {
                             debug_mark,
                             debug_frame: _,
                         } = frame;
+                        self.set_thread_stack_top(thread_stack_top);
                         pc = frame_pc;
                         registers = frame_registers;
                         register_cells = frame_register_cells;
@@ -4602,6 +4732,7 @@ impl Vm {
                     let mut caught = false;
                     while let Some(frame) = stackless_self_calls.pop() {
                         let StacklessSelfCallFrame {
+                            thread_stack_top,
                             pc: frame_pc,
                             registers: frame_registers,
                             register_cells: frame_register_cells,
@@ -4613,6 +4744,7 @@ impl Vm {
                             debug_mark,
                             debug_frame: _,
                         } = frame;
+                        self.set_thread_stack_top(thread_stack_top);
                         match continuation {
                             BytecodeContinuation::PCallWriteFixed { base, count } => {
                                 pc = frame_pc;
@@ -4968,6 +5100,23 @@ impl Vm {
                     }
                 }
 
+                #[cfg(feature = "aot")]
+                if let Some((id, body)) = generated {
+                    return self.run_generated_frame(
+                        body,
+                        program,
+                        id,
+                        function,
+                        &context,
+                        pc,
+                        registers,
+                        register_cells,
+                        varargs,
+                        pending_return_prefixes,
+                        fuel,
+                    );
+                }
+
                 let loop_result = (|| -> VmFlowResult<ReturnValues> {
                     loop {
                         // Tape-covered instructions need no canonical fetch. Calls and
@@ -5109,60 +5258,19 @@ impl Vm {
                             // accounting and refreshed roots before deopt. Run
                             // only its semantic implementation below.
                         } else {
-                            // Folded logical instructions all have fuel cost
-                            // one, so the restored schedule is the
-                            // instruction's own cost plus its extra units.
-                            let extra_units =
-                                logical_unit_at(frame_logical_units, pc).saturating_sub(1);
-                            let own_cost = self
-                                .instruction_fuel_cost(instruction)
-                                .map_err(|e| e.at_pc(pc))?;
-                            let fuel_cost = own_cost.saturating_add(extra_units);
-                            // Registers are unchanged until this instruction's
-                            // own semantics run below, so one check against the
-                            // group's whole prospective distance covers every
-                            // charge in the loop beneath it: nothing about the
-                            // root snapshot's accuracy depends on how many of
-                            // those charges the fuel budget actually affords.
-                            let weak_collection_due = self.weak_collection_due_within(fuel_cost);
-                            if weak_collection_due
-                                || self.settings.memory_limit_bytes.is_some()
-                                || instruction_may_invoke_guest(&registers, instruction)
-                            {
-                                #[cfg(any(test, feature = "executor-diagnostics"))]
-                                self.note_root_refresh_trigger(instruction.op, false);
-                                self.update_current_gc_roots(
-                                    &registers,
-                                    &register_cells,
-                                    &varargs,
-                                    &pending_return_prefixes,
-                                );
-                            }
-                            // Charge one folded unit at a time -- each costs
-                            // exactly one fuel, by the invariant above -- with
-                            // its own `executed_instructions` advance and
-                            // `maybe_collect` call, so a budget that runs out
-                            // inside this group leaves the schedule exactly
-                            // where the unoptimized program would have left it
-                            // after charging that many folded instructions,
-                            // instead of discarding the whole group's
-                            // already-earned progress (design/58-vm-core2.md
-                            // §C2.3, "fuel exhaustion mid-group"). Real
-                            // dispatch below only ever runs once every unit in
-                            // the group -- folded and own -- has been charged.
-                            for _ in 0..extra_units {
-                                charge_fuel(&mut fuel.state.fuel, fuel.state.fuel_limit, 1)
-                                    .map_err(|error| error.at_pc(pc))?;
-                                self.executed_instructions =
-                                    self.executed_instructions.wrapping_add(1);
-                                self.maybe_collect()?;
-                            }
-                            charge_fuel(&mut fuel.state.fuel, fuel.state.fuel_limit, own_cost)
-                                .map_err(|error| error.at_pc(pc))?;
-                            self.executed_instructions = self.executed_instructions.wrapping_add(1);
-                            self.maybe_collect()?;
-                            self.record_coverage_hit(program_id, context.prototype, function, pc);
-                            self.record_opcode_execution(instruction.op);
+                            self.charge_frame_instruction(
+                                program_id,
+                                context.prototype,
+                                function,
+                                frame_logical_units,
+                                pc,
+                                instruction,
+                                &registers,
+                                &register_cells,
+                                &varargs,
+                                &pending_return_prefixes,
+                                fuel,
+                            )?;
                         }
 
                         pc += 1;
@@ -5770,6 +5878,10 @@ impl Vm {
                                     .map_err(|e| {
                                         attach_instruction_source(program, function, pc - 1, e)
                                     })?;
+                                    self.enter_stackless_thread_frame(
+                                        registers.len(),
+                                        varargs.len(),
+                                    );
                                     #[cfg(feature = "aot-evidence")]
                                     self.record_interpreter_entry(program, context.prototype);
                                     pc = 0;
@@ -7059,6 +7171,10 @@ impl Vm {
                                         .map_err(|e| {
                                             attach_instruction_source(program, function, pc - 1, e)
                                         })?;
+                                        self.enter_stackless_thread_frame(
+                                            registers.len(),
+                                            varargs.len(),
+                                        );
                                         #[cfg(feature = "aot-evidence")]
                                         self.record_interpreter_entry(program, context.prototype);
                                         pc = 0;
@@ -7128,6 +7244,7 @@ impl Vm {
                                     let debug_mark =
                                         self.push_stackless_self_call_debug_frame(&debug_frame);
                                     let frame = StacklessSelfCallFrame {
+                                        thread_stack_top: self.current_thread_stack_top(),
                                         pc,
                                         registers: std::mem::take(&mut registers),
                                         register_cells: std::mem::take(&mut register_cells),
@@ -7174,6 +7291,10 @@ impl Vm {
                                         function, &registers,
                                     )
                                     .map_err(|e| e.at_pc(pc - 1))?;
+                                    self.enter_stackless_thread_frame(
+                                        registers.len(),
+                                        varargs.len(),
+                                    );
                                     #[cfg(feature = "aot-evidence")]
                                     self.record_interpreter_entry(program, context.prototype);
                                     pc = 0;
@@ -7390,6 +7511,7 @@ impl Vm {
                                     let debug_mark =
                                         self.push_stackless_self_call_debug_frame(&debug_frame);
                                     let frame = StacklessSelfCallFrame {
+                                        thread_stack_top: self.current_thread_stack_top(),
                                         pc,
                                         registers: std::mem::take(&mut registers),
                                         register_cells: std::mem::take(&mut register_cells),
@@ -7436,6 +7558,10 @@ impl Vm {
                                         function, &registers,
                                     )
                                     .map_err(|e| e.at_pc(pc - 1))?;
+                                    self.enter_stackless_thread_frame(
+                                        registers.len(),
+                                        varargs.len(),
+                                    );
                                     #[cfg(feature = "aot-evidence")]
                                     self.record_interpreter_entry(program, context.prototype);
                                     pc = 0;
@@ -8317,6 +8443,7 @@ impl Vm {
                 })
             })?;
             let frame = SuspendedBytecodeFrameStorage::try_new(SuspendedBytecodeFrame {
+                thread_stack_top: self.current_thread_stack_top(),
                 program_id,
                 prototype: context.prototype,
                 current_function: context.current_function,
@@ -12785,7 +12912,8 @@ impl Vm {
         if end < start {
             return 0;
         }
-        unpack_result_count(start, end).map_or(0, usize_to_u64)
+        unpack_result_count(start, end, args.len(), self.current_thread_stack_top())
+            .map_or(0, usize_to_u64)
     }
 
     fn native_assert(&mut self, args: &[Value]) -> Result<Vec<Value>> {
@@ -14091,7 +14219,26 @@ impl Vm {
                     );
                 }
                 CoroutineFrame::XPCall(frame) => {
-                    let results = match self.resume_xpcall_error_handler(frame, error, fuel) {
+                    // No bytecode header is active while unwinding a resumed
+                    // coroutine. The handler still runs above the suspended caller.
+                    let caller_top = frames
+                        .iter()
+                        .find_map(|frame| match frame {
+                            CoroutineFrame::Bytecode(frame) => Some(frame.thread_stack_top),
+                            _ => None,
+                        })
+                        .unwrap_or(0);
+                    let running = *self
+                        .running_coroutines
+                        .last()
+                        .expect("resuming a coroutine");
+                    let saved_top = std::mem::replace(
+                        &mut self.coroutines[running].suspended_caller_top,
+                        caller_top,
+                    );
+                    let outcome = self.resume_xpcall_error_handler(frame, error, fuel);
+                    self.coroutines[running].suspended_caller_top = saved_top;
+                    let results = match outcome {
                         Ok(results) => results,
                         Err(error) => {
                             self.release_require_frames(&frames);
@@ -14163,6 +14310,7 @@ impl Vm {
                 prototype: frame.prototype,
             },
             Some(ResumedFunctionState {
+                thread_stack_top: frame.thread_stack_top,
                 pc: frame.pc,
                 registers: frame.registers,
                 register_cells: frame.register_cells,
@@ -14409,6 +14557,7 @@ impl Vm {
             })
         })?;
         self.coroutines.push(CoroutineState {
+            suspended_caller_top: 0,
             handle,
             callee,
             thread_environment,
@@ -17341,14 +17490,14 @@ impl Vm {
             })
         })?;
         let range_len = end.saturating_sub(cursor);
-        let mut values = Vec::with_capacity(range_len.min(MAX_TABLE_UNPACK_RESULTS));
+        let mut values = Vec::with_capacity(range_len.min(MAX_UTF8_CODEPOINT_RESULTS));
         while cursor < end {
             let Some((next, codepoint)) = decode_luau_utf8_at(&text, cursor) else {
                 return Err(Error::new(ErrorKind::RuntimeError {
                     message: "invalid UTF-8 code".to_owned(),
                 }));
             };
-            if values.len() >= MAX_TABLE_UNPACK_RESULTS {
+            if values.len() >= MAX_UTF8_CODEPOINT_RESULTS {
                 return Err(Error::new(ErrorKind::RuntimeError {
                     message: "string slice too long".to_owned(),
                 }));
@@ -18644,7 +18793,7 @@ impl Vm {
         if end < start {
             return Ok(Vec::new());
         }
-        let count = unpack_result_count(start, end)?;
+        let count = unpack_result_count(start, end, args.len(), self.current_thread_stack_top())?;
         let mut results = Vec::with_capacity(count);
         for index in start..=end {
             results.push(self.raw_table_get(table, Value::number(index as f64))?);
@@ -18653,7 +18802,7 @@ impl Vm {
     }
 
     fn table_unpack_bounds(&mut self, args: &[Value]) -> Result<(u32, i64, i64)> {
-        validate_native_arity(args, 1, 3, "table.unpack arguments")?;
+        validate_native_arity(args, 1, usize::MAX, "table.unpack arguments")?;
         let table = args[0]
             .as_table()
             .ok_or_else(|| Error::new(ErrorKind::TypeError { expected: "table" }))?;
@@ -20202,6 +20351,75 @@ impl Vm {
             clear_register_cell(register_cells, visible)?;
         }
         Ok(true)
+    }
+
+    fn charge_frame_instruction(
+        &mut self,
+        program_id: Option<u32>,
+        prototype: Option<u32>,
+        function: &Function,
+        units: Option<&[u32]>,
+        pc: usize,
+        instruction: Instruction,
+        registers: &[Value],
+        register_cells: &[Option<u32>],
+        varargs: &[Value],
+        pending_return_prefixes: &[Value],
+        fuel: &mut Execution<'_>,
+    ) -> Result<()> {
+        // Folded logical instructions all have fuel cost
+        // one, so the restored schedule is the
+        // instruction's own cost plus its extra units.
+        let extra_units = logical_unit_at(units, pc).saturating_sub(1);
+        let own_cost = self
+            .instruction_fuel_cost(instruction)
+            .map_err(|e| e.at_pc(pc))?;
+        let fuel_cost = own_cost.saturating_add(extra_units);
+        // Registers are unchanged until this instruction's
+        // own semantics run below, so one check against the
+        // group's whole prospective distance covers every
+        // charge in the loop beneath it: nothing about the
+        // root snapshot's accuracy depends on how many of
+        // those charges the fuel budget actually affords.
+        let weak_collection_due = self.weak_collection_due_within(fuel_cost);
+        if weak_collection_due
+            || self.settings.memory_limit_bytes.is_some()
+            || instruction_may_invoke_guest(registers, instruction)
+        {
+            #[cfg(any(test, feature = "executor-diagnostics"))]
+            self.note_root_refresh_trigger(instruction.op, false);
+            self.update_current_gc_roots(
+                registers,
+                register_cells,
+                varargs,
+                pending_return_prefixes,
+            );
+        }
+        // Charge one folded unit at a time -- each costs
+        // exactly one fuel, by the invariant above -- with
+        // its own `executed_instructions` advance and
+        // `maybe_collect` call, so a budget that runs out
+        // inside this group leaves the schedule exactly
+        // where the unoptimized program would have left it
+        // after charging that many folded instructions,
+        // instead of discarding the whole group's
+        // already-earned progress (design/58-vm-core2.md
+        // §C2.3, "fuel exhaustion mid-group"). Real
+        // dispatch below only ever runs once every unit in
+        // the group -- folded and own -- has been charged.
+        for _ in 0..extra_units {
+            charge_fuel(&mut fuel.state.fuel, fuel.state.fuel_limit, 1)
+                .map_err(|error| error.at_pc(pc))?;
+            self.executed_instructions = self.executed_instructions.wrapping_add(1);
+            self.maybe_collect()?;
+        }
+        charge_fuel(&mut fuel.state.fuel, fuel.state.fuel_limit, own_cost)
+            .map_err(|error| error.at_pc(pc))?;
+        self.executed_instructions = self.executed_instructions.wrapping_add(1);
+        self.maybe_collect()?;
+        self.record_coverage_hit(program_id, prototype, function, pc);
+        self.record_opcode_execution(instruction.op);
+        Ok(())
     }
 
     fn instruction_fuel_cost(&self, instruction: Instruction) -> Result<u64> {
@@ -22214,20 +22432,30 @@ fn range_work_fuel(start: usize, end: usize) -> u64 {
     }
 }
 
-fn unpack_result_count(start: i64, end: i64) -> Result<usize> {
+fn thread_frame_top(parent_top: usize, registers: usize, varargs: usize) -> usize {
+    // The callee, its register window and any extra varargs occupy the guest stack.
+    parent_top
+        .saturating_add(1)
+        .saturating_add(registers)
+        .saturating_add(varargs)
+}
+
+fn unpack_result_count(start: i64, end: i64, arguments: usize, thread_top: usize) -> Result<usize> {
+    let too_many = || {
+        Error::new(ErrorKind::RuntimeError {
+            message: "too many results to unpack".to_owned(),
+        })
+    };
     let count = end
         .checked_sub(start)
         .and_then(|value| value.checked_add(1))
         .and_then(|value| usize::try_from(value).ok())
-        .ok_or_else(|| {
-            Error::new(ErrorKind::RuntimeError {
-                message: "too many results to unpack".to_owned(),
-            })
-        })?;
-    if count > MAX_TABLE_UNPACK_RESULTS {
-        return Err(Error::new(ErrorKind::RuntimeError {
-            message: "too many results to unpack".to_owned(),
-        }));
+        .ok_or_else(too_many)?;
+    let native_slots = arguments.saturating_add(count);
+    if native_slots > LUAU_NATIVE_STACK_SLOTS
+        || thread_top.saturating_add(native_slots) > LUAU_THREAD_STACK_SLOTS
+    {
+        return Err(too_many());
     }
     Ok(count)
 }
@@ -22995,9 +23223,18 @@ fn clone_debug_snapshot_frames(frames: &[CallStackFrame]) -> Vec<CallStackFrame>
     frames
         .iter()
         .map(|frame| CallStackFrame {
+            thread_stack_top: frame.thread_stack_top,
+            instruction: frame.instruction,
+            program: frame.program,
+            function: frame.function,
+            debug_name: frame.debug_name.clone(),
+            environment: frame.environment,
+            thread_environment: frame.thread_environment,
+            module_cohort: frame.module_cohort,
+            call_site: frame.call_site.clone(),
             roots: Vec::new(),
             stackless_roots: Vec::new(),
-            ..frame.clone()
+            stackless_debug_frames: frame.stackless_debug_frames.clone(),
         })
         .collect()
 }
@@ -23382,6 +23619,7 @@ fn try_clone_stackless_debug_runs(
 
 fn try_clone_call_stack_frame(frame: &CallStackFrame) -> Result<CallStackFrame> {
     Ok(CallStackFrame {
+        thread_stack_top: frame.thread_stack_top,
         instruction: frame.instruction,
         program: frame.program,
         function: frame.function,
@@ -23496,6 +23734,7 @@ fn try_clone_stackless_self_call_frame(
     frame: &StacklessSelfCallFrame,
 ) -> Result<StacklessSelfCallFrame> {
     Ok(StacklessSelfCallFrame {
+        thread_stack_top: frame.thread_stack_top,
         pc: frame.pc,
         registers: try_copy_register_values(&frame.registers)?,
         register_cells: try_copy_register_cells(&frame.register_cells)?,
@@ -23526,6 +23765,7 @@ fn try_clone_suspended_bytecode_frame(
     frame: &SuspendedBytecodeFrame,
 ) -> Result<SuspendedBytecodeFrame> {
     Ok(SuspendedBytecodeFrame {
+        thread_stack_top: frame.thread_stack_top,
         program_id: frame.program_id,
         prototype: frame.prototype,
         current_function: frame.current_function,
@@ -23589,6 +23829,7 @@ fn try_clone_coroutine_debug_snapshot(
 
 fn try_clone_coroutine_state(coroutine: &CoroutineState) -> Result<CoroutineState> {
     Ok(CoroutineState {
+        suspended_caller_top: coroutine.suspended_caller_top,
         handle: coroutine.handle,
         callee: coroutine.callee,
         thread_environment: coroutine.thread_environment,
@@ -27868,6 +28109,127 @@ fn table_expected_error() -> Error {
 }
 
 #[cfg(test)]
+mod unpack_stack_tests {
+    use super::*;
+
+    #[test]
+    fn unpack_counts_live_guest_slots_per_thread_before_copying_results() {
+        let mut vm = Vm::new(Profile::ReproducibleStandard);
+        let table = vm.array_table(&[Value::number(1.0), Value::number(2.0)]);
+        // The capacity check uses logical slots. Seed a caller near the ceiling so
+        // this small test needn't allocate the upstream fixture's entire stack.
+        let caller_top = LUAU_THREAD_STACK_SLOTS - 7;
+        vm.call_stack.push(CallStackFrame {
+            thread_stack_top: thread_frame_top(caller_top, 1, 2),
+            instruction: None,
+            program: None,
+            function: None,
+            debug_name: None,
+            environment: vm.globals,
+            thread_environment: vm.globals,
+            module_cohort: 0,
+            call_site: None,
+            roots: Vec::new(),
+            stackless_roots: Vec::new(),
+            stackless_debug_frames: Vec::new(),
+        });
+        assert_eq!(vm.native_table_unpack(&[table]).unwrap().len(), 2);
+        vm.enter_stackless_thread_frame(1, 0);
+        let error = vm.native_table_unpack(&[table]).unwrap_err();
+        assert!(
+            matches!(error.kind, ErrorKind::RuntimeError { message } if message == "too many results to unpack")
+        );
+        assert_eq!(vm.native_table_unpack_fuel(&[table]), 0);
+        // A nested coroutine starts with independent capacity. Restoring its
+        // parent restores the parent's occupied slots, even after a caught error.
+        let child = vm.alloc_coroutine(Value::nil(), false).unwrap();
+        let child_index = vm.coroutine_for_handle(child).unwrap();
+        vm.running_coroutines.push(child_index);
+        vm.running_coroutine_stack_bases.push(vm.call_stack.len());
+        assert_eq!(vm.native_table_unpack(&[table]).unwrap().len(), 2);
+        vm.running_coroutine_stack_bases.pop();
+        vm.running_coroutines.pop();
+        assert!(vm.native_table_unpack(&[table]).is_err());
+        vm.call_stack.pop();
+        assert_eq!(vm.native_table_unpack_fuel(&[table]), 2);
+    }
+
+    #[test]
+    fn resumed_xpcall_handler_uses_its_suspended_callers_stack() {
+        let mut vm = Vm::new(Profile::ReproducibleStandard);
+        let error_table = vm.array_table(&[Value::number(42.0)]);
+        let handler = vm.get_global_value("unpack").unwrap();
+        let thread = vm.alloc_coroutine(handler, false).unwrap();
+        let coroutine = vm.coroutine_for_handle(thread).unwrap();
+        let program = Program::new(
+            Function::new(vec![Instruction::new(Opcode::Return, 0, 2, 0)], 2),
+            vec![],
+        );
+        let program_id = vm.retain_dynamic_program(program).unwrap();
+        let mut state = VmExecution {
+            fuel: None,
+            fuel_limit: None,
+            hard_resource_errors: false,
+        };
+        let mut hosts = RejectHostDispatcher;
+        let mut fuel = Execution {
+            state: &mut state,
+            hosts: &mut hosts,
+        };
+        for (caller_top, should_fit) in [(0, true), (LUAU_THREAD_STACK_SLOTS, false)] {
+            // The suspended caller returns both xpcall results after its handler.
+            let caller = SuspendedBytecodeFrameStorage::try_new(SuspendedBytecodeFrame {
+                thread_stack_top: caller_top,
+                program_id,
+                prototype: None,
+                current_function: None,
+                captures: vec![],
+                depth: 1,
+                environment: vm.globals,
+                thread_environment: vm.globals,
+                module_cohort: 0,
+                call_site: None,
+                pc: 0,
+                registers: RegisterValues::from_slice(&[Value::nil(); 2]),
+                register_cells: RegisterCells::from_slice(&[None; 2]),
+                varargs: vec![],
+                pending_return_prefixes: vec![],
+                continuation: BytecodeContinuation::WriteFixed { base: 0, count: 2 },
+                stackless_self_calls: vec![],
+                tail_call_count: 0,
+            })
+            .unwrap();
+            let frames = vec![
+                CoroutineFrame::XPCall(SuspendedXPCallFrame {
+                    program_id,
+                    handler,
+                    depth: 2,
+                    traceback_base: 0,
+                }),
+                CoroutineFrame::Bytecode(caller),
+            ];
+            let error = vm.guest_error_from_value(error_table).unwrap();
+            let flow = vm
+                .resume_coroutine_error(coroutine, frames, error, &mut fuel)
+                .unwrap();
+            let VmFlow::Return(values) = flow else {
+                panic!("the handler must finish synchronously")
+            };
+            assert_eq!(values[0].as_bool(), Some(false));
+            if should_fit {
+                assert_eq!(values[1].as_number(), Some(42.0));
+            } else {
+                assert_eq!(
+                    vm.string_value(values[1]).unwrap().as_deref(),
+                    Some("error in error handling")
+                );
+            }
+            assert_eq!(vm.coroutines[coroutine].suspended_caller_top, 0);
+        }
+    }
+}
+
+#[cfg(test)]
 mod inline_cache_tests {
     use super::*;
     use crate::register_blocks::recognize_register_block;
@@ -31519,6 +31881,7 @@ mod inline_cache_tests {
             .retain_dynamic_program(program.clone())
             .expect("active top-level program");
         vm.call_stack.push(CallStackFrame {
+            thread_stack_top: 0,
             instruction: None,
             program: Some(active_program),
             function: None,
@@ -32056,6 +32419,7 @@ mod inline_cache_tests {
         let live_root = vm.retain_value(Value::userdata(live_handle)).unwrap();
         for handle in [live_handle, dead_handle] {
             vm.coroutines.push(CoroutineState {
+                suspended_caller_top: 0,
                 handle,
                 callee: Value::nil(),
                 thread_environment: vm.globals,
@@ -32094,6 +32458,7 @@ mod inline_cache_tests {
         let environment = vm.globals;
         let snapshot = |root| CoroutineDebugSnapshot {
             frames: vec![CallStackFrame {
+                thread_stack_top: 0,
                 instruction: None,
                 program: None,
                 function: None,
@@ -32110,6 +32475,7 @@ mod inline_cache_tests {
             first_debug_info_level: 0,
         };
         vm.coroutines.push(CoroutineState {
+            suspended_caller_top: 0,
             handle: first_handle,
             callee: Value::nil(),
             thread_environment: environment,
@@ -32120,6 +32486,7 @@ mod inline_cache_tests {
             debug_snapshot: Some(snapshot(Value::userdata(second_handle))),
         });
         vm.coroutines.push(CoroutineState {
+            suspended_caller_top: 0,
             handle: second_handle,
             callee: Value::nil(),
             thread_environment: environment,
@@ -33612,6 +33979,7 @@ mod gc_root_refresh_accounting_census_tests {
     fn vm_with_frame() -> Vm {
         let mut vm = Vm::new(Profile::ReproducibleStandard);
         vm.call_stack.push(CallStackFrame {
+            thread_stack_top: 0,
             instruction: None,
             program: None,
             function: None,

@@ -5,7 +5,16 @@ use std::{
 };
 use toml_edit::{DocumentMut, Item, TableLike};
 
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum Mode {
+    Gameplay,
+    Chunk,
+    StrictChunk,
+}
+
 pub(super) struct Declaration {
+    pub mode: Mode,
     pub name: String,
     pub root: String,
     pub entry: String,
@@ -43,7 +52,7 @@ pub(super) fn read(manifest: &str) -> Result<Vec<Declaration>, String> {
         let table = config
             .as_table_like()
             .ok_or_else(|| format!("bundle {name:?} must be a table"))?;
-        check_keys(table, &["root", "entry", "moddable"], name)?;
+        check_keys(table, &["root", "entry", "moddable", "mode"], name)?;
         let string = |key: &str| {
             table
                 .get(key)
@@ -78,7 +87,23 @@ pub(super) fn read(manifest: &str) -> Result<Vec<Declaration>, String> {
                 }
             }
         }
+        let mode = match table.get("mode").map(Item::as_str) {
+            None | Some(Some("gameplay")) => Mode::Gameplay,
+            Some(Some("chunk")) => Mode::Chunk,
+            Some(Some("strict-chunk")) => Mode::StrictChunk,
+            _ => {
+                return Err(format!(
+                    "bundle {name:?} mode must be one of gameplay, chunk or strict-chunk"
+                ))
+            }
+        };
+        if mode != Mode::Gameplay && !moddable.is_empty() {
+            return Err(format!(
+                "bundle {name:?} moddable paths require gameplay mode"
+            ));
+        }
         declarations.push(Declaration {
+            mode,
             name: name.into(),
             root: root.into(),
             entry: entry.into(),

@@ -66,6 +66,8 @@ pub mod callback_source;
 #[doc(hidden)]
 pub mod compiled_call;
 pub mod compiled_host_call;
+#[doc(hidden)]
+pub mod generated_chunk;
 pub mod hosted_rust;
 mod o2;
 mod repeat_condition;

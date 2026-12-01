@@ -21,7 +21,11 @@
 
 The optional [bundled program codec](bundled_program.rs) freezes the existing bytecode representation for trusted host packages. Its versioned image preserves constants, capture metadata and instruction spans and omits raw diagnostic source.
 
+The optional [generated frame API](vm/generated.rs) installs a root entry and per-prototype entries compiled from the frozen program. Unsupported bodies retain ordinary VM dispatch. Installation can return the full chunk result list, including zero and trailing nil values.
+
 ## Invariants
+
+- `table.unpack` checks the native-call slot ceiling and remaining guest value slots on the running coroutine before reserving its result list. Host memory, recursion and fuel limits continue to apply independently.
 
 - [table_operations.rs](./table_operations.rs) shares table index validation and checked range traversal with compiled callers. The VM retains storage, fuel and table identity.
 - [byte_string.rs](./byte_string.rs) shares byte indexing, slicing, conversion and allocation bounds between VM instructions, native builtins and compiled embedders. Callers own value coercion and storage. The VM splits into borrowed byte slices, admits the result array before reserving its storage, and accounts for new atoms while retaining the earlier pieces.
