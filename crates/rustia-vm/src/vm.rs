@@ -21,6 +21,7 @@ use import_continuations::ImportState;
 #[cfg(test)]
 mod native_completion_tests;
 mod native_continuations;
+mod native_depth;
 use native_continuations::NativeFrameStorage;
 mod program_entry;
 mod require;
@@ -503,12 +504,9 @@ pub struct VmSettings {
     /// instruction boundary. Disabled by default so benchmark timings do not
     /// include telemetry scans.
     pub enable_memory_tracking: bool,
-    /// Counts executed instructions per opcode on the exact scalar
-    /// interpreter. Like conformance coverage, enabling this keeps execution
-    /// off the tape/HotIR/closure fast paths so every instruction takes
-    /// per-instruction dispatch; results and the logical fuel schedule are
-    /// unchanged. Disabled by default; intended for the C2.3 dynamic opcode
-    /// census, never for timing.
+    /// Counts each completed instruction checkpoint by opcode. Instrumentation
+    /// disables interpreter shortcuts and uses the same checkpoint in generated
+    /// frames. Logical fuel costs remain unchanged. Disabled by default.
     pub enable_opcode_census: bool,
     /// Maximum VM-owned logical live bytes admitted at guest instruction
     /// boundaries. A breach forces one collection before returning a
@@ -651,6 +649,7 @@ pub struct Vm {
     last_error_traceback: Option<TracebackSnapshot>,
     protected_error_traceback: Option<TracebackSnapshot>,
     non_yieldable_depth: usize,
+    active_native_calls: usize,
     initial_rng_state: u64,
     rng_state: u64,
     gc_step_counter: u64,
@@ -2449,7 +2448,7 @@ struct DeferredBytecodeCall {
 #[derive(Clone)]
 enum CoroutineFrame {
     Bytecode(SuspendedBytecodeFrameStorage),
-    PCall,
+    PCall { native: bool },
     XPCall(SuspendedXPCallFrame),
     Require(SuspendedRequireFrame),
     Native(NativeFrameStorage),
@@ -2520,6 +2519,7 @@ impl std::ops::DerefMut for SuspendedBytecodeFrameStorage {
 
 #[derive(Clone)]
 struct SuspendedXPCallFrame {
+    native: bool,
     program_id: u32,
     handler: Value,
     depth: usize,
@@ -2704,6 +2704,7 @@ impl Vm {
             last_error_traceback: None,
             protected_error_traceback: None,
             non_yieldable_depth: 0,
+            active_native_calls: 0,
             initial_rng_state,
             rng_state,
             gc_step_counter: 0,
@@ -4557,7 +4558,8 @@ impl Vm {
             // plain (unmetered, uninstrumented) frame resolves its
             // loader-built executable tape here and never retests those
             // policies per instruction. Metered, memory-limited, and
-            // instrumented frames stay on the scalar dispatcher.
+            // instrumented frames use per-instruction checkpoints in the
+            // interpreter or in their registered generated body.
             let plain_mode = fuel.state.fuel.is_none()
                 && !self.scalar_instrumentation_forced()
                 && self.tape_enabled();
@@ -4626,12 +4628,11 @@ impl Vm {
                 (registers, register_cells, varargs, 0usize, Vec::new(), None)
             };
             #[cfg(feature = "aot")]
-            let generated = program_id.and_then(|id| {
-                let body = self.enabled_generated_body(program, context.prototype)?;
-                // A continuation suspended in the interpreter can have compressed
-                // self-calls to unwind there if the host changes observation modes.
-                stackless_self_calls.is_empty().then_some((id, body))
-            });
+            // A continuation saved by the interpreter can have compressed self-calls
+            // to unwind there if the observation mode changes while it is suspended.
+            let generated = self
+                .enabled_generated_body(program, context.prototype)
+                .filter(|_| stackless_self_calls.is_empty());
             #[cfg(feature = "aot-evidence")]
             if generated.is_none() {
                 self.record_interpreter_entry(program, context.prototype);
@@ -4999,11 +5000,11 @@ impl Vm {
                 }
 
                 #[cfg(feature = "aot")]
-                if let Some((id, body)) = generated {
+                if let Some(body) = generated {
                     return self.run_generated_frame(
                         body,
                         program,
-                        id,
+                        program_id,
                         function,
                         &context,
                         pc,
@@ -10270,7 +10271,7 @@ impl Vm {
         fuel: &mut Execution<'_>,
     ) -> Result<Vec<Value>> {
         self.non_yieldable_depth = self.non_yieldable_depth.saturating_add(1);
-        let result = self.call_value(program, callee, args, depth, fuel);
+        let result = self.with_native_call(|vm| vm.call_value(program, callee, args, depth, fuel));
         self.non_yieldable_depth = self.non_yieldable_depth.saturating_sub(1);
         result
     }
@@ -10292,22 +10293,6 @@ impl Vm {
         result
     }
 
-    fn call_value_non_yieldable_with_traceback_snapshot(
-        &mut self,
-        program: &Program,
-        callee: Value,
-        args: &[Value],
-        depth: usize,
-        traceback: TracebackSnapshot,
-        fuel: &mut Execution<'_>,
-    ) -> Result<Vec<Value>> {
-        self.non_yieldable_depth = self.non_yieldable_depth.saturating_add(1);
-        let result =
-            self.call_value_with_traceback_snapshot(program, callee, args, depth, traceback, fuel);
-        self.non_yieldable_depth = self.non_yieldable_depth.saturating_sub(1);
-        result
-    }
-
     fn call_value_with_site_resumable(
         &mut self,
         program: &Program,
@@ -10319,7 +10304,9 @@ impl Vm {
     ) -> VmFlowResult<ReturnValues> {
         self.check_recursion_depth(depth)?;
         let Some(handle) = callee.as_function() else {
-            return self.call_metamethod_resumable(program, callee, args, depth, fuel);
+            return self
+                .call_metamethod_resumable(program, callee, args, depth, fuel)
+                .map(|(_, flow)| flow);
         };
         let kind = self.heap.function_kind(handle).ok_or_else(|| {
             Error::new(ErrorKind::InvalidProgram {
@@ -10359,7 +10346,9 @@ impl Vm {
     ) -> VmFlowResult<ReturnValues> {
         self.check_recursion_depth(depth)?;
         let Some(handle) = callee.as_function() else {
-            return self.call_metamethod_resumable(program, callee, args, depth, fuel);
+            return self
+                .call_metamethod_resumable(program, callee, args, depth, fuel)
+                .map(|(_, flow)| flow);
         };
         if let Some(entry) = self.native_call_inline_cache(
             cache_site.program_id,
@@ -11307,7 +11296,7 @@ impl Vm {
         args: &[Value],
         depth: usize,
         fuel: &mut Execution<'_>,
-    ) -> VmFlowResult<ReturnValues> {
+    ) -> Result<(Value, VmFlow<ReturnValues>)> {
         self.check_recursion_depth(depth)?;
         let method = if matches!(callee.kind(), ValueKind::Table | ValueKind::Userdata) {
             self.metamethod_for_value(callee, "__call")?
@@ -11339,6 +11328,7 @@ impl Vm {
             None,
             fuel,
         )
+        .map(|flow| (method, flow))
     }
 
     fn call_function_multi(
@@ -11690,7 +11680,10 @@ impl Vm {
     }
 
     fn conformance_native_call_depth(&self) -> usize {
-        self.running_coroutines.len().saturating_add(1)
+        self.running_coroutines
+            .len()
+            .saturating_add(1)
+            .saturating_add(self.active_native_calls)
     }
 
     fn check_recursion_depth(&self, depth: usize) -> Result<()> {
@@ -13595,28 +13588,24 @@ impl Vm {
     fn resume_xpcall_error_handler(
         &mut self,
         frame: SuspendedXPCallFrame,
-        error: Error,
+        mut error: Error,
         fuel: &mut Execution<'_>,
     ) -> Result<Vec<Value>> {
+        // A stackless protected target (including a resumed coroutine) has
+        // already left luaD_pcall. Luau's resume_handle resets nCcalls to
+        // baseCcalls before it invokes the protected continuation.
+        if !frame.native {
+            error.native_call_depth = 0;
+        }
         let program = self.dynamic_program(frame.program_id)?;
-        let original_is_out_of_memory = error_is_out_of_memory(&error);
-        let traceback = self.take_error_traceback(&error);
-        let traceback = self.trim_traceback_to_base(traceback, frame.traceback_base);
-        let error_value = self.error_object(error);
-        match self.call_value_non_yieldable_with_traceback_snapshot(
+        self.handle_xpcall_error(
             &program,
             frame.handler,
-            &[error_value],
             frame.depth + 1,
-            traceback,
+            frame.traceback_base,
+            error,
             fuel,
-        ) {
-            Ok(results) => Ok(vec![Value::boolean(false), first_result_or_nil(results)]),
-            Err(error) if error_is_uncatchable(&error, fuel) => Err(error),
-            Err(handler_error) => {
-                Ok(self.xpcall_handler_error_result(original_is_out_of_memory, handler_error))
-            }
-        }
+        )
     }
 
     fn native_coroutine_resume(
@@ -13908,14 +13897,16 @@ impl Vm {
         let callee = args.first().copied().unwrap_or_else(Value::nil);
         let call_args = args.get(1..).unwrap_or(&[]);
         let protected_call_site = self.bytecode_protected_call_site(callee, call_site);
-        match self.call_value_with_site(
-            program,
-            callee,
-            call_args,
-            protected_depth,
-            protected_call_site,
-            fuel,
-        ) {
+        match self.with_native_call(|vm| {
+            vm.call_value_with_site(
+                program,
+                callee,
+                call_args,
+                protected_depth,
+                protected_call_site,
+                fuel,
+            )
+        }) {
             Ok(results) => {
                 let mut protected_results = Vec::with_capacity(results.len() + 1);
                 protected_results.push(Value::boolean(true));
@@ -13944,7 +13935,7 @@ impl Vm {
         let callee = args.first().copied().unwrap_or_else(Value::nil);
         let call_args = args.get(1..).unwrap_or(&[]);
         let protected_call_site = self.bytecode_protected_call_site(callee, call_site);
-        match self.call_value_with_site_resumable(
+        match self.begin_protected_call(
             program,
             callee,
             call_args,
@@ -13952,18 +13943,21 @@ impl Vm {
             protected_call_site,
             fuel,
         ) {
-            Ok(VmFlow::Call(mut request)) => {
-                self.push_deferred_caller(&mut request, CoroutineFrame::PCall)?;
+            Ok((native, VmFlow::Call(mut request))) => {
+                self.push_deferred_caller(&mut request, CoroutineFrame::PCall { native })?;
                 Ok(VmFlow::Call(request))
             }
-            Ok(VmFlow::Return(results)) => {
+            Ok((_, VmFlow::Return(results))) => {
                 let mut protected_results = Vec::with_capacity(results.len() + 1);
                 protected_results.push(Value::boolean(true));
                 protected_results.extend(results);
                 Ok(VmFlow::Return(protected_results))
             }
-            Ok(VmFlow::Yield(mut suspension)) => {
-                self.push_coroutine_frame(&mut suspension, CoroutineFrame::PCall)?;
+            Ok((_, VmFlow::Yield(mut suspension))) => {
+                self.push_coroutine_frame(
+                    &mut suspension,
+                    CoroutineFrame::PCall { native: false },
+                )?;
                 Ok(VmFlow::Yield(suspension))
             }
             Err(error) if error_is_uncatchable(&error, fuel) => Err(error),
@@ -13990,14 +13984,16 @@ impl Vm {
         let call_args = args.get(2..).unwrap_or(&[]);
         let traceback_base = self.current_traceback_base();
         let protected_call_site = self.bytecode_protected_call_site(callee, call_site);
-        match self.call_value_with_site(
-            program,
-            callee,
-            call_args,
-            protected_depth,
-            protected_call_site,
-            fuel,
-        ) {
+        match self.with_native_call(|vm| {
+            vm.call_value_with_site(
+                program,
+                callee,
+                call_args,
+                protected_depth,
+                protected_call_site,
+                fuel,
+            )
+        }) {
             Ok(results) => {
                 let mut protected_results = Vec::with_capacity(results.len() + 1);
                 protected_results.push(Value::boolean(true));
@@ -14005,27 +14001,14 @@ impl Vm {
                 Ok(protected_results)
             }
             Err(error) if error_is_uncatchable(&error, fuel) => Err(error),
-            Err(error) => {
-                let original_is_out_of_memory = error_is_out_of_memory(&error);
-                let traceback = self.take_error_traceback(&error);
-                let traceback = self.trim_traceback_to_base(traceback, traceback_base);
-                let error_value = self.error_object(error);
-                match self.call_value_with_traceback_snapshot(
-                    program,
-                    handler,
-                    &[error_value],
-                    protected_depth,
-                    traceback,
-                    fuel,
-                ) {
-                    Ok(results) => Ok(vec![Value::boolean(false), first_result_or_nil(results)]),
-                    Err(error) if error_is_uncatchable(&error, fuel) => Err(error),
-                    Err(handler_error) => {
-                        Ok(self
-                            .xpcall_handler_error_result(original_is_out_of_memory, handler_error))
-                    }
-                }
-            }
+            Err(error) => self.handle_xpcall_error(
+                program,
+                handler,
+                protected_depth,
+                traceback_base,
+                error,
+                fuel,
+            ),
         }
     }
 
@@ -14043,7 +14026,7 @@ impl Vm {
         let call_args = args.get(2..).unwrap_or(&[]);
         let traceback_base = self.current_traceback_base();
         let protected_call_site = self.bytecode_protected_call_site(callee, call_site);
-        match self.call_value_with_site_resumable(
+        match self.begin_protected_call(
             program,
             callee,
             call_args,
@@ -14051,7 +14034,7 @@ impl Vm {
             protected_call_site,
             fuel,
         ) {
-            Ok(VmFlow::Call(mut request)) => {
+            Ok((native, VmFlow::Call(mut request))) => {
                 let retained = (|| {
                     let mut roots = try_copy_vec(&request.args)?;
                     roots.try_reserve(2).map_err(|_| {
@@ -14071,6 +14054,7 @@ impl Vm {
                 self.push_deferred_caller(
                     &mut request,
                     CoroutineFrame::XPCall(SuspendedXPCallFrame {
+                        native,
                         program_id,
                         handler,
                         depth,
@@ -14079,13 +14063,13 @@ impl Vm {
                 )?;
                 Ok(VmFlow::Call(request))
             }
-            Ok(VmFlow::Return(results)) => {
+            Ok((_, VmFlow::Return(results))) => {
                 let mut protected_results = Vec::with_capacity(results.len() + 1);
                 protected_results.push(Value::boolean(true));
                 protected_results.extend(results);
                 Ok(VmFlow::Return(protected_results))
             }
-            Ok(VmFlow::Yield(mut suspension)) => {
+            Ok((_, VmFlow::Yield(mut suspension))) => {
                 let retained = (|| {
                     let mut roots = try_copy_vec(&suspension.yielded)?;
                     roots.try_reserve(1).map_err(|_| {
@@ -14105,6 +14089,7 @@ impl Vm {
                 self.push_coroutine_frame(
                     &mut suspension,
                     CoroutineFrame::XPCall(SuspendedXPCallFrame {
+                        native: false,
                         program_id,
                         handler,
                         depth,
@@ -14114,29 +14099,16 @@ impl Vm {
                 Ok(VmFlow::Yield(suspension))
             }
             Err(error) if error_is_uncatchable(&error, fuel) => Err(error),
-            Err(error) => {
-                let original_is_out_of_memory = error_is_out_of_memory(&error);
-                let traceback = self.take_error_traceback(&error);
-                let traceback = self.trim_traceback_to_base(traceback, traceback_base);
-                let error_value = self.error_object(error);
-                match self.call_value_non_yieldable_with_traceback_snapshot(
+            Err(error) => self
+                .handle_xpcall_error(
                     program,
                     handler,
-                    &[error_value],
                     protected_depth,
-                    traceback,
+                    traceback_base,
+                    error,
                     fuel,
-                ) {
-                    Ok(results) => Ok(VmFlow::Return(vec![
-                        Value::boolean(false),
-                        first_result_or_nil(results),
-                    ])),
-                    Err(error) if error_is_uncatchable(&error, fuel) => Err(error),
-                    Err(handler_error) => Ok(VmFlow::Return(
-                        self.xpcall_handler_error_result(original_is_out_of_memory, handler_error),
-                    )),
-                }
-            }
+                )
+                .map(VmFlow::Return),
         }
     }
 
@@ -14669,9 +14641,9 @@ impl Vm {
             traced_cohorts.extend(frames.iter().filter_map(|frame| match frame {
                 CoroutineFrame::Bytecode(frame) => Some(frame.module_cohort),
                 CoroutineFrame::Require(frame) => Some(frame.cohort),
-                CoroutineFrame::PCall | CoroutineFrame::XPCall(_) | CoroutineFrame::Native(_) => {
-                    None
-                }
+                CoroutineFrame::PCall { .. }
+                | CoroutineFrame::XPCall(_)
+                | CoroutineFrame::Native(_) => None,
             }));
         }
         for cohort_id in &traced_cohorts {
@@ -14713,7 +14685,7 @@ impl Vm {
                     let cohort_id = match frame {
                         CoroutineFrame::Bytecode(frame) => Some(frame.module_cohort),
                         CoroutineFrame::Require(frame) => Some(frame.cohort),
-                        CoroutineFrame::PCall
+                        CoroutineFrame::PCall { .. }
                         | CoroutineFrame::XPCall(_)
                         | CoroutineFrame::Native(_) => None,
                     };
@@ -14861,7 +14833,7 @@ impl Vm {
                     extend_stackless_self_call_frame_roots(roots, stackless_frame);
                 }
             }
-            CoroutineFrame::PCall | CoroutineFrame::Require(_) => {}
+            CoroutineFrame::PCall { .. } | CoroutineFrame::Require(_) => {}
             CoroutineFrame::Native(frame) => frame.roots(roots),
             CoroutineFrame::XPCall(frame) => {
                 roots.push(frame.handler);
@@ -20004,9 +19976,8 @@ impl Vm {
                 .wrapping_sub(self.executed_instructions)
     }
 
-    /// True when execution must stay on exact per-instruction scalar
-    /// dispatch for instrumentation (conformance coverage or the opcode
-    /// census). Every fast-tier admission checks this single predicate.
+    /// True when interpreter shortcuts must give way to per-instruction
+    /// coverage or opcode census. Generated bodies use the same checkpoints.
     #[inline]
     fn scalar_instrumentation_forced(&self) -> bool {
         self.settings.enable_conformance_coverage || self.settings.enable_opcode_census
@@ -22613,7 +22584,7 @@ fn shrink_coroutine_frame_capacity(frame: &mut CoroutineFrame) {
         }
         CoroutineFrame::Require(frame) => frame.load.identity.shrink_to_fit(),
         CoroutineFrame::Native(frame) => frame.shrink(),
-        CoroutineFrame::PCall | CoroutineFrame::XPCall(_) => {}
+        CoroutineFrame::PCall { .. } | CoroutineFrame::XPCall(_) => {}
     }
 }
 
@@ -22642,7 +22613,7 @@ fn extend_coroutine_program_roots(
             CoroutineFrame::XPCall(frame) => {
                 roots.insert(frame.program_id);
             }
-            CoroutineFrame::PCall | CoroutineFrame::Require(_) => {}
+            CoroutineFrame::PCall { .. } | CoroutineFrame::Require(_) => {}
             CoroutineFrame::Native(frame) => {
                 roots.insert(frame.frame().program_id);
             }
@@ -23098,13 +23069,14 @@ fn try_clone_coroutine_frame(frame: &CoroutineFrame) -> Result<CoroutineFrame> {
         CoroutineFrame::Bytecode(frame) => CoroutineFrame::Bytecode(
             SuspendedBytecodeFrameStorage::try_new(try_clone_suspended_bytecode_frame(frame)?)?,
         ),
-        CoroutineFrame::PCall => CoroutineFrame::PCall,
+        CoroutineFrame::PCall { native } => CoroutineFrame::PCall { native: *native },
         CoroutineFrame::Native(frame) => CoroutineFrame::Native(frame.try_clone()?),
         CoroutineFrame::Require(frame) => CoroutineFrame::Require(SuspendedRequireFrame {
             cohort: frame.cohort,
             load: try_clone_module_load(&frame.load)?,
         }),
         CoroutineFrame::XPCall(frame) => CoroutineFrame::XPCall(SuspendedXPCallFrame {
+            native: frame.native,
             program_id: frame.program_id,
             handler: frame.handler,
             depth: frame.depth,
@@ -23292,7 +23264,7 @@ fn add_coroutine_frame_memory(frame: &CoroutineFrame, usage: &mut MemoryUsage) {
         CoroutineFrame::Require(frame) => {
             usage.add(frame.load.identity.len(), frame.load.identity.capacity())
         }
-        CoroutineFrame::PCall => {}
+        CoroutineFrame::PCall { .. } => {}
         CoroutineFrame::Native(frame) => frame.memory(usage),
     }
 }
@@ -27468,6 +27440,7 @@ mod unpack_stack_tests {
                 CoroutineFrame::XPCall(SuspendedXPCallFrame {
                     program_id,
                     handler,
+                    native: false,
                     depth: 2,
                     traceback_base: 0,
                 }),

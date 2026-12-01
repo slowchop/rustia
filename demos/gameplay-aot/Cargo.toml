@@ -67,6 +67,21 @@ entry = "import.luau"
 mode = "chunk"
 modules = ["state.luau"]
 
+[package.metadata.rustia.bundles.policy]
+root = "counter"
+entry = "policy.luau"
+mode = "strict-chunk"
+
+[package.metadata.rustia.bundles.decision]
+root = "counter"
+entry = "decision.luau"
+mode = "strict-chunk"
+
+[package.metadata.rustia.bundles.global_write]
+root = "counter"
+entry = "global_write.luau"
+mode = "strict-chunk"
+
 [package.metadata.rustia.bundles.match_game]
 root = "match"
 entry = "entry.luau"

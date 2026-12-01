@@ -6,7 +6,7 @@ This directory implements the application API. [lib.rs](./lib.rs) privately comp
 
 ## Interface
 
-- [generated_frame.rs](generated_frame.rs) adapts Cargo-generated bodies to VM frame operations through register numbers and typed control-flow exits. [Library operations](generated_frame/EGM.md) pass statically selected builtins through this boundary. Generated entries use VM-owned closure cells, method dispatch and vararg call continuations. `AotBundle::run` starts a fresh chunk environment and retains every returned value.
+- [generated_frame.rs](generated_frame.rs) adapts Cargo-generated bodies to VM frame operations through register numbers and typed control-flow exits. [Library operations](generated_frame/EGM.md) pass statically selected builtins through this boundary. Generated entries use VM-owned closure cells, method dispatch and vararg call continuations. `AotBundle::run` starts a fresh chunk environment and retains every returned value. `AotBundle::stateless_entry` validates the packaged top-level body for a hardened decision. `Rustia::invoke_entry_into` runs it with per-call fuel, a bounded record journal and the usual decision reset.
 
 - The optional [AOT evidence API](aot_evidence.rs) observes execution on one VM. It identifies packaged and runtime-supplied bodies and can disable generated calls for a reference run.
 
