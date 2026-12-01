@@ -24,6 +24,7 @@ fn caller(vm: &mut Rustia, seed: i32) -> Result<Table> {
         "bind_varargs",
         "tail",
         "tail_without_results",
+        "protected_round",
     ];
     assert_eq!(closures.len(), names.len());
     for (name, value) in names.iter().zip(&closures) {
@@ -85,6 +86,10 @@ assert(done.n == 6 and done[1] and done[2] == "prefix" and done[3] == 21
     and done[4] == nil and done[5] == 23 and done[6] == nil and calls == 1)
 local first, second = separate_cells()
 assert(first ~= second and first() == 1 and second() == 2)
+local bounded, count = protected_round()
+local protected = table.pack(bounded())
+assert(count() == 3 and protected.n == 4 and protected[1] == true and protected[2] == true
+    and protected[3] == 7 and protected[4] == nil)
 return descend(7) == 42
 "##;
 
@@ -115,6 +120,7 @@ fn packaged_closures_share_cells_with_untyped_callers_and_keep_vm_ownership() ->
                 && r.module.contains("runtime-caller.luau")
                 && r.interpreted > 0));
             for name in [
+                "bounded",
                 "change",
                 "read",
                 "choose",
