@@ -6,6 +6,7 @@ This directory contains internal Node and shell tools for benchmark validation, 
 
 ## Interface
 
+- [check-luau-conformance-oracle.py](check-luau-conformance-oracle.py) runs the official Luau 0.709 C++ suites and exact provenance selectors, verifies the returned script sentinel and source bytes, and checks the 49-script receipt.
 - [check-compiled-corpus.py](check-compiled-corpus.py) builds production Rust entries in bounded shards, runs both optimizers against independent VM and manifest controls, and writes per-shard logs and an exact-denominator JSON report to the selected scratch directory.
 
 - Release preflight runs the upstream calls fixture with the optimized conformance binary, exercises the generated Cargo game's AOT controls and audits the opt-in evidence API in the native facade inventory.

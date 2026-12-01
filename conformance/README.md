@@ -87,7 +87,7 @@ tests. The remaining `pending-impl` rows are also force-run in tests and matched
 missing-harness failures. Adding, removing, or promoting pending debt is allowed, but it must be a deliberate
 test-reviewed change.
 The upstream provenance TSVs are also mechanically checked for the pinned repo, commit, local path,
-classification, license, and oracle command shape.
+classification, license and the official C++ case selected for each source. The [upstream runtime receipt](upstream/luau-0.709/README.md#official-runtime-results) records which script runs reached the pinned return-value check.
 
 Supported expectation atoms in the current harness:
 
