@@ -1,6 +1,79 @@
 use super::{game::Match, game_scripts};
 use rustia::RustiaBuilder;
 
+#[cfg(feature = "aot-evidence")]
+#[test]
+fn generated_and_interpreted_controls_use_the_same_shipped_function() -> rustia::Result<()> {
+    use rustia::AotExecutionMode::{Enabled, InterpreterOnly};
+    let bundle = &game_scripts::COUNTER;
+    for mode in [Enabled, InterpreterOnly] {
+        let mut vm = RustiaBuilder::standard().aot_bundle(bundle).build()?;
+        // Force the same negative control even after module initializers gain AOT.
+        vm.start_aot_evidence(InterpreterOnly);
+        let counter = bundle.mount(&mut vm, None)?;
+        let startup = vm.take_aot_evidence().unwrap();
+        assert!(startup.bodies().any(|b| b.packaged
+            && b.module.ends_with("score.luau")
+            && b.prototype.is_none()
+            && b.interpreted > 0));
+        assert!(startup
+            .require_packaged_aot()
+            .unwrap_err()
+            .to_string()
+            .contains("score.luau"));
+
+        // Isolate the generated V1 callback from its still-interpreted initializer.
+        vm.start_aot_evidence(mode);
+        assert_eq!(counter.entry().call::<_, f64>(&mut vm, 12.)?, 12.);
+        assert_eq!(counter.entry().call::<_, f64>(&mut vm, 5.)?, 17.);
+        let calls = vm.take_aot_evidence().unwrap();
+        let mut bodies = calls.bodies();
+        let body = bodies.next().unwrap();
+        assert!(bodies.next().is_none());
+        assert!(body.packaged && body.module.ends_with("score.luau") && body.prototype.is_some());
+        match mode {
+            Enabled => {
+                calls.require_packaged_aot()?;
+                assert_eq!((body.generated, body.interpreted), (2, 0));
+            }
+            InterpreterOnly => {
+                assert_eq!(body.generated, 0);
+                assert!(body.interpreted > 0);
+                assert!(calls
+                    .require_packaged_aot()
+                    .unwrap_err()
+                    .to_string()
+                    .contains("score.luau"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "aot-evidence")]
+#[test]
+fn linked_damage_does_not_mask_an_interpreted_combat_tick() -> rustia::Result<()> {
+    let mut game = Match::new(100., None)?;
+    game.vm
+        .start_aot_evidence(rustia::AotExecutionMode::Enabled);
+    assert_eq!(game.hit(10.)?, 10.);
+    let report = game.vm.take_aot_evidence().unwrap();
+    assert!(report.bodies().any(|b| b.packaged
+        && b.module.ends_with("damage.luau")
+        && b.generated == 1
+        && b.interpreted == 0));
+    assert!(report.bodies().any(|b| b.packaged
+        && b.module.ends_with("combat.luau")
+        && b.generated == 0
+        && b.interpreted > 0));
+    assert!(report
+        .require_packaged_aot()
+        .unwrap_err()
+        .to_string()
+        .contains("combat.luau"));
+    Ok(())
+}
+
 #[test]
 fn two_vms_share_linked_code_and_keep_separate_captures() {
     let bundle = &game_scripts::COUNTER;

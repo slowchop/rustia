@@ -10,6 +10,8 @@ by `node tools/sync-project-copy.js`.
 
 ## Interface
 
+- `aot-evidence` adds per-body execution diagnostics to `aot`. [Facade API](src/aot_evidence.rs)
+
 - [`src/EGM.md`](./src/EGM.md) documents the facade implementation and exports.
 - [`examples/EGM.md`](./examples/EGM.md) documents runnable usage examples.
 - [compare.md](./compare.md) owns the comparison headings, rows, platform evidence and notes for Rustdoc, the homepage, and the browser demo. After an edit, run `node tools/sync-luau-comparison.js --write` from the repository root.

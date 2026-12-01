@@ -20,7 +20,9 @@ dev-native = ["dep:rustia", "rustia/aot", "dep:tempfile"]
 rustia = { workspace = true, optional = true }
 rustia-compiler.workspace = true
 rustia-parser.workspace = true
-rustia-vm = { workspace = true, features = ["bundled-program"] }
+rustia-vm = { workspace = true, features = ["aot", "bundled-program"] }
+serde.workspace = true
+serde_json = "1"
 tempfile = { version = "3", optional = true }
 toml_edit = { version = "0.25.12", default-features = false, features = ["parse"] }
 
