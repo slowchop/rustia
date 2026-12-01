@@ -8,4 +8,6 @@ A standalone, unpublished Cargo game using the public build and runtime APIs. [C
 
 The `round` strict bundle and [chunk host](src/chunk_main.rs) exercise compiled initialization, calls, loops and multiple live results. The package check also runs this binary without script inputs and requires generated execution throughout the round. The strict [closure bundle](counter/closures.luau) and its [downstream test](tests/closure_calls.rs) exercise untyped calls, environments, cells, coroutine suspension, result adjustment and recursion limits across generated and interpreter-only runs.
 
+The [suspension bundle](counter/suspension.luau) and [tests](tests/suspension.rs) check resumed guest frames, host effects, errors and calls through runtime-compiled source in two independent VMs.
+
 From this directory run `cargo test --locked --features native-dev,aot-evidence`. The same linked callback runs in generated and interpreter-only modes, and a forced interpreter entry identifies the packaged module. The [package check](../../tools/check-gameplay-aot.js) executes source-free release packages. Build output belongs to Cargo's target directory. A development session reads only permitted override paths and writes compiler output to its scratch directory. [Demo map](../EGM.md)

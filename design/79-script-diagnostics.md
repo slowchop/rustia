@@ -130,3 +130,9 @@ fixed-result call before).
 A guest call saves its caller's source location. Live `debug.traceback` pairs each
 function with its own current line, including calls between packaged and
 runtime-supplied programs. Guest inspection stays within the current coroutine.
+
+A coroutine restores its saved guest frames before
+a resumed block or error handler runs. `debug.info` can identify the same caller
+on either side of a yield.
+The [downstream checks](../demos/gameplay-aot/tests/suspension.rs) run with
+generated code enabled and with the interpreter selected.

@@ -120,3 +120,28 @@ fn live_traceback_pairing_matches_luau_call_sites_and_function_names() {
         );
     }
 }
+
+#[test]
+fn resumed_debug_info_keeps_the_calling_function_in_its_coroutine() {
+    for profile in profiles() {
+        let mut vm = RustiaBuilder::standard().profile(profile).build().unwrap();
+        vm.exec(
+            r#"
+            local function inner()
+                coroutine.yield(debug.info(2, "n"))
+                return debug.info(2, "n")
+            end
+            local function outer()
+                local name = inner()
+                return name
+            end
+            local thread = coroutine.create(outer)
+            for i = 1, 2 do
+                local ok, name = coroutine.resume(thread)
+                assert(ok and name == "outer")
+            end
+        "#,
+        )
+        .unwrap();
+    }
+}
