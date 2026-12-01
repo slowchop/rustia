@@ -11,7 +11,14 @@ pub struct GeneratedBuiltin {
 
 impl GeneratedFrame<'_, '_> {
     #[inline]
-    pub fn library_call(&mut self, builtin: GeneratedBuiltin, a: u8, b: u8, c: u8, aux: i32) -> Result<()> {
+    pub fn library_call(
+        &mut self,
+        builtin: GeneratedBuiltin,
+        a: u8,
+        b: u8,
+        c: u8,
+        aux: i32,
+    ) -> Result<()> {
         (builtin.invoke)(self, Instruction::with_aux(builtin.opcode, a, b, c, aux))
     }
 }
@@ -33,7 +40,11 @@ macro_rules! string_builtin {
     ($name:ident, $opcode:ident) => {
         pub const $name: Self = Self {
             opcode: Opcode::$opcode,
-            invoke: |frame, ins| frame.vm.execute_string_opcode(frame.registers, ins, frame.pc, frame.fuel),
+            invoke: |frame, ins| {
+                frame
+                    .vm
+                    .execute_string_opcode(frame.registers, ins, frame.pc, frame.fuel)
+            },
         };
     };
 }
@@ -63,7 +74,12 @@ impl GeneratedBuiltin {
     value_builtin!(MATH_MAX, MathMax, math_minmax, MathMinMax::Max);
     value_builtin!(MATH_IS_NAN, MathIsNan, math_predicate, MathPredicate::Nan);
     value_builtin!(MATH_IS_INF, MathIsInf, math_predicate, MathPredicate::Inf);
-    value_builtin!(MATH_IS_FINITE, MathIsFinite, math_predicate, MathPredicate::Finite);
+    value_builtin!(
+        MATH_IS_FINITE,
+        MathIsFinite,
+        math_predicate,
+        MathPredicate::Finite
+    );
     value_builtin!(MATH_CLAMP, MathClamp, math_clamp);
     value_builtin!(MATH_MAP, MathMap, math_map);
     value_builtin!(MATH_LERP, MathLerp, math_lerp);
@@ -98,7 +114,10 @@ impl GeneratedBuiltin {
         opcode: Opcode::ToNumber,
         invoke: |frame, ins| {
             let value = get_register(frame.registers, ins.b)?;
-            let number = frame.vm.coerce_to_number(value)?.map_or_else(Value::nil, Value::number);
+            let number = frame
+                .vm
+                .coerce_to_number(value)?
+                .map_or_else(Value::nil, Value::number);
             set_register(frame.registers, ins.a, number)
         },
     };
@@ -107,7 +126,11 @@ impl GeneratedBuiltin {
         opcode: Opcode::Abs,
         invoke: |frame, ins| {
             let value = frame.vm.coerce_register_to_number(frame.registers, ins.b)?;
-            set_register(frame.registers, ins.a, Value::number(binary(NumericOp::Abs, value, 0.0)))
+            set_register(
+                frame.registers,
+                ins.a,
+                Value::number(binary(NumericOp::Abs, value, 0.0)),
+            )
         },
     };
 
@@ -154,7 +177,14 @@ impl GeneratedBuiltin {
     pub const CONCAT_ARGS: Self = Self {
         opcode: Opcode::ConcatArgs,
         invoke: |frame, ins| {
-            let value = frame.vm.concat_args(frame.program, frame.registers, ins.b, ins.c, frame.context.depth, frame.fuel)?;
+            let value = frame.vm.concat_args(
+                frame.program,
+                frame.registers,
+                ins.b,
+                ins.c,
+                frame.context.depth,
+                frame.fuel,
+            )?;
             set_register(frame.registers, ins.a, value)
         },
     };
@@ -163,7 +193,12 @@ impl GeneratedBuiltin {
         opcode: Opcode::ToString,
         invoke: |frame, ins| {
             let value = get_register(frame.registers, ins.b)?;
-            let text = frame.vm.value_to_tostring_with_metamethod(frame.program, value, frame.context.depth, frame.fuel)?;
+            let text = frame.vm.value_to_tostring_with_metamethod(
+                frame.program,
+                value,
+                frame.context.depth,
+                frame.fuel,
+            )?;
             let string = frame.vm.heap.intern_string_value_bytes(&text);
             set_register(frame.registers, ins.a, string)
         },
@@ -174,7 +209,11 @@ impl GeneratedBuiltin {
         invoke: |frame, ins| {
             let table = get_table(frame.registers, ins.b)?;
             let after = get_register(frame.registers, ins.c)?;
-            let key = match frame.vm.table_next_after(table, after).ok_or_else(|| Error::new(ErrorKind::InvalidProgram { reason: "next table handle is missing" }))? {
+            let key = match frame.vm.table_next_after(table, after).ok_or_else(|| {
+                Error::new(ErrorKind::InvalidProgram {
+                    reason: "next table handle is missing",
+                })
+            })? {
                 TableNext::Entry(key, _) => key,
                 TableNext::End => Value::nil(),
                 TableNext::InvalidKey => return Err(Error::new(ErrorKind::InvalidKeyToNext)),
@@ -187,7 +226,10 @@ impl GeneratedBuiltin {
         opcode: Opcode::TypeOf,
         invoke: |frame, ins| {
             let value = get_register(frame.registers, ins.b)?;
-            let string = frame.vm.heap.intern_string_value_bytes(frame.vm.luau_type_name(value).as_bytes());
+            let string = frame
+                .vm
+                .heap
+                .intern_string_value_bytes(frame.vm.luau_type_name(value).as_bytes());
             set_register(frame.registers, ins.a, string)
         },
     };
@@ -196,7 +238,11 @@ impl GeneratedBuiltin {
         opcode: Opcode::TableGetN,
         invoke: |frame, ins| {
             let table = get_table(frame.registers, ins.b)?;
-            let len = frame.vm.heap.array_len(table).ok_or_else(|| Error::new(ErrorKind::InvalidProgram { reason: "table handle is missing" }))?;
+            let len = frame.vm.heap.array_len(table).ok_or_else(|| {
+                Error::new(ErrorKind::InvalidProgram {
+                    reason: "table handle is missing",
+                })
+            })?;
             set_register(frame.registers, ins.a, Value::number(len as f64))
         },
     };
@@ -205,7 +251,11 @@ impl GeneratedBuiltin {
         opcode: Opcode::TableMaxN,
         invoke: |frame, ins| {
             let table = get_table(frame.registers, ins.b)?;
-            let max = frame.vm.heap.max_numeric_key(table).ok_or_else(|| Error::new(ErrorKind::InvalidProgram { reason: "table handle is missing" }))?;
+            let max = frame.vm.heap.max_numeric_key(table).ok_or_else(|| {
+                Error::new(ErrorKind::InvalidProgram {
+                    reason: "table handle is missing",
+                })
+            })?;
             set_register(frame.registers, ins.a, Value::number(max))
         },
     };
@@ -213,7 +263,13 @@ impl GeneratedBuiltin {
     pub const TABLE_FIND: Self = Self {
         opcode: Opcode::TableFind,
         invoke: |frame, ins| {
-            let value = frame.vm.table_find(frame.program, frame.registers, ins, frame.context.depth, frame.fuel)?;
+            let value = frame.vm.table_find(
+                frame.program,
+                frame.registers,
+                ins,
+                frame.context.depth,
+                frame.fuel,
+            )?;
             set_register(frame.registers, ins.a, value)
         },
     };
@@ -222,7 +278,11 @@ impl GeneratedBuiltin {
         opcode: Opcode::TableInsert,
         invoke: |frame, ins| {
             let extra = frame.vm.table_insert_extra_fuel(frame.registers, ins)?;
-            charge_fuel(&mut frame.fuel.state.fuel, frame.fuel.state.fuel_limit, extra)?;
+            charge_fuel(
+                &mut frame.fuel.state.fuel,
+                frame.fuel.state.fuel_limit,
+                extra,
+            )?;
             let value = frame.vm.table_insert(frame.registers, ins)?;
             set_register(frame.registers, ins.a, value)
         },

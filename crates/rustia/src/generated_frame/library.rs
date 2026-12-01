@@ -76,7 +76,16 @@ impl GeneratedBuiltin {
 
 impl GeneratedFrame<'_, '_, '_> {
     #[inline]
-    pub fn library_call(&mut self, builtin: GeneratedBuiltin, a: u8, b: u8, c: u8, aux: i32) -> GeneratedResult<()> {
-        self.0.library_call(builtin.0, a, b, c, aux).map_err(GeneratedError)
+    pub fn library_call(
+        &mut self,
+        builtin: GeneratedBuiltin,
+        a: u8,
+        b: u8,
+        c: u8,
+        aux: i32,
+    ) -> GeneratedResult<()> {
+        self.0
+            .library_call(builtin.0, a, b, c, aux)
+            .map_err(GeneratedError)
     }
 }

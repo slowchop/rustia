@@ -18,6 +18,28 @@ pub enum GeneratedExit {
         first: u8,
         count: u8,
     },
+    ReturnVarargs {
+        first: u8,
+        count: u8,
+    },
+    ReturnCall {
+        next_pc: usize,
+        first: u8,
+        count: u8,
+        callee: u8,
+        args_start: u8,
+        args_len: u8,
+        append_varargs: bool,
+    },
+    CallVarargs {
+        next_pc: usize,
+        base: u8,
+        fixed_args: u8,
+        count: u8,
+    },
+    ExpandedCall {
+        next_pc: usize,
+    },
     Halt,
     Call {
         next_pc: usize,
@@ -37,6 +59,36 @@ impl GeneratedExit {
         use rustia_vm::GeneratedExit as Exit;
         match self {
             Self::Return { first, count } => Exit::Return { first, count },
+            Self::ReturnVarargs { first, count } => Exit::ReturnVarargs { first, count },
+            Self::ReturnCall {
+                next_pc,
+                first,
+                count,
+                callee,
+                args_start,
+                args_len,
+                append_varargs,
+            } => Exit::ReturnCall {
+                next_pc,
+                first,
+                count,
+                callee,
+                args_start,
+                args_len,
+                append_varargs,
+            },
+            Self::CallVarargs {
+                next_pc,
+                base,
+                fixed_args,
+                count,
+            } => Exit::CallVarargs {
+                next_pc,
+                base,
+                fixed_args,
+                count,
+            },
+            Self::ExpandedCall { next_pc } => Exit::ExpandedCall { next_pc },
             Self::Halt => Exit::Halt,
             Self::Call {
                 next_pc,
@@ -104,6 +156,14 @@ impl GeneratedFrame<'_, '_, '_> {
         copy(dst: u8, src: u8) -> ();
         clear_local(reg: u8) -> ();
         load_function(dst: u8, index: i32) -> ();
+        load_current_function(dst: u8) -> ();
+        get_local_cell(dst: u8, reg: u8) -> ();
+        set_local_cell(src: u8, reg: u8) -> ();
+        get_upvalue(dst: u8, index: i32) -> ();
+        set_upvalue(src: u8, index: i32) -> ();
+        load_varargs(first: u8, count: u8) -> ();
+        name_call(dst: u8, receiver: u8, check: bool, key: i32) -> bool;
+        check_method(callee: u8, receiver: u8, key: u8) -> ();
         not(dst: u8, src: u8) -> ();
         coerce_for_number(dst: u8, src: u8, role: u8) -> ();
         truthy(reg: u8) -> bool;

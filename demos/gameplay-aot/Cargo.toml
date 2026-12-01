@@ -27,6 +27,16 @@ root = "counter"
 entry = "round.luau"
 mode = "strict-chunk"
 
+[package.metadata.rustia.bundles.closures]
+root = "counter"
+entry = "closures.luau"
+mode = "strict-chunk"
+
+[package.metadata.rustia.bundles.data]
+root = "counter"
+entry = "data.luau"
+mode = "strict-chunk"
+
 [package.metadata.rustia.bundles.library]
 root = "counter"
 entry = "library.luau"
@@ -44,8 +54,3 @@ tempfile = { version = "3", optional = true }
 
 [build-dependencies]
 rustia-build = { path = "../../crates/rustia-build" }
-
-[package.metadata.rustia.bundles.data]
-root = "counter"
-entry = "data.luau"
-mode = "strict-chunk"

@@ -337,3 +337,49 @@ fn track_links(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustia_vm::{Instruction, Opcode};
+
+    #[test]
+    fn unsupported_instruction_in_an_uncalled_prototype_is_reported_or_rejected() {
+        let ast =
+            rustia_parser::parse_source("local function unused() return 9 end; return 1").unwrap();
+        let mut program = rustia_compiler::compile(&ast).unwrap();
+        // Valid frontend bytecode now has a lowering for every opcode. Exercise
+        // the same admission/reporting path using an unrepresentable operand.
+        program.functions[0].code[0] = Instruction::with_aux(Opcode::LoadConstWide, 0, 0, 0, -1);
+        let mut inventory = Module::new("helper.luau", &program, &[], &Linked::Bytecode);
+        let slots = chunk_bodies(
+            Mode::Chunk,
+            "helper.luau",
+            "body",
+            &program,
+            &mut String::new(),
+            &mut inventory,
+        )
+        .unwrap();
+        assert_eq!(
+            slots,
+            ".with_generated_bodies(&[Some(__rustia::GeneratedBody::of::<body::Body0>()), None])"
+        );
+        let report = serde_json::to_value(inventory).unwrap();
+        let gap = &report["bodies"][1]["unsupported"][0];
+        assert_eq!(gap["pc"], 0);
+        assert_eq!(gap["opcode"], "LoadConstWide");
+        assert_eq!(gap["reason"], "negative wide constant index");
+        let mut inventory = Module::new("helper.luau", &program, &[], &Linked::Bytecode);
+        let error = chunk_bodies(
+            Mode::StrictChunk,
+            "helper.luau",
+            "body",
+            &program,
+            &mut String::new(),
+            &mut inventory,
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "strict-chunk module \"helper.luau\", prototype 0, PC 0 (LoadConstWide): negative wide constant index");
+    }
+}

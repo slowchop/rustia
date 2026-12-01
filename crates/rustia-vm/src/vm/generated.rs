@@ -15,6 +15,28 @@ pub enum GeneratedExit {
         first: u8,
         count: u8,
     },
+    ReturnVarargs {
+        first: u8,
+        count: u8,
+    },
+    ReturnCall {
+        next_pc: usize,
+        first: u8,
+        count: u8,
+        callee: u8,
+        args_start: u8,
+        args_len: u8,
+        append_varargs: bool,
+    },
+    CallVarargs {
+        next_pc: usize,
+        base: u8,
+        fixed_args: u8,
+        count: u8,
+    },
+    ExpandedCall {
+        next_pc: usize,
+    },
     Halt,
     Call {
         next_pc: usize,
@@ -130,6 +152,128 @@ impl GeneratedFrame<'_, '_> {
             self.context.module_cohort,
         )?;
         set_register(self.registers, dst, value)
+    }
+
+    pub fn load_current_function(&mut self, dst: u8) -> Result<()> {
+        let callee = self.context.current_function.ok_or_else(|| {
+            Error::new(ErrorKind::InvalidProgram {
+                reason: "current function handle is missing",
+            })
+        })?;
+        set_register(self.registers, dst, callee)
+    }
+
+    pub fn get_local_cell(&mut self, dst: u8, reg: u8) -> Result<()> {
+        let value = self
+            .vm
+            .get_register_cell_value(self.registers, self.cells, reg)?;
+        set_register(self.registers, dst, value)
+    }
+
+    pub fn set_local_cell(&mut self, src: u8, reg: u8) -> Result<()> {
+        let value = get_register(self.registers, src)?;
+        self.vm
+            .set_register_cell_value(self.registers, self.cells, reg, value)
+    }
+
+    fn capture(&self, index: i32) -> Result<FunctionCapture> {
+        self.context
+            .captures
+            .get(upvalue_index(index)?)
+            .copied()
+            .ok_or_else(|| {
+                Error::new(ErrorKind::InvalidProgram {
+                    reason: "upvalue index is missing",
+                })
+            })
+    }
+
+    pub fn get_upvalue(&mut self, dst: u8, index: i32) -> Result<()> {
+        let value = self
+            .vm
+            .heap
+            .capture_get(self.capture(index)?)
+            .ok_or_else(|| {
+                Error::new(ErrorKind::InvalidProgram {
+                    reason: "upvalue handle is missing",
+                })
+            })?;
+        set_register(self.registers, dst, value)
+    }
+
+    pub fn set_upvalue(&mut self, src: u8, index: i32) -> Result<()> {
+        let capture = self.capture(index)?;
+        let value = get_register(self.registers, src)?;
+        self.vm.heap.capture_set(capture, value).ok_or_else(|| {
+            Error::new(ErrorKind::InvalidProgram {
+                reason: "upvalue handle is missing",
+            })
+        })
+    }
+
+    pub fn load_varargs(&mut self, first: u8, count: u8) -> Result<()> {
+        write_call_results(
+            self.registers,
+            usize::from(first),
+            usize::from(count),
+            self.varargs,
+        )
+    }
+
+    pub fn check_method(&mut self, callee: u8, receiver: u8, key: u8) -> Result<()> {
+        self.vm.check_method_value(
+            get_register(self.registers, callee)?,
+            get_register(self.registers, receiver)?,
+            get_register(self.registers, key)?,
+        )
+    }
+
+    pub fn name_call(&mut self, dst: u8, receiver: u8, check: bool, index: i32) -> Result<bool> {
+        let object = get_register(self.registers, receiver)?;
+        let key = self.vm.instruction_string_key_value(
+            self.program,
+            Some(self.id),
+            index,
+            "negative method-name constant index",
+            "method-name constant must be a string",
+        )?;
+        let key = self
+            .vm
+            .canonicalize_existing_string_key(Some(self.id), index, key);
+        self.vm
+            .advance_fused_instruction_steps_with_root(1, object)?;
+        match self.vm.get_index_value_with_namecall_inline_cache_step(
+            self.program,
+            Some(self.id),
+            self.context.prototype,
+            self.pc,
+            object,
+            key,
+            self.context.depth,
+            self.fuel,
+        )? {
+            ImplicitStep::Ready(callee) => {
+                set_register(self.registers, dst, callee)?;
+                if check {
+                    self.vm
+                        .advance_fused_instruction_steps_with_root(1, callee)?;
+                    self.vm.check_method_value(callee, object, key)?;
+                }
+                Ok(true)
+            }
+            ImplicitStep::Call(request) => {
+                self.pending = Some((
+                    VmFlow::Call(request),
+                    BytecodeContinuation::NameCall {
+                        register: dst,
+                        object,
+                        key,
+                        check,
+                    },
+                ));
+                Ok(false)
+            }
+        }
     }
 
     pub fn coerce_for_number(&mut self, dst: u8, src: u8, role: u8) -> Result<()> {
@@ -405,6 +549,139 @@ impl Vm {
                         ReturnValues::from_slice(values),
                     )));
                 }
+                GeneratedExit::ReturnVarargs { first, count } => {
+                    let mut results =
+                        try_copy_vec(register_window(&registers, first, count).map_err(stopped)?)?;
+                    results.extend_from_slice(&varargs);
+                    return Ok(VmFlow::Return(finish_function_results(
+                        &mut prefixes,
+                        results,
+                    )));
+                }
+                GeneratedExit::ReturnCall {
+                    next_pc,
+                    first,
+                    count,
+                    callee,
+                    args_start,
+                    args_len,
+                    append_varargs,
+                } => {
+                    let prefix =
+                        try_copy_vec(register_window(&registers, first, count).map_err(stopped)?)?;
+                    let target = get_register(&registers, callee).map_err(stopped)?;
+                    let mut args = try_copy_vec(
+                        register_window(&registers, args_start, args_len).map_err(stopped)?,
+                    )?;
+                    if append_varargs {
+                        args.extend_from_slice(&varargs);
+                    }
+                    let flow = self
+                        .call_value_with_site_resumable(
+                            program,
+                            target,
+                            &args,
+                            context.depth,
+                            instruction_source_location(program, function, site),
+                            fuel,
+                        )
+                        .map_err(stopped)?;
+                    (
+                        next_pc,
+                        BytecodeContinuation::ReturnWithPrefix { prefix },
+                        flow,
+                    )
+                }
+                GeneratedExit::CallVarargs {
+                    next_pc,
+                    base,
+                    fixed_args,
+                    count,
+                } => {
+                    let flow = match self
+                        .call_function_varargs(
+                            program,
+                            &mut registers,
+                            Instruction::new(Opcode::CallVarargs, base, fixed_args, count),
+                            &varargs,
+                            context.depth,
+                            instruction_source_location(program, function, site),
+                            fuel,
+                        )
+                        .map_err(stopped)?
+                    {
+                        VmFlow::Call(call) => VmFlow::Call(call),
+                        VmFlow::Yield(suspension) => VmFlow::Yield(suspension),
+                        VmFlow::Return(()) => {
+                            self.sync_register_cells(&mut registers, &cells)
+                                .map_err(stopped)?;
+                            pc = next_pc;
+                            continue;
+                        }
+                    };
+                    (
+                        next_pc,
+                        BytecodeContinuation::WriteFixed {
+                            base: usize::from(base),
+                            count: usize::from(count),
+                        },
+                        flow,
+                    )
+                }
+                GeneratedExit::ExpandedCall { next_pc } => {
+                    // The shared call descriptor snapshots the selected callees and
+                    // arguments exactly once. Its saved state survives yields and
+                    // late method/import lookups between calls.
+                    let mut state = ExpandedCallState::new(
+                        program,
+                        *function
+                            .code
+                            .get(site)
+                            .ok_or_else(|| frame.invalid_pc(site))?,
+                        &registers,
+                        &cells,
+                        &varargs,
+                        context.depth,
+                        instruction_source_location(program, function, site),
+                    )
+                    .map_err(stopped)?;
+                    let flow = match self
+                        .continue_expanded_calls(program, &mut state, Vec::new(), fuel)
+                        .map_err(stopped)?
+                    {
+                        ExpandedCallFlow::Call { callee, args } => {
+                            return self.defer_expanded_bytecode_call(
+                                program,
+                                Some(id),
+                                context,
+                                next_pc,
+                                registers,
+                                cells,
+                                varargs,
+                                prefixes,
+                                state,
+                                Vec::new(),
+                                0,
+                                callee,
+                                args,
+                            )
+                        }
+                        ExpandedCallFlow::Transfer(request) => VmFlow::Call(request),
+                        ExpandedCallFlow::Yield(suspension) => VmFlow::Yield(suspension),
+                        ExpandedCallFlow::Return(values) => {
+                            if let Some(values) = state
+                                .finish(&mut registers, &mut prefixes, values, self)
+                                .map_err(stopped)?
+                            {
+                                return Ok(VmFlow::Return(values.into()));
+                            }
+                            self.sync_register_cells(&mut registers, &cells)?;
+                            pc = next_pc;
+                            continue;
+                        }
+                    };
+                    (next_pc, BytecodeContinuation::ExpandedCalls(state), flow)
+                }
                 GeneratedExit::Pending { next_pc } => {
                     let (flow, continuation) = frame.pending.take().ok_or_else(|| {
                         stopped(Error::new(ErrorKind::InvalidProgram {
@@ -484,19 +761,34 @@ impl Vm {
                 VmFlow::Return(results) => {
                     pc = next_pc;
                     self.sync_register_cells(&mut registers, &cells)?;
-                    self.apply_bytecode_continuation(
-                        &mut pc,
-                        &mut registers,
-                        &mut cells,
-                        &mut prefixes,
-                        continuation,
-                        results.into_vec(),
-                    )
-                    .map_err(stopped)?;
+                    if let Some(returned) = self
+                        .apply_bytecode_continuation(
+                            &mut pc,
+                            &mut registers,
+                            &mut cells,
+                            &mut prefixes,
+                            continuation,
+                            results.into_vec(),
+                        )
+                        .map_err(stopped)?
+                    {
+                        return Ok(VmFlow::Return(returned.into()));
+                    }
                 }
             }
         }
     }
+}
+
+fn register_window(values: &[Value], first: u8, count: u8) -> Result<&[Value]> {
+    let start = usize::from(first);
+    let end = start + usize::from(count);
+    values.get(start..end).ok_or_else(|| {
+        Error::new(ErrorKind::RegisterOutOfBounds {
+            register: end,
+            max: values.len(),
+        })
+    })
 }
 
 #[cfg(all(test, feature = "aot-evidence"))]

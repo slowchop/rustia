@@ -125,12 +125,10 @@ fn inventory_uses_post_optimization_pcs() {
 }
 
 #[test]
-fn strict_checks_unused_prototypes_and_mixed_installs_only_complete_bodies() {
+fn strict_links_the_uninvoked_table_prototype_and_records_its_complete_generated_body() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    let manifest =
-        "[package.metadata.rustia.bundles.sample]\nroot='.'\nentry='entry.luau'\nmode='chunk'";
-    fs::write(root.join("Cargo.toml"), manifest).unwrap();
+    fs::write(root.join("Cargo.toml"), "[package.metadata.rustia.bundles.sample]\nroot='.'\nentry='entry.luau'\nmode='strict-chunk'").unwrap();
     fs::write(
         root.join("entry.luau"),
         "local lib = require('./helper'); return 8",
@@ -142,51 +140,29 @@ fn strict_checks_unused_prototypes_and_mixed_installs_only_complete_bodies() {
     )
     .unwrap();
     crate::generate_all(root, root, |_| {}).unwrap();
-
     let generated = fs::read_to_string(root.join("rustia_bundles.rs")).unwrap();
-    assert!(generated.contains(".with_generated_bodies(&[Some(__rustia::GeneratedBody::of::<rustia_native_0_0::Body0>()), None])"));
+    assert!(generated.contains("Some(__rustia::GeneratedBody::of::<rustia_native_0_0::Body1>())"));
     assert!(generated.contains("target: \"helper.luau\", alias: None"));
     let report: Value =
         serde_json::from_slice(&fs::read(root.join("rustia-aot-inventory.json")).unwrap()).unwrap();
-    let bundle = &report["bundles"][0];
-    assert_eq!(bundle["mode"], "chunk");
-    let helper = &bundle["modules"][0];
-    assert_eq!(helper["path"], "helper.luau");
-    assert_eq!(helper["linked"], "generated-bodies");
-    for (slot, row) in helper["bodies"].as_array().unwrap().iter().enumerate() {
-        let opcodes = row["opcodes"].as_array().unwrap();
-        if slot == 0 {
-            assert_eq!(row["prototype"], Value::Null);
-            assert_eq!(row["generated_prefix_len"], opcodes.len());
-            assert!(row.get("unsupported").is_none());
-        } else {
-            assert_eq!(row["prototype"], 0);
-            assert_eq!(row["generated_prefix_len"], 0);
-            let gaps = row["unsupported"].as_array().unwrap();
-            assert!(gaps.len() >= 2);
-            assert_eq!(gaps[0]["opcode"], "NewArray");
-            for gap in gaps {
-                assert_eq!(opcodes[gap["pc"].as_u64().unwrap() as usize], gap["opcode"]);
-            }
-        }
+    let module = &report["bundles"][0]["modules"][0];
+    assert_eq!(module["path"], "helper.luau");
+    assert_eq!(module["linked"], "generated-bodies");
+    let bodies = module["bodies"].as_array().unwrap();
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies[1]["prototype"], 0);
+    assert!(bodies[1]["opcodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|op| op == "SetIndex"));
+    for body in bodies {
+        assert_eq!(
+            body["generated_prefix_len"],
+            body["opcodes"].as_array().unwrap().len()
+        );
+        assert!(body.get("unsupported").is_none());
     }
-    fs::write(
-        root.join("Cargo.toml"),
-        manifest.replace("'chunk'", "'strict-chunk'"),
-    )
-    .unwrap();
-    let error = crate::generate_all(root, root, |_| {})
-        .unwrap_err()
-        .to_string();
-    let first_pc = helper["bodies"][1]["unsupported"][0]["pc"]
-        .as_u64()
-        .unwrap();
-    assert!(
-        error.contains(&format!(
-            "module \"helper.luau\", prototype 0, PC {first_pc} (NewArray)"
-        )),
-        "{error}"
-    );
 }
 
 #[test]
