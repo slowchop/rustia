@@ -34,11 +34,13 @@ Both GitHub-hosted workflows passed on the public launch commit `e54fd4e`.
 The [launch record](public-source-activation.md) links the runs and lists the platforms exercised.
 
 The dispatch-only [`quick.yml`](https://github.com/slowchop/rustia/issues/98)
-and `bulk.yml` workflows are the public half of a future controller handshake.
+and `bulk.yml` workflows are the hosted checks dispatched by the CI controller.
 Both use protected `main` policy, read-only hosted runners and exact candidate
 commits. Quick runs the early checks. Bulk stops after each failed stage: Quick
-first, portable and differential checks second, then the full platform and
-preflight suite. The private controller and repository settings remain inactive.
+first, portable, dependency and differential checks second, then the full
+platform and preflight suite. Bulk uses protected license policy and the RustSec
+database to check the candidate's Cargo dependencies. The main ruleset requires
+the `Rustia Bulk` status through the merge queue.
 
 The [manual GitHub release workflow](../.github/workflows/github-release.yml)
 checks the archive checksum and exact commit for every published crate before

@@ -280,7 +280,15 @@ function checkStagedCorrectness(text) {
     requireText(block, "if: always()", `${label} ${gate}`);
     for (const result of results) requireText(block, `test \"$${result}\" = success`, `${label} ${gate}`);
   }
-  requireText(jobs.get("stage2-differential"), "needs: stage1-gate", label);
+  const differential = jobs.get("stage2-differential");
+  requireText(differential, "needs: stage1-gate", label);
+  requireText(differential, "ref: ${{ github.sha }}\n          path: trusted\n          fetch-depth: 1\n          persist-credentials: false", label);
+  requireText(differential, "working-directory: trusted\n        run: cargo install --locked cargo-deny --version 0.18.9", label);
+  requireText(differential, "working-directory: trusted\n        run: bash tools/check-cargo-dependencies.sh ../candidate", label);
+  if (differential.indexOf("name: Verify exact checkout") > differential.indexOf("name: Check Cargo dependency licenses and advisories")
+      || differential.indexOf("name: Check Cargo dependency licenses and advisories") > differential.indexOf("name: Build the pinned oracle worker")) {
+    reject(`${label} must check candidate dependencies after checkout verification and before building the oracle`);
+  }
   requireText(jobs.get("stage2-portable"), "needs: stage1-gate", label);
   requireText(jobs.get("stage3-macos"), "needs: stage2-gate", label);
   requireText(jobs.get("stage3-node"), "needs: stage2-gate", label);
@@ -920,6 +928,8 @@ function bulkSelfTest(root) {
     ["staged workflow bypasses first gate", staged.replace("needs: stage1-gate", "needs: stage1-quick")],
     ["staged workflow bypasses second gate", staged.replace("needs: stage2-gate", "needs: stage1-gate")],
     ["staged workflow loses exact checkout", staged.replace("name: Verify exact checkout", "name: Trust checkout")],
+    ["staged workflow uses candidate dependency policy", staged.replace("working-directory: trusted\n        run: bash tools/check-cargo-dependencies.sh", "working-directory: candidate\n        run: bash tools/check-cargo-dependencies.sh")],
+    ["staged workflow drops dependency scan", staged.replace("bash tools/check-cargo-dependencies.sh ../candidate", "true")],
     ["staged workflow drops differential smoke", staged.replace("generated_differential_smoke", "missing_differential_smoke")],
     ["staged workflow changes WebKit image", staged.replace(/image: mcr\.microsoft\.com\/playwright:[^\n]+/, "image: mcr.microsoft.com/playwright:latest")],
     ["staged workflow drops WebKit", staged.replace("run-browser-correctness.sh webkit 1.64.1", "true")],

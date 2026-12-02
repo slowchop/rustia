@@ -21,9 +21,8 @@ Design specifications, canonical project state, structured evidence, and a gener
 - [mobile-safari-2026-11-14.json](./mobile-safari-2026-11-14.json) is the sanitized dated physical-iPad Safari execution receipt, with per-suite input hashes/counts and golden comparison; raw device/peer identifiers remain private.
 - The [compiled match receipt](offline-match-2026-12-01.json) identifies original and rebuilt binaries, runtime environments, source checks and observed host effects for one downstream Cargo application. The [iPadOS receipt](offline-match-ipados-2026-12-01.json) covers two later physical-device builds, their scores and the network observations bracketing both launches.
 - Staged release validation and local push checks: [97-validation-workflow.md](./97-validation-workflow.md).
-- The canonical state records the inactive dispatch-only Quick and Bulk trust
-  fixtures separately from the current correctness workflows and from future
-  controller activation.
+- The canonical state records protected dispatch for Quick and Bulk, the main
+  merge-queue requirement, and Bulk’s dependency checks.
 - Hosted executor-accounting path counts are a default-off CI diagnostic, described
   in the validation contract and [VM Core 2](./58-vm-core2.md); they provide no timing acceptance.
 - Source-access preparation, history-audit scope and visibility gates: [98-public-source-readiness.md](./98-public-source-readiness.md). Separate from supported releases and package publication.
