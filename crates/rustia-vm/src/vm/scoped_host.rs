@@ -1,6 +1,6 @@
 //! Borrowed execution state for host operations that call back into the VM.
 use super::{Execution, Vm, VmExecution, VmHostDispatcher};
-use crate::{Function, Instruction, Opcode, Program, Result, Value};
+use crate::{error::ErrorLocation, Function, Instruction, Opcode, Program, Result, Value};
 
 /// Low-level callback scope; never stores borrowed host state in the interpreter.
 ///
@@ -11,15 +11,30 @@ pub struct VmHostCall<'a> {
     vm: &'a mut Vm,
     execution: &'a mut VmExecution,
     depth: usize,
+    source_location: Option<&'a ErrorLocation>,
 }
 
 impl<'a> VmHostCall<'a> {
-    pub(super) fn new(vm: &'a mut Vm, execution: &'a mut VmExecution, depth: usize) -> Self {
+    pub(super) fn new(
+        vm: &'a mut Vm,
+        execution: &'a mut VmExecution,
+        depth: usize,
+        source_location: Option<&'a ErrorLocation>,
+    ) -> Self {
         Self {
             vm,
             execution,
             depth,
+            source_location,
         }
+    }
+
+    /// The guest source and line that invoked this operation, when available.
+    ///
+    /// An implicit host operation reports the triggering guest instruction.
+    /// A host-originated call can have no guest source location.
+    pub fn source_location(&self) -> Option<&ErrorLocation> {
+        self.source_location
     }
 
     /// Reborrows the current VM, budget and caller depth for one host operation.

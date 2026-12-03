@@ -27,7 +27,10 @@ mod program_entry;
 mod require;
 mod scoped_host;
 mod table_instructions;
-pub use captures::{CaptureStorage, FunctionInspection, InspectedFunctionKind, RetainedCapture};
+pub use captures::{
+    CaptureStorage, ClosureCaptureBinding, FunctionInspection, InspectedFunctionKind,
+    RetainedCapture, RetainedClosureSite,
+};
 use host_objects::HostObjectTypeBinding;
 use require::{try_clone_module_load, try_clone_module_loads, ModuleLoad, SuspendedRequireFrame};
 pub use scoped_host::VmHostCall;
@@ -10573,7 +10576,7 @@ impl Vm {
         let result = catch_unwind(AssertUnwindSafe(|| match target {
             HostFunctionTarget::Inline(handler) => handler(self, args),
             HostFunctionTarget::Dispatcher(handler) => {
-                let mut call = VmHostCall::new(self, fuel.state, depth);
+                let mut call = VmHostCall::new(self, fuel.state, depth, call_site.as_ref());
                 fuel.hosts.invoke_scoped(&mut call, handler.as_ref(), args)
             }
         }));

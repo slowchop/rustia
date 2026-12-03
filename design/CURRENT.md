@@ -57,6 +57,10 @@ including when the metamethod was defined in another source file. The host
 diagnostic uses the selected caller's source. [Issue #18](https://github.com/slowchop/rustia/issues/18)
 and the [diagnostics contract](79-script-diagnostics.md) cover the details.
 
+Scoped VM host dispatchers can borrow the same available source name and line
+for a successful operation. A native invocation without a guest source site
+reports no location. See [the embedding contract](75-embedded-api.md).
+
 Rustia accepts `export type`, generic function types such as `<T>(T) -> T`,
 and type assertions such as `value :: T`. Types are erased. As in Luau, asserting
 the type of a call selects one return value, even when the function returns several.
@@ -254,6 +258,11 @@ Generated chunks use the VM's table operations, captured values, library calls a
 A bundle can declare extra canonical `modules` for computed relative imports. Cargo freezes every declared candidate and its direct relative literal imports, including those inside functions and conditional branches. Relative aliases share the requesting installation’s cached result. Unknown requests still use the game’s configured resolver. The [two-VM package](../demos/gameplay-aot/src/modules_main.rs) runs different selected initializers from the same source-free executable. [Module packaging](https://github.com/slowchop/rustia/issues/171)
 
 The [source-free match](../demos/gameplay-aot/README.md#ship-the-compiled-match) exercises strict compiled initialization, host-selected modules, stored closures and coroutine resumption in two VMs. The original and rebuilt games ran on Arm64 macOS, x86-64 macOS under translation, x86-64 Ubuntu, Node WASI, offline Chromium, an iOS simulator, a physical iPad and an Android emulator. The [dated package receipt](offline-match-2026-12-01.json) identifies ten game binaries and their execution environments. The [iPadOS receipt](offline-match-ipados-2026-12-01.json) records the two device binaries and their scores. Both ran with Wi-Fi off and no external route. Physical Android hardware, other desktop systems and consoles need separate runs. [Ubuntu execution](https://github.com/slowchop/rustia/actions/runs/46597489155/job/142470320210) · [Language and package acceptance](https://github.com/slowchop/rustia/issues/164)
+
+Hosts can identify a live nested closure below a retained installer, then
+recreate it in an idle candidate VM using that installer's environment and
+candidate-owned capture values or shared cells. Same-shaped siblings can
+survive unrelated edits when their retained source slices match in order. [Runtime-created closures](75-embedded-api.md#runtime-created-closures)
 
 ## Validation and benchmark scope
 

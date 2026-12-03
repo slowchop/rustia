@@ -84,7 +84,10 @@ identity, guest savepoints, collection and logical-live admission.
 
 `VmHostCall` is the borrowed re-entry boundary for trusted dispatchers. A nested
 call uses the same `VmExecution`, fuel, recursion depth and dispatcher; it does
-not store a borrowed host pointer in the VM. The saved-caller driver leaves the
+not store a borrowed host pointer in the VM. A scoped dispatcher can borrow
+the source name and line of the triggering guest instruction, including for
+implicit operations. Calls without guest source metadata return no location.
+The saved-caller driver leaves the
 large bytecode frame before synchronous host dispatch, roots all transferred
 state, and restores source diagnostics and continuations afterward. This is the
 consumer-proven slice, not a claim that the public facade now has mlua-style
@@ -784,3 +787,24 @@ Steps 13–17 are the advanced embedding track; the minimal object methods in st
 API and consumer-readiness milestone. The larger object features named there and steps 18–19 remain
 optional later layers. Every step applies to the shared engine; `live()` users are not forced through
 `DeterministicSim` restrictions.
+
+## Runtime-created closures
+
+An embedder can record a retained closure's lexical site relative to a retained
+script installer from the same program. It pairs the installer with the same
+registration in the replacement VM. A changed file must have a unique matching
+shape at each step of the path. Same-shaped siblings keep their positions
+when every matching creation-site source slice is unchanged and in order.
+The trusted compiler must supply exact instruction source spans and the
+embedder must retain the corresponding bounded source snapshot. Exact
+compiled instructions, metadata and constants also allow restoring unchanged
+siblings without a snapshot. Missing or ambiguous sites fail before guest
+state changes.
+
+At an idle VM boundary, the embedder supplies candidate-VM roots in capture
+order. A value supplies a direct capture or initializes a private cell,
+according to the prototype. Sharing a donor closure's mutable cell preserves
+aliases. The replacement uses the candidate installer's environment and module
+cohort without running its script body. Values and cells never cross VM
+ownership boundaries; the embedder remains responsible for moving the state
+graph and for committing the replacement.

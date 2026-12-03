@@ -355,3 +355,82 @@ fn compiled_work_debits_the_interpreter_budget_without_advancing_the_clock() {
     unmetered.charge_compiled_work(u64::MAX).unwrap();
     assert_eq!(unmetered.fuel_remaining(), None);
 }
+
+#[test]
+fn restoring_nested_closure_checks_quota_before_allocating_and_keeps_candidate_environment() {
+    let mut child = Function::with_params_and_upvalues(
+        vec![
+            Instruction::with_aux(Opcode::GetGlobal, 0, 0, 0, 0),
+            Instruction::with_aux(Opcode::GetUpvalue, 1, 0, 0, 0),
+            Instruction::new(Opcode::Add, 0, 0, 1),
+            Instruction::new(Opcode::Return, 0, 1, 0),
+        ],
+        2,
+        0,
+        vec![UpvalueDescriptor::ParentLocal(0)],
+        Vec::new(),
+    );
+    child.upvalue_names = vec!["score".into()];
+    let mut main = Function::new(
+        vec![
+            Instruction::new(Opcode::LoadConst, 0, 0, 1),
+            Instruction::with_aux(Opcode::LoadFunction, 1, 0, 0, 0),
+            Instruction::new(Opcode::Return, 1, 1, 0),
+        ],
+        2,
+    );
+    main.captured_registers = vec![0];
+    let program = Program::with_functions(
+        main,
+        vec![Constant::String(b"bonus".to_vec()), Constant::Nil],
+        vec![child],
+    )
+    .with_source_name(Some("lifetime.luau".into()));
+
+    let mut old = Vm::new(Profile::LuauCompat);
+    let old_env = old.create_retained_table().unwrap();
+    let anchor = old.retain_program_entry(program.clone(), &old_env).unwrap();
+    let current = old
+        .call_retained_function(anchor.value(&old).unwrap(), &[])
+        .unwrap()[0];
+    let current = old.retain_value(current).unwrap();
+    let site = old.retained_closure_site(&anchor, &current).unwrap();
+
+    let mut vm = Vm::new(Profile::LuauCompat);
+    let env = vm.create_retained_table().unwrap();
+    let bonus = vm.create_retained_string_bytes(b"bonus").unwrap();
+    vm.raw_table_set_value(
+        env.value(&vm).unwrap(),
+        bonus.value(&vm).unwrap(),
+        Value::number(3.0),
+    )
+    .unwrap();
+    let anchor = vm.retain_program_entry(program, &env).unwrap();
+    let score = vm.retain_value(Value::number(4.0)).unwrap();
+    let binding = [ClosureCaptureBinding::Value(&score)];
+    vm.collect_garbage();
+    let base = vm.current_live_bytes();
+    let growth = vm.heap.restored_closure_live_bytes(1, 1) + external_root_node_live_bytes();
+    vm.settings.memory_limit_bytes = Some(base + growth - 1);
+    assert!(matches!(
+        vm.restore_retained_closure(&anchor, &site, &binding)
+            .unwrap_err()
+            .kind,
+        ErrorKind::OutOfMemory
+    ));
+    assert_eq!(vm.current_live_bytes(), base);
+
+    vm.settings.memory_limit_bytes = Some(base + growth);
+    let restored = vm
+        .restore_retained_closure(&anchor, &site, &binding)
+        .unwrap();
+    assert_eq!(vm.current_live_bytes(), base + growth);
+    vm.settings.memory_limit_bytes = None;
+    drop(anchor);
+    drop(env);
+    vm.collect_garbage();
+    let result = vm
+        .call_retained_function(restored.value(&vm).unwrap(), &[])
+        .unwrap();
+    assert_eq!(result[0].as_number(), Some(7.0));
+}

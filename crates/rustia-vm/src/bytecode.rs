@@ -146,7 +146,7 @@ impl SharedProgramString {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 #[cfg_attr(
     feature = "bundled-program",
     derive(serde::Serialize, serde::Deserialize)
@@ -189,7 +189,7 @@ pub enum RuntimeType {
     OptionalBuffer,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     feature = "bundled-program",
     derive(serde::Serialize, serde::Deserialize)
@@ -209,7 +209,7 @@ pub enum Constant {
 /// Argument windows and callee lookup order for an expanded call, outermost first.
 /// Each window contains a callee followed by its fixed arguments. The innermost
 /// window may additionally consume the current function's varargs.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 #[cfg_attr(
     feature = "bundled-program",
     derive(serde::Serialize, serde::Deserialize)
@@ -222,7 +222,7 @@ pub struct CallDescriptor {
     pub append_varargs: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 #[cfg_attr(
     feature = "bundled-program",
     derive(serde::Serialize, serde::Deserialize)

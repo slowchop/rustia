@@ -475,3 +475,104 @@ fn borrowed_foreach_callbacks_do_not_install_loaded_programs() {
         assert!(vm.call_stack.is_empty());
     }
 }
+
+#[test]
+fn scoped_dispatch_reports_direct_and_implicit_guest_call_sites() {
+    struct Sites(Vec<Option<ErrorLocation>>);
+    impl VmHostDispatcher for Sites {
+        fn invoke(
+            &mut self,
+            _: &mut Vm,
+            _: &(dyn std::any::Any + Send + Sync),
+            _: &[Value],
+        ) -> Result<Vec<Value>> {
+            unreachable!("the probe requires scoped dispatch")
+        }
+
+        fn invoke_scoped(
+            &mut self,
+            call: &mut VmHostCall<'_>,
+            _: &(dyn std::any::Any + Send + Sync),
+            _: &[Value],
+        ) -> Result<Vec<Value>> {
+            self.0.push(call.source_location().cloned());
+            Ok(vec![Value::nil()])
+        }
+    }
+
+    let mut vm = Vm::new(Profile::ReproducibleStandard);
+    vm.install_host_function(HostFunctionOp::dispatched(
+        "probe",
+        1,
+        OpCapability::Pure,
+        Arc::new(()),
+    ))
+    .unwrap();
+    let object = vm.create_retained_table().unwrap();
+    let meta = vm.create_retained_table().unwrap();
+    let probe = vm.get_global_value("probe").unwrap();
+    let key = vm.string("__newindex");
+    vm.raw_table_set_value(meta.value(&vm).unwrap(), key, probe)
+        .unwrap();
+    vm.set_retained_table_metatable(&object, Some(&meta))
+        .unwrap();
+    vm.set_global_value("subject", object.value(&vm).unwrap())
+        .unwrap();
+
+    let program = Program::new(
+        Function::new(
+            vec![
+                Instruction::with_aux(Opcode::GetGlobal, 0, 0, 0, 0),
+                Instruction::new(Opcode::Call, 0, 0, 0),
+                Instruction::with_aux(Opcode::GetGlobal, 0, 0, 0, 1),
+                Instruction::new(Opcode::LoadConst, 1, 0, 2),
+                Instruction::new(Opcode::LoadConst, 2, 0, 3),
+                Instruction::new(Opcode::SetIndex, 0, 1, 2),
+                Instruction::new(Opcode::Return, 2, 1, 0),
+            ],
+            3,
+        )
+        .with_source_map(vec![
+            crate::bytecode::InstructionSource {
+                pc: 1,
+                line: 5,
+                span: None,
+            },
+            crate::bytecode::InstructionSource {
+                pc: 5,
+                line: 13,
+                span: None,
+            },
+        ]),
+        vec![
+            Constant::String(b"probe".to_vec()),
+            Constant::String(b"subject".to_vec()),
+            Constant::String(b"field".to_vec()),
+            Constant::Number(42.0),
+        ],
+    );
+    for source_name in [Some("author.luau".into()), None] {
+        let program = program.clone().with_source_name(source_name.clone());
+        let mut sites = Sites(Vec::new());
+        let mut state = vm.begin_execution();
+        assert_eq!(
+            vm.run_stateless_entry_in(&program, &mut state, &mut sites)
+                .unwrap()
+                .as_number(),
+            Some(42.0)
+        );
+        let expected = [5, 13].map(|line| {
+            source_name.clone().map(|source| ErrorLocation {
+                source: source.into(),
+                line,
+            })
+        });
+        assert_eq!(sites.0, expected);
+    }
+
+    let mut sites = Sites(Vec::new());
+    let mut state = vm.begin_execution();
+    vm.call_retained_function_in(probe, &[], &mut state, &mut sites)
+        .unwrap();
+    assert_eq!(sites.0, [None]);
+}

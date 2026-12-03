@@ -2021,6 +2021,12 @@ impl VmCell {
         })
     }
 
+    pub(crate) fn restored_closure_live_bytes(&self, captures: usize, new_cells: usize) -> usize {
+        Self::dynamic_main_function_live_bytes()
+            .saturating_add(captures.saturating_mul(size_of::<FunctionCapture>()))
+            .saturating_add(new_cells.saturating_mul(size_of::<ReusableSlot<UpvalueData>>()))
+    }
+
     pub(crate) fn dynamic_main_function_live_bytes() -> usize {
         size_of::<ReusableSlot<FunctionData>>()
     }

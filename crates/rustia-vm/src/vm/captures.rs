@@ -1,6 +1,10 @@
 //! Rooted inspection and idle capture edits for embedding-owned state migration.
 use super::*;
 
+#[path = "closure_restore.rs"]
+mod closure_restore;
+pub use closure_restore::{ClosureCaptureBinding, RetainedClosureSite};
+
 #[cfg(test)]
 #[path = "captures_tests.rs"]
 mod tests;
