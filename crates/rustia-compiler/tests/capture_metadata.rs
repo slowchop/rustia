@@ -1,7 +1,10 @@
 //! Capture names describe lexical slots without changing executable captures.
 use rustia_compiler::{compile_with_options, BuiltinEnvironment, CompileOptions};
 use rustia_parser::parse_source;
-use rustia_vm::{bytecode::UpvalueDescriptor, Function, Profile, Program, Vm};
+use rustia_vm::vm::ClosureCaptureBinding;
+use rustia_vm::{
+    bytecode::UpvalueDescriptor, Function, Profile, Program, RetainedValue, Value, Vm,
+};
 
 fn compile(source: &str) -> Program {
     compile_with_options(
@@ -185,4 +188,166 @@ fn repeated_scoped_reads_do_not_exhaust_the_distinct_upvalue_limit() {
     let program = compile(&source);
     assert_eq!(named(&program, "bump").upvalue_names, ["count"]);
     assert_result(&program, 300.0);
+}
+
+fn retained_installer(vm: &mut Vm, source: &str) -> RetainedValue {
+    let mut program = compile(source);
+    program.diagnostic_source =
+        rustia_vm::diagnostic::SourceSnapshot::copy_with_limit(source.as_bytes(), 4096);
+    let installer = vm.run(&program).unwrap();
+    vm.retain_value(installer).unwrap()
+}
+
+fn invoke(vm: &mut Vm, closure: &RetainedValue, args: &[Value]) -> Vec<Value> {
+    let value = closure.value(vm).unwrap();
+    vm.call_retained_function(value, args).unwrap()
+}
+
+#[test]
+fn live_closure_uses_candidate_code_and_preserves_independent_and_shared_captures() {
+    let source = r#"local installer_runs = 0
+        local function install(step)
+            installer_runs += 1
+            local count = 10
+            local function make()
+                return function()
+                    count += step
+                    return count + installer_runs * 1000
+                end
+            end
+            return make()
+        end
+        return install"#;
+    let mut old_vm = Vm::new(Profile::LuauCompat);
+    let old_installer = retained_installer(&mut old_vm, source);
+    let first = invoke(&mut old_vm, &old_installer, &[Value::number(3.0)])[0];
+    let first = old_vm.retain_value(first).unwrap();
+    assert_eq!(
+        invoke(&mut old_vm, &first, &[])[0].as_number(),
+        Some(1013.0)
+    );
+    let site = old_vm
+        .retained_closure_site(&old_installer, &first)
+        .unwrap();
+    let old_count = old_vm
+        .retained_function_capture(&first, 0)
+        .unwrap()
+        .unwrap()
+        .value;
+    assert_eq!(old_count.value(&old_vm).unwrap().as_number(), Some(13.0));
+
+    let mut vm = Vm::new(Profile::LuauCompat);
+    let revised = source.replace("count += step", "count += step * 2");
+    let installer = retained_installer(&mut vm, &revised);
+    let count = vm.retain_value(Value::number(13.0)).unwrap();
+    let step = vm.retain_value(Value::number(3.0)).unwrap();
+    let installer_runs = vm
+        .retained_function_capture(&installer, 0)
+        .unwrap()
+        .unwrap()
+        .value;
+    let bindings = [
+        ClosureCaptureBinding::Value(&count),
+        ClosureCaptureBinding::Value(&step),
+        ClosureCaptureBinding::ShareCell {
+            function: &installer,
+            index: 0,
+        },
+    ];
+    let a = vm
+        .restore_retained_closure(&installer, &site, &bindings)
+        .unwrap();
+    let b = vm
+        .restore_retained_closure(&installer, &site, &bindings)
+        .unwrap();
+    let c = vm
+        .restore_retained_closure(
+            &installer,
+            &site,
+            &[
+                ClosureCaptureBinding::ShareCell {
+                    function: &a,
+                    index: 0,
+                },
+                ClosureCaptureBinding::Value(&step),
+                ClosureCaptureBinding::ShareCell {
+                    function: &installer,
+                    index: 0,
+                },
+            ],
+        )
+        .unwrap();
+    assert!(vm.retained_captures_share_cell((&a, 0), (&c, 0)).unwrap());
+    assert!(!vm.retained_captures_share_cell((&a, 0), (&b, 0)).unwrap());
+    assert_eq!(invoke(&mut vm, &a, &[])[0].as_number(), Some(19.0));
+    assert_eq!(invoke(&mut vm, &c, &[])[0].as_number(), Some(25.0));
+    assert_eq!(invoke(&mut vm, &b, &[])[0].as_number(), Some(19.0));
+    assert_eq!(installer_runs.value(&vm).unwrap().as_number(), Some(0.0));
+    assert!(vm
+        .restore_retained_closure(
+            &installer,
+            &site,
+            &[
+                ClosureCaptureBinding::Value(&old_count),
+                ClosureCaptureBinding::Value(&step),
+                ClosureCaptureBinding::ShareCell {
+                    function: &installer,
+                    index: 0
+                },
+            ]
+        )
+        .is_err());
+}
+
+#[test]
+fn same_line_sibling_sites_remain_distinct_and_reject_an_ambiguous_edit() {
+    let source = "return function() return function() return 7 end, function() return 9 end end";
+    let mut old_vm = Vm::new(Profile::LuauCompat);
+    let installer = retained_installer(&mut old_vm, source);
+    let children = invoke(&mut old_vm, &installer, &[]);
+    let left = old_vm.retain_value(children[0]).unwrap();
+    let right = old_vm.retain_value(children[1]).unwrap();
+    let left_site = old_vm.retained_closure_site(&installer, &left).unwrap();
+    let right_site = old_vm.retained_closure_site(&installer, &right).unwrap();
+
+    let mut vm = Vm::new(Profile::LuauCompat);
+    let installer = retained_installer(&mut vm, source);
+    let left = vm
+        .restore_retained_closure(&installer, &left_site, &[])
+        .unwrap();
+    let right = vm
+        .restore_retained_closure(&installer, &right_site, &[])
+        .unwrap();
+    assert_eq!(invoke(&mut vm, &left, &[])[0].as_number(), Some(7.0));
+    assert_eq!(invoke(&mut vm, &right, &[])[0].as_number(), Some(9.0));
+
+    let moved_source = format!(
+        "local ignored = 55\nreturn function() local extra = function(_arg) return 55 end\n{}",
+        source.strip_prefix("return function() ").unwrap()
+    );
+    let moved = retained_installer(&mut vm, &moved_source);
+    let left = vm
+        .restore_retained_closure(&moved, &left_site, &[])
+        .unwrap();
+    let right = vm
+        .restore_retained_closure(&moved, &right_site, &[])
+        .unwrap();
+    assert_eq!(invoke(&mut vm, &left, &[])[0].as_number(), Some(7.0));
+    assert_eq!(invoke(&mut vm, &right, &[])[0].as_number(), Some(9.0));
+
+    let reordered = retained_installer(
+        &mut vm,
+        "return function() return function() return 9 end, function() return 7 end end",
+    );
+    assert!(vm
+        .restore_retained_closure(&reordered, &left_site, &[])
+        .is_err());
+
+    let changed = retained_installer(&mut vm, &source.replace("9", "11"));
+    assert!(vm
+        .restore_retained_closure(&changed, &left_site, &[])
+        .is_err());
+    assert!(vm
+        .restore_retained_closure(&changed, &right_site, &[])
+        .is_err());
 }
