@@ -231,10 +231,17 @@ fn scoped_host_calls_into_another_packaged_program_with_the_outer_fuel() {
             _: &(dyn std::any::Any + Send + Sync),
             args: &[Value],
         ) -> Result<Vec<Value>> {
+            let site = call.source_location().cloned();
+            assert_eq!(
+                site.as_ref()
+                    .map(|location| (location.source.as_ref(), location.line)),
+                Some(("outer.luau", 11)),
+            );
             self.budgets
                 .push(call.with_parts(|_, state, _| state.fuel_remaining().unwrap()));
             call.with_parts(|vm, _, _| vm.collect_garbage());
             let result = call.call(self, args[0], &args[1..]);
+            assert_eq!(call.source_location(), site.as_ref());
             self.budgets
                 .push(call.with_parts(|_, state, _| state.fuel_remaining().unwrap()));
             call.with_parts(|vm, _, _| vm.collect_garbage());
@@ -249,9 +256,15 @@ fn scoped_host_calls_into_another_packaged_program_with_the_outer_fuel() {
             ],
             4,
             4,
-        ),
+        )
+        .with_source_map(vec![crate::bytecode::InstructionSource {
+            pc: 0,
+            line: 11,
+            span: None,
+        }]),
         vec![],
     )
+    .with_source_name(Some("outer.luau".into()))
     .with_packaged_module("outer.luau")
     .with_generated_bodies(Some(outer), &[])
     .unwrap();
