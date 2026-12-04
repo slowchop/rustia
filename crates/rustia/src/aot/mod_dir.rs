@@ -26,9 +26,15 @@ impl ModDirectory {
             Error::external(std::io::Error::from(error))
                 .with_context(format!("opening mod root {path:?}"))
         })?;
+        let root = File::from(root);
+        let probe_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        confined_open(&root, ".", probe_flags).map_err(|error| {
+            Error::external(std::io::Error::from(error))
+                .with_context(format!("checking confined lookup for mod root {path:?}"))
+        })?;
         Ok(Self {
             label: path.to_owned(),
-            root: root.into(),
+            root,
             grants,
         })
     }
@@ -45,21 +51,7 @@ impl ModDirectory {
 
     fn read_file(&self, path: &str) -> Result<Option<Vec<u8>>> {
         let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
-        #[cfg(target_os = "linux")]
-        let opened = rustix::fs::openat2(
-            &self.root,
-            path,
-            flags,
-            Mode::empty(),
-            rustix::fs::ResolveFlags::BENEATH | rustix::fs::ResolveFlags::NO_SYMLINKS,
-        );
-        #[cfg(target_os = "macos")]
-        let opened = rustix::fs::openat(
-            &self.root,
-            path,
-            flags | OFlags::from_bits_retain(libc::O_NOFOLLOW_ANY as _),
-            Mode::empty(),
-        );
+        let opened = confined_open(&self.root, path, flags);
         let file = match opened {
             Ok(file) => File::from(file),
             Err(Errno::NOENT) => return Ok(None),
@@ -82,6 +74,38 @@ impl ModDirectory {
         }
         Ok(Some(bytes))
     }
+}
+
+#[cfg(target_os = "linux")]
+fn confined_open(
+    root: &File,
+    path: &str,
+    flags: OFlags,
+) -> rustix::io::Result<rustix::fd::OwnedFd> {
+    rustix::fs::openat2(
+        root,
+        path,
+        flags,
+        Mode::empty(),
+        rustix::fs::ResolveFlags::BENEATH | rustix::fs::ResolveFlags::NO_SYMLINKS,
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn confined_open(
+    root: &File,
+    path: &str,
+    flags: OFlags,
+) -> rustix::io::Result<rustix::fd::OwnedFd> {
+    // Darwin's sys/fcntl.h defines O_RESOLVE_BENEATH. The pinned libc
+    // release exposes O_NOFOLLOW_ANY only.
+    const O_RESOLVE_BENEATH: u32 = 0x0000_1000;
+    rustix::fs::openat(
+        root,
+        path,
+        flags | OFlags::from_bits_retain((libc::O_NOFOLLOW_ANY as u32 | O_RESOLVE_BENEATH) as _),
+        Mode::empty(),
+    )
 }
 
 #[cfg(test)]
@@ -108,7 +132,9 @@ mod tests {
         symlink(&adjacent, root.join("nested")).unwrap();
         let directory = ModDirectory::open(&root, BTreeSet::from(["nested/damage.luau"])).unwrap();
         let rejected = directory.read("nested/damage.luau");
+        let outside = confined_open(&directory.root, "../adjacent/damage.luau", OFlags::RDONLY);
         fs::remove_dir_all(scratch).unwrap();
         assert!(rejected.is_err());
+        assert!(outside.is_err());
     }
 }
