@@ -95,7 +95,7 @@ fn encode(ins: Instruction) -> Result<u64, CompileError> {
         LoadConst | Move | ClearLocalCell | GetGlobal | GetImport | Return => {}
         LoadConstWide if ins.aux >= 0 => {}
         Call | FastCall if u8::try_from(ins.aux).is_ok() => {}
-        CallMulti if ins.a < u8::MAX || ins.b == 0 => {}
+        CallMulti if ins.a < u8::MAX => {}
         _ => return Err(CompileError::Unsupported),
     }
     let [x, y, z, w] = ins.aux.to_le_bytes();
@@ -153,11 +153,25 @@ fn execute_instruction(
                 dst: a,
                 count: c,
                 callee: a,
-                args_start: a.wrapping_add(1),
+                args_start: a.checked_add(1).ok_or_else(|| frame.invalid_pc(pc))?,
                 args_len: b,
             }));
         }
         _ => return Err(frame.invalid_pc(pc)),
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multi_call_requires_an_argument_base_even_with_no_arguments() {
+        assert!(encode(Instruction::new(Opcode::CallMulti, 254, 0, 1)).is_ok());
+        assert!(matches!(
+            encode(Instruction::new(Opcode::CallMulti, 255, 0, 1)),
+            Err(CompileError::Unsupported)
+        ));
+    }
 }
