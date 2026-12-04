@@ -17,7 +17,7 @@ use std::{
 };
 
 mod live;
-pub use live::{LiveAotMount, LiveApply};
+pub use live::{LiveActivation, LiveAotEdit, LiveAotMount, LiveApply};
 
 /// Immutable accepted source and its per-mount, per-module revision.
 #[derive(Clone, Debug)]

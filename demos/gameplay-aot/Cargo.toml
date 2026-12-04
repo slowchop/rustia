@@ -90,11 +90,13 @@ modules = ["ranked.luau", "casual.luau"]
 
 [features]
 aot-evidence = ["rustia/aot-evidence"]
+player-jit = ["dep:rustia-player-jit"]
 native-dev = ["dep:libloading", "dep:rustia-build", "rustia-build/dev-native", "dep:tempfile"]
 
 [dependencies]
 rustia = { path = "../../crates/rustia", features = ["aot"] }
 rustia-build = { path = "../../crates/rustia-build", optional = true }
+rustia-player-jit = { path = "../../crates/rustia-player-jit", optional = true }
 libloading = { version = "0.8.9", optional = true }
 tempfile = { version = "3", optional = true }
 

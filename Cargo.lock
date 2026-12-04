@@ -455,8 +455,8 @@ checksum = "2e3e54e050cc7dd34c0ab37c42b406beaa4e971b8eb964b59bf2d54096caf18a"
 dependencies = [
  "cranelift-codegen 0.127.4",
  "cranelift-frontend 0.127.4",
- "cranelift-jit",
- "cranelift-module",
+ "cranelift-jit 0.127.4",
+ "cranelift-module 0.127.4",
  "cranelift-native 0.127.4",
 ]
 
@@ -712,13 +712,34 @@ dependencies = [
  "cranelift-codegen 0.127.4",
  "cranelift-control 0.127.4",
  "cranelift-entity 0.127.4",
- "cranelift-module",
+ "cranelift-module 0.127.4",
  "cranelift-native 0.127.4",
  "libc",
  "log",
  "region",
  "target-lexicon",
  "wasmtime-internal-jit-icache-coherence 40.0.4",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "cranelift-jit"
+version = "0.133.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "acac8da2c71d03c39756866a4bbf31f43d912f054cf9cbbaacc33bf80360366a"
+dependencies = [
+ "anyhow",
+ "cranelift-codegen 0.133.1",
+ "cranelift-control 0.133.1",
+ "cranelift-entity 0.133.1",
+ "cranelift-module 0.133.1",
+ "cranelift-native 0.133.1",
+ "libc",
+ "log",
+ "memmap2",
+ "region",
+ "target-lexicon",
+ "wasmtime-internal-jit-icache-coherence 46.0.1",
  "windows-sys 0.61.2",
 ]
 
@@ -731,6 +752,17 @@ dependencies = [
  "anyhow",
  "cranelift-codegen 0.127.4",
  "cranelift-control 0.127.4",
+]
+
+[[package]]
+name = "cranelift-module"
+version = "0.133.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dcbbdbe0c3c6cd97359ac2f6744187e89a48e202674e24200afc653f6aa9b7c2"
+dependencies = [
+ "anyhow",
+ "cranelift-codegen 0.133.1",
+ "cranelift-control 0.133.1",
 ]
 
 [[package]]
@@ -1660,6 +1692,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "memmap2"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "723e3ebdcdc5c023db1df315364573789f8857c11b631a2fdfad7c00f5c046b4"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "memoffset"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2192,7 +2233,7 @@ dependencies = [
  "ariadne",
  "cranelift",
  "cranelift-codegen 0.127.4",
- "cranelift-jit",
+ "cranelift-jit 0.127.4",
  "inetnum",
  "libc",
  "log",
@@ -2512,6 +2553,17 @@ name = "rustia-parser"
 version = "0.0.1"
 dependencies = [
  "rustia-lexer",
+]
+
+[[package]]
+name = "rustia-player-jit"
+version = "0.0.1"
+dependencies = [
+ "cranelift-codegen 0.133.1",
+ "cranelift-frontend 0.133.1",
+ "cranelift-jit 0.133.1",
+ "cranelift-module 0.133.1",
+ "rustia-parser",
 ]
 
 [[package]]
