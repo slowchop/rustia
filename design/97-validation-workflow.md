@@ -36,7 +36,7 @@ acceptance. The stale freeze diagnostic assertion is covered by that unit suite.
 
 The dispatch-only protected Quick workflow runs the same partition against the
 controller-selected source repository and exact commit. Bulk uses the same
-protected command inventory for its Quick, workspace and release stages. The
+protected command inventory for Quick, workspace and the hosted release partitions. The
 candidate checkout is only the data being checked. The trusted runner accepts
 one normalized absolute `RUSTIA_PREFLIGHT_ROOT` for these protected stages and
 for the side-effect-free plan listing. It consumes the override before commands
@@ -57,9 +57,12 @@ work; no speedup is claimed until observed.
 
 Release checks also exercise the external gameplay Cargo consumer, including its opt-in developer feature. The stock packaging check rebuilds a changed Luau helper, deletes the input tree and verifies both saved executables without a compiler on the search path. [Gameplay acceptance](../demos/gameplay-aot/README.md)
 
-CI runs the three stages independently. Every stage fetches the pinned lockfile
-dependencies it needs, including offline package consumers. The unchanged
-required status `Release preflight` succeeds only when all stages succeed;
+Hosted CI runs the general release checks, AOT coverage, and compiled corpus
+on separate standard runners. The compiled corpus job keeps its full and
+optimized runs in order. The local release stage still runs all release commands
+in their original order. Each hosted stage fetches pinned lockfile dependencies,
+including those used by offline package consumers. The required status
+`Release preflight` succeeds only when all stages succeed;
 failure, cancellation or a skipped stage cannot pass it. The gate also requires
 the headless WebKit browser job; real Safari remains release-candidate
 acceptance. The WebKit job runs in a container and adds only `$GITHUB_WORKSPACE`

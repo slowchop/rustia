@@ -14,6 +14,8 @@ Parent: [repository map](../../EGM.md).
   outside this mirrored launch inventory. The public workflow-profile validator
   pins their inputs, run titles, hosted runners, read-only permissions, stage
   gates, protected policy provenance and exact-checkout verification order.
+  Source CI and Bulk run the release checks, AOT coverage, and compiled corpus in
+  separate hosted jobs, with one required verdict for the whole matrix.
 - [GitHub release](../workflows/github-release.yml) is a separate manual
   workflow on protected `main`. It verifies the six published crate archives
   using [the registry verifier](../../tools/verify-published-release.py).

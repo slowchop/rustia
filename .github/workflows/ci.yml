@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        stage: [quick, workspace, release]
+        stage: [quick, workspace, release-checks, aot-coverage, compiled-corpus]
     if: github.event.repository.private == false
     runs-on: ubuntu-24.04
     # Keep all coverage while independent stages use separate runner checkouts.

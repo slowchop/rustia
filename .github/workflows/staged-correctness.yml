@@ -283,7 +283,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        stage: [workspace, release]
+        stage: [workspace, release-checks, aot-coverage, compiled-corpus]
     steps:
       - name: Checkout protected policy
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

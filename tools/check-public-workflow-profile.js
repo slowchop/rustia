@@ -287,7 +287,7 @@ function checkStagedCorrectness(text) {
   requireText(jobs.get("stage3-webkit"), "needs: stage2-gate", label);
   requireText(jobs.get("stage3-preflight"), "needs: stage2-gate", label);
   requireText(jobs.get("stage1-quick"), "--stage quick", label);
-  requireText(jobs.get("stage3-preflight"), "stage: [workspace, release]", label);
+  requireText(jobs.get("stage3-preflight"), "stage: [workspace, release-checks, aot-coverage, compiled-corpus]", label);
   requireText(jobs.get("stage3-preflight"), '--stage "${{ matrix.stage }}"', label);
   requireText(jobs.get("stage2-differential"), "generated_differential_smoke", label);
   requireText(jobs.get("stage2-differential"), "--test upstream_compiler", label);
@@ -524,7 +524,6 @@ function checkCi(text, mode = "private") {
   checkJobRunners(text, mode === "private" ? CI_JOBS : hostedJobs(CI_JOBS), label, mode);
   checkActionPins(text, label);
   checkNoForbidden(text, label);
-  requireText(text, "stage: [quick, workspace, release]", label);
   requireText(text, 'node tools/run-release-preflight.js --stage "${{ matrix.stage }}"', label);
   requireText(text, "fail-fast: false", label);
   const jobs = jobBlocks(text, label);
@@ -664,7 +663,10 @@ function checkCi(text, mode = "private") {
     requireText(macos, HOSTED_MAC_SETUP, label + " hosted macOS rustup setup");
   }
   const release = jobs.get("release-preflight");
-  if (!release.includes("stage: [quick, workspace, release]")) reject(`${label} must run all canonical preflight stages`);
+  const preflightStages = mode === "public"
+    ? "stage: [quick, workspace, release-checks, aot-coverage, compiled-corpus]"
+    : "stage: [quick, workspace, release]";
+  requireText(release, preflightStages, `${label} release-preflight`);
 }
 
 function checkErrorFuzz(text, mode = "private") {
@@ -922,6 +924,7 @@ function bulkSelfTest(root) {
     ["staged workflow loses exact checkout", staged.replace("name: Verify exact checkout", "name: Trust checkout")],
     ["staged workflow drops differential smoke", staged.replace("generated_differential_smoke", "missing_differential_smoke")],
     ["staged workflow changes WebKit image", staged.replace(/image: mcr\.microsoft\.com\/playwright:[^\n]+/, "image: mcr.microsoft.com/playwright:latest")],
+    ["staged workflow drops AOT coverage", staged.replace(", aot-coverage", "")],
     ["staged workflow drops WebKit", staged.replace("run-browser-correctness.sh webkit 1.64.1", "true")],
     ["staged workflow enables cache", staged.replace("cache: false", "cache: true")],
   ]) {
