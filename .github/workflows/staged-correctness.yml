@@ -70,11 +70,22 @@ jobs:
     needs: stage1-gate
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: candidate
     steps:
+      - name: Checkout protected dependency policy
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: trusted
+          fetch-depth: 1
+          persist-credentials: false
       - name: Checkout candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.checkout_sha }}
+          path: candidate
           fetch-depth: 1
           persist-credentials: false
       - name: Verify exact checkout
@@ -86,6 +97,12 @@ jobs:
         with:
           toolchain: 1.95.0
           cache: false
+      - name: Install pinned cargo-deny
+        working-directory: trusted
+        run: cargo install --locked cargo-deny --version 0.18.9
+      - name: Check Cargo dependency licenses and advisories
+        working-directory: trusted
+        run: bash tools/check-cargo-dependencies.sh ../candidate
       - name: Install Node
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -100,7 +117,7 @@ jobs:
           cargo test --locked --manifest-path fuzz/Cargo.toml --features oracle --test upstream_parser
           cargo test --locked --manifest-path fuzz/Cargo.toml generated_differential_smoke -- --ignored
         env:
-          RUSTIA_DIFF_WORKER: ${{ github.workspace }}/fuzz/target/debug/error-oracle-worker
+          RUSTIA_DIFF_WORKER: ${{ github.workspace }}/candidate/fuzz/target/debug/error-oracle-worker
 
   stage2-portable:
     name: stage2-portable (${{ matrix.target }})

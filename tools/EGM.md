@@ -13,6 +13,9 @@ This directory contains internal Node and shell tools for benchmark validation, 
 
 - [check-gameplay-aot.js](./check-gameplay-aot.js) rebuilds a changed Luau helper in an external Cargo game and runs the original and edited source-free packages. It also runs the compiled round initializer and its returned function from a separate executable and requires zero interpreter entries. The release stage runs the feature-gated VM admission tests and native developer integration tests. The facade inventory covers the gameplay feature on native and Wasm. The checks use the configured Cargo target directory and remove their temporary project.
 
+- [check-cargo-dependencies.sh](check-cargo-dependencies.sh) scans the candidate's
+  tracked Cargo workspaces with protected license policy and a refreshed RustSec
+  database. Bulk CI runs it before building the differential oracle.
 - [Project status validation](check-project-status.js) checks the pinned lists of 235 parser, 28 lexer and 200 compiler tests and resolves each applicable entry to a Rust test.
 
 - [`check-public-source-candidate.js`](check-public-source-candidate.js) checks
