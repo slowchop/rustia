@@ -35,7 +35,7 @@ try {
   const dependencies = execFileSync("cargo", [
     "tree", "--locked", "--offline", "--edges", "normal", "--prefix", "none",
   ], { cwd: game, encoding: "utf8" });
-  assert.doesNotMatch(dependencies, /^(?:rustia-build|libloading) v/m);
+  assert.doesNotMatch(dependencies, /^(?:rustia-build|rustia-player-jit|libloading) v/m);
   const stock = packageGame("stock");
   const examples = [
     ["rustia-chunk-example", "round score=22 award=6 results=3"],
