@@ -212,7 +212,7 @@ use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 extern crate self as rustia;
 
 #[cfg(feature = "aot")]
-pub use aot::{AotEdit, AotMount, LiveAotMount, LiveApply};
+pub use aot::{AotEdit, AotMount, LiveActivation, LiveAotEdit, LiveAotMount, LiveApply};
 #[cfg(feature = "aot")]
 pub use aot_bundle::{AotBundle, AotImport, AotModule, AotNative};
 #[cfg(feature = "aot-evidence")]

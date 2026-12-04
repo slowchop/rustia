@@ -36,6 +36,23 @@ impl Vm {
         })
     }
 
+    /// Root a completed module result for native activation without running require.
+    #[doc(hidden)]
+    pub fn retain_aot_import(
+        &mut self,
+        cohort: u32,
+        identity: &str,
+    ) -> Result<Option<RetainedValue>> {
+        self.ensure_idle_capture_edit()?;
+        let value = self
+            .module_cohorts
+            .get(&cohort)
+            .and_then(|view| view.cache.get(identity))
+            .copied()
+            .flatten();
+        value.map(|value| self.retain_value(value)).transpose()
+    }
+
     /// Test the actual cached function returned by this cohort's require.
     #[doc(hidden)]
     pub fn aot_import_matches(
