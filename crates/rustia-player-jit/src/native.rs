@@ -126,7 +126,7 @@ pub(crate) fn compile_scalar(
     n: f64,
     budget: Arc<CodeBudget>,
 ) -> Result<NativeScalar, CompileError> {
-    let (memory, address) = finalize(budget, |ctx, _| {
+    let (memory, address) = finalize(budget, |ctx, module| {
         ctx.func.signature.params.push(AbiParam::new(types::F64));
         ctx.func.signature.returns.push(AbiParam::new(types::F64));
         let mut fctx = FunctionBuilderContext::new();
@@ -139,7 +139,7 @@ pub(crate) fn compile_scalar(
         let product = b.ins().fmul(x, k);
         b.ins().return_(&[product]);
         b.seal_all_blocks();
-        b.finalize();
+        b.finalize(module.target_config());
     })?;
     // SAFETY: `finalize` emitted the host C ABI with exactly (f64) -> f64.
     // The entry stays private and the allocation lives with it.
@@ -280,7 +280,7 @@ pub(crate) fn compile_continuation(
         b.switch_to_block(stop);
         b.ins().return_(&[]);
         b.seal_all_blocks();
-        b.finalize();
+        b.finalize(module.target_config());
     })?;
     // SAFETY: the declaration matches ContinuationEntry in argument order,
     // widths and native calling convention. Generated code only forwards the
