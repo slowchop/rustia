@@ -2,7 +2,7 @@
 
 ## Interface
 
-A standalone, unpublished Cargo game using the public build and runtime APIs. [Cargo.toml](Cargo.toml) declares combat, numeric counter, round and declared-module bundles. [build.rs](build.rs) generates descriptors. The [gameplay sources](scripts) include the editable damage helper and host-calling combat tick. The [counter](counter/score.luau) retains numeric state. The [host](src/EGM.md) selects a directory and native development policy for each match. The [README](README.md) includes the copyable Cargo workflow.
+A standalone, MIT OR Apache-2.0, unpublished Cargo game using the public build and runtime APIs. [Cargo.toml](Cargo.toml) declares combat, numeric counter, round and declared-module bundles. [build.rs](build.rs) generates descriptors. The [gameplay sources](scripts) include the editable damage helper and host-calling combat tick. The [counter](counter/score.luau) retains numeric state. The [host](src/EGM.md) selects a directory and native development policy for each match. The [README](README.md) includes the copyable Cargo workflow.
 
 ## Verification
 
