@@ -243,6 +243,8 @@ clock accounting and allocation limits for hosted Rust remain separate.
 
 ## Cargo gameplay bundles
 
+The experimental [live-edit path](101-live-luau-edits.md) stages declared overrides per mount and keeps suspended actions on their original module view. The optional desktop worker can promote the edited scalar helper or a bounded straight-line function with VM-managed calls. The attack regression verifies the same guest error and single completed host effect in both tiers. Packaged offline acceptance remains tracked in [#218](https://github.com/slowchop/rustia/issues/218).
+
 The source workspace's `rustia-build` crate and opt-in `rustia/aot` feature support named Cargo bundles. The game can ship matching bytecode and linked numeric callbacks without original module text. A per-VM mount selects editable direct helpers and applies compatible replacements at idle boundaries. The native developer worker uses the developer's rustc and a versioned artifact receipt. Built-in player-device JIT remains future work.
 
 The [standalone Cargo game](../demos/gameplay-aot/README.md) calls a Rust damage operation from a Luau combat tick and checks the same score closure through interpreted edits, native activation and restoration. The surrounding combat tick executes as bytecode. Eligible arithmetic helpers and bounded numeric entries can execute natively. Profile, budget and collection guards retain the interpreter at observably sensitive boundaries. The published 0.2.0 preview has a separate API surface. [V1 tracking issue](https://github.com/slowchop/rustia/issues/155)

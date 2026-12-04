@@ -830,6 +830,8 @@ enum ClosureCallTestMode {
 struct LoadedProgram {
     #[cfg(feature = "aot")]
     aot: Option<aot::AttachedCall>,
+    #[cfg(feature = "aot")]
+    runtime_generated: Option<(u32, generated::RuntimeGeneratedBody)>,
     program: Arc<Program>,
     constant_atoms: Vec<u32>,
     main_inline_caches: FunctionInlineCaches,
@@ -1171,6 +1173,8 @@ impl LoadedProgram {
         Self {
             #[cfg(feature = "aot")]
             aot: None,
+            #[cfg(feature = "aot")]
+            runtime_generated: None,
             program: Arc::new(program),
             constant_atoms,
             main_inline_caches,
@@ -4718,7 +4722,7 @@ impl Vm {
             // A continuation saved by the interpreter can have compressed self-calls
             // to unwind there if the observation mode changes while it is suspended.
             let generated = self
-                .enabled_generated_body(program, context.prototype)
+                .enabled_generated_body(program, program_id, context.prototype)
                 .filter(|_| stackless_self_calls.is_empty());
             #[cfg(feature = "aot-evidence")]
             if generated.is_none() {
@@ -5087,7 +5091,7 @@ impl Vm {
                 }
 
                 #[cfg(feature = "aot")]
-                if let Some(body) = generated {
+                if let Some(ref body) = generated {
                     return self.run_generated_frame(
                         body,
                         program,

@@ -72,7 +72,7 @@ jobs:
           bash tools/run-private-platform-golden.sh native bare x86_64-unknown-linux-gnu
 
           cargo test --locked -p rustia-player-jit --target x86_64-unknown-linux-gnu
-          cargo test --locked --manifest-path demos/gameplay-aot/Cargo.toml --target x86_64-unknown-linux-gnu --features player-jit --test live_reload
+          cargo test --locked --manifest-path demos/gameplay-aot/Cargo.toml --target x86_64-unknown-linux-gnu --features player-jit,aot-evidence --test live_reload --test live_edit_effects
 
       - name: Check feature-gated executor accounting paths
         if: matrix.stage == 'workspace'
@@ -131,7 +131,7 @@ jobs:
         run: |
           test "$(uname -m)" = arm64
           cargo test --locked -p rustia-player-jit --target aarch64-apple-darwin
-          cargo test --locked --manifest-path demos/gameplay-aot/Cargo.toml --target aarch64-apple-darwin --features player-jit --test live_reload
+          cargo test --locked --manifest-path demos/gameplay-aot/Cargo.toml --target aarch64-apple-darwin --features player-jit,aot-evidence --test live_reload --test live_edit_effects
 
   portable-engine-build:
     name: Engine build (${{ matrix.target }})

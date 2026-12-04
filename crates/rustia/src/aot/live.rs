@@ -9,7 +9,7 @@ use rustia_compiler::{
     CompileOptions,
 };
 use rustia_parser::parse_source_bytes;
-use rustia_vm::{vm::AotCallback, ModuleResolver, Program, ResolvedModule};
+use rustia_vm::{vm::AotCallback, ModuleResolver, Program, ResolvedModule, RetainedValue, Vm};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::path::Path;
 use std::{
@@ -57,7 +57,7 @@ impl LiveAotEdit {
     }
 }
 
-/// Outcome of offering a trusted scalar callback to a live mount.
+/// Outcome of offering a trusted compiled callback to a live mount.
 #[derive(Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum LiveActivation {
@@ -164,6 +164,38 @@ impl LiveAotMount {
         edit: &LiveAotEdit,
         call: impl Fn(f64) -> f64 + Send + Sync + 'static,
     ) -> Result<LiveActivation> {
+        self.activate(lua, edit, |vm, root| {
+            vm.attach_aot_call(root, AotCallback::Scalar(Arc::new(call)))
+        })
+    }
+
+    /// Offer a trusted generated body that uses the VM's continuation ABI.
+    /// It must implement the exact prototype in the frozen source. The frame
+    /// provides the original registers, instruction accounting and VM calls.
+    #[doc(hidden)]
+    pub fn activate_generated(
+        &mut self,
+        lua: &mut Rustia,
+        edit: &LiveAotEdit,
+        body: impl Fn(
+                &mut crate::GeneratedFrame<'_, '_, '_>,
+                usize,
+            ) -> crate::GeneratedResult<crate::GeneratedExit>
+            + Send
+            + Sync
+            + 'static,
+    ) -> Result<LiveActivation> {
+        self.activate(lua, edit, |vm, root| {
+            vm.attach_runtime_generated(root, crate::generated_frame::runtime_body(body))
+        })
+    }
+
+    fn activate(
+        &mut self,
+        lua: &mut Rustia,
+        edit: &LiveAotEdit,
+        attach: impl FnOnce(&mut Vm, &RetainedValue) -> rustia_vm::Result<bool>,
+    ) -> Result<LiveActivation> {
         let vm = lua.vm_mut();
         self.active.as_value().raw(vm, "live mount entry")?;
         vm.ensure_idle_capture_edit().map_err(Error::from_engine)?;
@@ -185,10 +217,7 @@ impl LiveAotMount {
         else {
             return Ok(LiveActivation::Unloaded);
         };
-        if vm
-            .attach_aot_call(&root, AotCallback::Scalar(Arc::new(call)))
-            .map_err(Error::from_engine)?
-        {
+        if attach(vm, &root).map_err(Error::from_engine)? {
             self.promoted.insert(edit.path);
             Ok(LiveActivation::Activated)
         } else {
