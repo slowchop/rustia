@@ -16,6 +16,8 @@ This directory contains internal Node and shell tools for benchmark validation, 
 
 - [Project status validation](check-project-status.js) checks the pinned lists of 235 parser, 28 lexer and 200 compiler tests and resolves each applicable entry to a Rust test.
 
+- [check-player-package.py](check-player-package.py) executes copies of the release game and attack tests outside the checkout. macOS denies network, child executables and source reads with a process sandbox. Linux uses a fresh network namespace and a chroot containing only the executables, their shared libraries and an empty data directory. A host loopback listener supplies a positive control for the isolated game's connectivity check.
+
 - [`check-public-source-candidate.js`](check-public-source-candidate.js) checks
   hosted workflow parity and negative fixtures for the selected source profile.
   CI selection is independent of visibility and benchmark provenance. See the
