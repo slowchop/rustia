@@ -287,8 +287,29 @@ function checkStagedCorrectness(text) {
   requireText(jobs.get("stage3-webkit"), "needs: stage2-gate", label);
   requireText(jobs.get("stage3-preflight"), "needs: stage2-gate", label);
   requireText(jobs.get("stage1-quick"), "--stage quick", label);
-  requireText(jobs.get("stage3-preflight"), "stage: [workspace, release-checks, aot-coverage, compiled-corpus]", label);
-  requireText(jobs.get("stage3-preflight"), '--stage "${{ matrix.stage }}"', label);
+  requireText(jobs.get("stage3-preflight"), `    name: stage3-preflight (\${{ matrix.stage }})`, label);
+  requireText(jobs.get("stage3-preflight"), `      matrix:
+        include:
+          - stage: workspace
+            partition: workspace
+          - stage: release
+            partition: release-checks
+    steps:`, label);
+  for (const [job, stage] of [
+    ["stage3-node", "aot-coverage"],
+    ["stage3-webkit", "compiled-corpus"],
+    ["stage3-preflight", '"${{ matrix.partition }}"'],
+  ]) {
+    const block = jobs.get(job);
+    requireText(block, `          ref: \${{ github.sha }}
+          path: trusted
+          fetch-depth: 1
+          persist-credentials: false`, label);
+    requireText(block, `          ref: \${{ inputs.checkout_sha }}
+          path: candidate`, label);
+    requireText(block, `          RUSTIA_PREFLIGHT_ROOT: \${{ github.workspace }}/candidate
+        run: node ../trusted/tools/run-release-preflight.js --stage ${stage}`, label);
+  }
   requireText(jobs.get("stage2-differential"), "generated_differential_smoke", label);
   requireText(jobs.get("stage2-differential"), "--test upstream_compiler", label);
   requireText(jobs.get("stage2-differential"), "--test upstream_parser", label);
@@ -924,7 +945,9 @@ function bulkSelfTest(root) {
     ["staged workflow loses exact checkout", staged.replace("name: Verify exact checkout", "name: Trust checkout")],
     ["staged workflow drops differential smoke", staged.replace("generated_differential_smoke", "missing_differential_smoke")],
     ["staged workflow changes WebKit image", staged.replace(/image: mcr\.microsoft\.com\/playwright:[^\n]+/, "image: mcr.microsoft.com/playwright:latest")],
-    ["staged workflow drops AOT coverage", staged.replace(", aot-coverage", "")],
+    ["staged workflow drops AOT coverage", staged.replace("--stage aot-coverage", "--stage quick")],
+    ["staged workflow uses candidate corpus policy", staged.replace("run: node ../trusted/tools/run-release-preflight.js --stage compiled-corpus", "run: node tools/run-release-preflight.js --stage compiled-corpus")],
+    ["staged workflow renames the release job", staged.replace("- stage: release", "- stage: release-checks")],
     ["staged workflow drops WebKit", staged.replace("run-browser-correctness.sh webkit 1.64.1", "true")],
     ["staged workflow enables cache", staged.replace("cache: false", "cache: true")],
   ]) {
