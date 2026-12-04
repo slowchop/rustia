@@ -71,6 +71,9 @@ jobs:
           bash tools/run-private-platform-golden.sh native default x86_64-unknown-linux-gnu
           bash tools/run-private-platform-golden.sh native bare x86_64-unknown-linux-gnu
 
+          cargo test --locked -p rustia-player-jit --target x86_64-unknown-linux-gnu
+          cargo test --locked --manifest-path demos/gameplay-aot/Cargo.toml --target x86_64-unknown-linux-gnu --features player-jit --test live_reload
+
       - name: Check feature-gated executor accounting paths
         if: matrix.stage == 'workspace'
         run: |
@@ -123,6 +126,12 @@ jobs:
           bash tools/run-private-platform-golden.sh native bare aarch64-apple-darwin
           cargo test --locked -p rustia --target aarch64-apple-darwin --test host_functions --test typed_objects --test live_value_contract --test module_resolution --test yieldable_require --test callable_continuations --test numeric_index_contract --test type_grammar
           cargo test --locked -p rustia --target aarch64-apple-darwin --no-default-features --test host_functions --test typed_objects --test live_value_contract --test module_resolution --test yieldable_require --test callable_continuations --test numeric_index_contract --test type_grammar
+
+      - name: Verify player JIT execution on native macOS Arm64
+        run: |
+          test "$(uname -m)" = arm64
+          cargo test --locked -p rustia-player-jit --target aarch64-apple-darwin
+          cargo test --locked --manifest-path demos/gameplay-aot/Cargo.toml --target aarch64-apple-darwin --features player-jit --test live_reload
 
   portable-engine-build:
     name: Engine build (${{ matrix.target }})
