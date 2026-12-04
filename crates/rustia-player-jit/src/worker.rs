@@ -1,8 +1,5 @@
-//! Host-side scheduling for one background scalar compiler.
-use crate::{
-    scalar::{compile_with_budget, CodeBudget},
-    CompileError, NativeScalar,
-};
+//! Host-side scheduling for one background desktop compiler.
+use crate::{native::CodeBudget, trace, CompileError, NativeCode};
 use std::{
     collections::{BTreeSet, VecDeque},
     io,
@@ -27,7 +24,7 @@ pub struct CompileReply<T> {
     /// The frozen input and revision identity used by the worker.
     pub input: T,
     /// Finalized executable body, or a reason to keep interpreting.
-    pub code: Result<NativeScalar, CompileError>,
+    pub code: Result<NativeCode, CompileError>,
 }
 
 /// Outcome of offering the scheduler one turn.
@@ -72,13 +69,13 @@ impl<T: Send + 'static> PlayerCompiler<T> {
     pub fn new(input_limit: usize, code_limit: usize) -> io::Result<Self> {
         let budget = Arc::new(CodeBudget::new(code_limit));
         Self::with_compiler(input_limit, move |source| {
-            compile_with_budget(source, Arc::clone(&budget))
+            trace::compile(source, Arc::clone(&budget))
         })
     }
 
     fn with_compiler(
         input_limit: usize,
-        compile: impl Fn(&[u8]) -> Result<NativeScalar, CompileError> + Send + 'static,
+        compile: impl Fn(&[u8]) -> Result<NativeCode, CompileError> + Send + 'static,
     ) -> io::Result<Self> {
         let (jobs, incoming) = mpsc::sync_channel::<Job<T>>(1);
         let (outgoing, replies) = mpsc::sync_channel(1);

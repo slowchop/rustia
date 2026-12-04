@@ -142,7 +142,7 @@ fn compiled_reply_targets_only_its_published_revision() -> Result<()> {
 #[test]
 fn edited_helper_runs_native_after_background_compilation() -> Result<()> {
     use rustia::LiveActivation;
-    use rustia_player_jit::{Dispatch, PlayerCompiler};
+    use rustia_player_jit::{Dispatch, NativeCode, PlayerCompiler};
     use std::{
         sync::atomic::{AtomicUsize, Ordering},
         time::{Duration, Instant},
@@ -184,7 +184,9 @@ fn edited_helper_runs_native_after_background_compilation() -> Result<()> {
     };
     assert_eq!(reply.mount, id);
     let edit = reply.input;
-    let code = reply.code.unwrap();
+    let NativeCode::Scalar(code) = reply.code.unwrap() else {
+        panic!("expected a scalar body");
+    };
 
     let native_calls = Arc::new(AtomicUsize::new(0));
     let entered = Arc::clone(&native_calls);

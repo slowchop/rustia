@@ -102,3 +102,78 @@ fn interpreted_partial_failure() -> Result<()> {
     }
     game.assert_recovery()
 }
+
+#[cfg(all(
+    feature = "player-jit",
+    any(target_os = "linux", target_os = "macos"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn compiled_partial_failure() -> Result<()> {
+    use rustia::LiveActivation;
+    use rustia_player_jit::{Dispatch, NativeCode, PlayerCompiler};
+    use std::time::{Duration, Instant};
+
+    let mut game = Match::new()?;
+    let attack = game.publish(FAILING_ATTACK, 1)?;
+    let edit = game.mount.accepted_edit(ATTACK).expect("published attack");
+    let mut compiler = PlayerCompiler::new(256 * 1024, 256 * 1024).unwrap();
+    let mount = compiler.register().unwrap();
+    compiler.queue(mount);
+    assert_eq!(
+        compiler
+            .dispatch(|_| Some((edit.clone(), edit.shared_source())))
+            .unwrap(),
+        Dispatch::Submitted(mount)
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let reply = loop {
+        if let Some(reply) = compiler.try_reply().unwrap() {
+            break reply;
+        }
+        assert!(Instant::now() < deadline, "compiler did not reply");
+        std::thread::yield_now();
+    };
+    assert_eq!(reply.mount, mount);
+    let NativeCode::Trace(code) = reply.code.unwrap() else {
+        panic!("expected the compiled attack body");
+    };
+    let pcs = Arc::new(Mutex::new(Vec::new()));
+    let compiled_pcs = pcs.clone();
+    assert_eq!(
+        game.mount
+            .activate_generated(&mut game.vm, &reply.input, move |frame, pc| {
+                compiled_pcs.lock().unwrap().push(pc);
+                code.execute(frame, pc)
+            },)?,
+        LiveActivation::Activated
+    );
+
+    game.assert_enemy(100, &[]);
+    #[cfg(feature = "aot-evidence")]
+    game.vm
+        .start_aot_evidence(rustia::AotExecutionMode::Enabled);
+    game.fail_once(&attack);
+    {
+        let pcs = pcs.lock().unwrap();
+        assert_eq!(pcs.len(), 2, "initial entry and one resume after damage");
+        assert_eq!(pcs[0], 0, "one initial entry into the edited body");
+        assert!(pcs[1] > 0, "resume after the effect, without replay");
+    }
+    #[cfg(feature = "aot-evidence")]
+    {
+        let evidence = game
+            .vm
+            .take_aot_evidence()
+            .expect("attack execution evidence");
+        let rows: Vec<_> = evidence
+            .bodies()
+            .filter(|body| body.module.ends_with(ATTACK))
+            .collect();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(!rows[0].packaged);
+        assert!(rows[0].prototype.is_some());
+        assert_eq!((rows[0].interpreted, rows[0].generated), (0, 2));
+    }
+    game.assert_recovery()
+}

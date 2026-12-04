@@ -122,7 +122,7 @@ serves them.
 
 8. **Keep unsafe code inside the reviewed native adapter.** Production crates and
    the benchmark harness inherit `unsafe_code = "forbid"`, with one exception for the
-   desktop generated-code adapter in `crates/rustia-player-jit/src/scalar.rs`. Its
+   desktop generated-code adapter in `crates/rustia-player-jit/src/native.rs`. Its
    safe interface owns finalized memory through the last callable reference. Changes
    to that boundary require independent safety review. Experimental spikes or standalone FFI demos may use
    `unsafe` only with an explicit local reason and `SAFETY:` comments. Use `debug_assert!` for cheap invariants.
