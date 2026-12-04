@@ -198,7 +198,7 @@ fn compile_scalar(n: f64, budget: Arc<CodeBudget>) -> Result<NativeScalar, Compi
     let product = b.ins().fmul(x, k);
     b.ins().return_(&[product]);
     b.seal_all_blocks();
-    b.finalize();
+    b.finalize(module.target_config());
     // Compile to ordinary bytes first. The closed scalar body has no external
     // relocations and define_function_bytes allocates one executable blob in
     // the pinned system provider, rounded up to the platform page size.
