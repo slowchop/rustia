@@ -50,6 +50,11 @@ impl LiveAotEdit {
     pub fn source(&self) -> &[u8] {
         &self.source
     }
+
+    /// Share the published source allocation with a background worker.
+    pub fn shared_source(&self) -> Arc<[u8]> {
+        Arc::clone(&self.source)
+    }
 }
 
 /// Outcome of offering a trusted scalar callback to a live mount.

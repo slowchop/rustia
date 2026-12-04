@@ -3,7 +3,13 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{default_libcall_names, Linkage, Module};
 use rustia_parser::{parse_source_bytes, BinaryOp, Expr, Stmt};
-use std::fmt;
+use std::{
+    fmt,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+};
 
 /// Compilation outcome for the desktop scalar backend.
 #[derive(Debug)]
@@ -72,10 +78,53 @@ fn multiplier(source: &[u8]) -> Result<f64, CompileError> {
     }
 }
 
+pub(crate) struct CodeBudget {
+    used: AtomicUsize,
+    limit: usize,
+}
+
+impl CodeBudget {
+    pub(crate) fn new(limit: usize) -> Self {
+        Self {
+            used: AtomicUsize::new(0),
+            limit,
+        }
+    }
+}
+
+struct CodeCharge {
+    budget: Arc<CodeBudget>,
+    bytes: usize,
+}
+
+impl CodeCharge {
+    fn reserve(budget: Arc<CodeBudget>, bytes: usize) -> Result<Self, CompileError> {
+        let page = region::page::size();
+        let bytes = bytes
+            .checked_add(page - 1)
+            .map(|size| size / page * page)
+            .ok_or_else(|| backend("JIT allocation size overflow"))?;
+        budget
+            .used
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+                used.checked_add(bytes).filter(|&next| next <= budget.limit)
+            })
+            .map_err(|_| backend("player JIT code budget exhausted"))?;
+        Ok(Self { budget, bytes })
+    }
+}
+
+impl Drop for CodeCharge {
+    fn drop(&mut self) {
+        self.budget.used.fetch_sub(self.bytes, Ordering::AcqRel);
+    }
+}
+
 // The mutex supplies Sync for the Cranelift owner. The finalized module is
 // never accessed or mutated by calling threads.
 struct CodeOwner {
     module: std::sync::Mutex<Option<JITModule>>,
+    charge: Option<CodeCharge>,
     #[cfg(test)]
     releases: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
 }
@@ -114,13 +163,21 @@ impl NativeScalar {
 
 /// Compile the supported scalar form from the exact published source bytes.
 pub fn compile(source: &[u8]) -> Result<NativeScalar, CompileError> {
-    compile_scalar(multiplier(source)?)
+    compile_with_budget(source, Arc::new(CodeBudget::new(8 * 1024 * 1024)))
 }
 
-fn compile_scalar(n: f64) -> Result<NativeScalar, CompileError> {
+pub(crate) fn compile_with_budget(
+    source: &[u8],
+    budget: Arc<CodeBudget>,
+) -> Result<NativeScalar, CompileError> {
+    compile_scalar(multiplier(source)?, budget)
+}
+
+fn compile_scalar(n: f64, budget: Arc<CodeBudget>) -> Result<NativeScalar, CompileError> {
     let builder = JITBuilder::new(default_libcall_names()).map_err(backend)?;
     let mut owner = CodeOwner {
         module: std::sync::Mutex::new(Some(JITModule::new(builder))),
+        charge: None,
         #[cfg(test)]
         releases: None,
     };
@@ -142,7 +199,25 @@ fn compile_scalar(n: f64) -> Result<NativeScalar, CompileError> {
     b.ins().return_(&[product]);
     b.seal_all_blocks();
     b.finalize();
-    module.define_function(id, &mut ctx).map_err(backend)?;
+    // Compile to ordinary bytes first. The closed scalar body has no external
+    // relocations and define_function_bytes allocates one executable blob in
+    // the pinned system provider, rounded up to the platform page size.
+    let code = ctx
+        .compile(module.isa(), &mut Default::default())
+        .map_err(|error| backend(format!("{error:?}")))?;
+    let alignment = u64::from(code.buffer.alignment)
+        .max(module.isa().function_alignment().minimum as u64)
+        .max(module.isa().symbol_alignment());
+    if code.code_buffer().is_empty()
+        || !code.buffer.relocs().is_empty()
+        || alignment > region::page::size() as u64
+    {
+        return Err(CompileError::Unsupported);
+    }
+    owner.charge = Some(CodeCharge::reserve(budget, code.code_buffer().len())?);
+    module
+        .define_function_bytes(id, alignment, code.code_buffer(), &[])
+        .map_err(backend)?;
     module.finalize_definitions().map_err(backend)?;
     // SAFETY: the module was finalized for the current host and uses its
     // default native calling convention. We emit exactly (f64) -> f64 and
@@ -169,7 +244,7 @@ mod tests {
     #[test]
     fn code_stays_live_until_dispatched_call_returns() -> Result<(), CompileError> {
         let releases = Arc::new(AtomicUsize::new(0));
-        let mut scalar = compile_scalar(2.)?;
+        let mut scalar = compile(b"return function(x) return x * 2 end")?;
         scalar._memory.releases = Some(Arc::clone(&releases));
         let installed = Arc::new(scalar);
 
@@ -200,9 +275,25 @@ mod tests {
     }
 
     #[test]
+    fn code_budget_is_reusable_after_last_owner_drops() -> Result<(), CompileError> {
+        let budget = Arc::new(CodeBudget::new(region::page::size()));
+        let body = compile_scalar(2., Arc::clone(&budget))?;
+        assert!(matches!(
+            compile_scalar(3., Arc::clone(&budget)),
+            Err(CompileError::Backend(_))
+        ));
+        assert_eq!(body.call(10.), 20.);
+        drop(body);
+        assert_eq!(budget.used.load(Ordering::Acquire), 0);
+        let next = compile_scalar(3., budget)?;
+        assert_eq!(next.call(10.), 30.);
+        Ok(())
+    }
+
+    #[test]
     fn unpublished_result_releases_code_once() -> Result<(), CompileError> {
         let releases = Arc::new(AtomicUsize::new(0));
-        let mut scalar = compile_scalar(2.)?;
+        let mut scalar = compile(b"return function(x) return x * 2 end")?;
         scalar._memory.releases = Some(Arc::clone(&releases));
         assert_eq!(releases.load(Ordering::SeqCst), 0);
         drop(scalar);

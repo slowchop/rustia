@@ -142,9 +142,10 @@ fn compiled_reply_targets_only_its_published_revision() -> Result<()> {
 #[test]
 fn edited_helper_runs_native_after_background_compilation() -> Result<()> {
     use rustia::LiveActivation;
-    use std::sync::{
-        atomic::{AtomicUsize, Ordering},
-        mpsc,
+    use rustia_player_jit::{Dispatch, PlayerCompiler};
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        time::{Duration, Instant},
     };
 
     let bundle = &scripts::LIVE_EDIT;
@@ -162,16 +163,28 @@ fn edited_helper_runs_native_after_background_compilation() -> Result<()> {
     assert_eq!(mount.apply(&mut vm)?, LiveApply::Applied(1));
     let edit = mount.accepted_edit("damage.luau").unwrap();
 
-    let (release, barrier) = mpsc::channel();
-    let job = std::thread::spawn(move || {
-        barrier.recv().unwrap();
-        let code = rustia_player_jit::compile(edit.source()).unwrap();
-        (edit, code)
-    });
+    let mut compiler = PlayerCompiler::new(8 * 1024 * 1024, 8 * 1024 * 1024).unwrap();
+    let id = compiler.register().unwrap();
+    compiler.queue(id);
+    assert_eq!(
+        compiler
+            .dispatch(|_| Some((edit.clone(), edit.shared_source())))
+            .unwrap(),
+        Dispatch::Submitted(id)
+    );
     assert_eq!(mount.entry().call::<_, f64>(&mut vm, 10.)?, 20.);
     assert_eq!(*score.lock().unwrap(), 20.);
-    release.send(()).unwrap();
-    let (edit, code) = job.join().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let reply = loop {
+        if let Some(reply) = compiler.try_reply().unwrap() {
+            break reply;
+        }
+        assert!(Instant::now() < deadline, "compiler did not reply");
+        std::thread::yield_now();
+    };
+    assert_eq!(reply.mount, id);
+    let edit = reply.input;
+    let code = reply.code.unwrap();
 
     let native_calls = Arc::new(AtomicUsize::new(0));
     let entered = Arc::clone(&native_calls);
