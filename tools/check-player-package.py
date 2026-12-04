@@ -87,18 +87,22 @@ def run(system, package, name, args):
 
 
 def verify(system, label, copies, scratch):
+    game, attack_tests = copies
     with tempfile.TemporaryDirectory(prefix="rustia-player-package-", dir=scratch) as folder:
         package = Path(folder).resolve()
         if package.is_relative_to(ROOT):
             raise RuntimeError("put the install scratch directory outside the source checkout")
         (package / "data").mkdir()
-        for source, name in zip(copies, ("game", "attack-tests"), strict=True):
+        for source, name in ((game, "game"), (attack_tests, "attack-tests")):
             destination = package / name
             shutil.copy2(source, destination)
             if system == "Linux":
                 linux_libraries(destination, package)
             with destination.open("rb") as handle:
-                print(f"{name} sha256={hashlib.file_digest(handle, 'sha256').hexdigest()}")
+                digest = hashlib.sha256()
+                for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                    digest.update(chunk)
+                print(f"{name} sha256={digest.hexdigest()}")
 
         with socket.create_server(("127.0.0.1", 0)) as listener:
             address = listener.getsockname()
