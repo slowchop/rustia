@@ -3534,6 +3534,23 @@ impl Vm {
         self.retain_value(Value::vector(vector))
     }
 
+    /// Verify that a staged bundle can use the original require capability.
+    #[cfg(feature = "aot")]
+    #[doc(hidden)]
+    pub fn reload_require_is_original(&mut self) -> bool {
+        let key = self.string("require");
+        let original = self
+            .heap
+            .table_get(self.standard_globals, key)
+            .and_then(Value::as_function);
+        original.is_some()
+            && original
+                == self
+                    .heap
+                    .table_get(self.globals, key)
+                    .and_then(Value::as_function)
+    }
+
     /// Creates a fresh reload environment with the VM's original require.
     ///
     /// Binding the original builtin keeps preflight admission valid even if

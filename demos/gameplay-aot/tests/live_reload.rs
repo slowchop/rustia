@@ -1,4 +1,4 @@
-#![cfg(unix)]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use rustia::{LiveApply, Result, Rustia, RustiaBuilder};
 use std::{

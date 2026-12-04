@@ -368,7 +368,7 @@ fn live_fixture(effectful: bool) -> &'static AotBundle {
             AotNative::Bytecode,
             &[],
         )
-        .with_reload_initializer_shape();
+        .with_reload_initializer_shape(&[]);
         damage.moddable = true;
         let combat_source = if effectful {
             format!("register_listener()\n{LIVE_COMBAT}")
@@ -386,7 +386,7 @@ fn live_fixture(effectful: bool) -> &'static AotBundle {
             }],
         );
         if !effectful {
-            combat = combat.with_reload_initializer_shape();
+            combat = combat.with_reload_initializer_shape(&["damage.luau"]);
         }
         AotBundle::from_generated("combat.luau", [0; 32], [0; 32], vec![combat, damage].leak())
     })
@@ -431,6 +431,7 @@ fn live_mount_applies_helper_only_edit_without_replaying_listener() -> Result<()
         let (mut stock, stock_events) = make()?;
         let stock_mount = bundle.mount_live(&mut stock)?;
         let mut mount = bundle.mount_live(&mut edited)?;
+        let original = mount.entry().clone();
         let sleeper = live_attack(&mut edited, mount.entry(), true)?;
         assert_eq!(sleeper.call::<_, i32>(&mut edited, ())?, 0);
 
@@ -465,6 +466,10 @@ fn live_mount_applies_helper_only_edit_without_replaying_listener() -> Result<()
         assert_eq!(mount.apply(&mut edited)?, crate::LiveApply::Unchanged);
         let restored = live_attack(&mut edited, mount.entry(), false)?;
         assert_eq!(restored.call::<_, i32>(&mut edited, ())?, 10);
+        let globals = edited.globals()?;
+        globals.set_live(&mut edited, "original", &original.as_value())?;
+        globals.set_live(&mut edited, "restored", &mount.entry().as_value())?;
+        assert!(edited.eval::<bool>("return original ~= restored")?);
     }
     Ok(())
 }
@@ -498,7 +503,7 @@ fn live_mount_leaves_effectful_importer_on_stock_revision() -> Result<()> {
     Ok(())
 }
 
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn live_mount_rescans_granted_roots_in_priority_order() -> Result<()> {
     use std::os::unix::fs::symlink;
@@ -553,6 +558,7 @@ fn live_mount_rescans_granted_roots_in_priority_order() -> Result<()> {
     }
 
     write(&community_damage, 16);
+    a.set_retention_limit(a.retained_override_bytes());
     a.stage_mod_files()?;
     assert_eq!(a.apply(&mut a_vm)?, crate::LiveApply::Unchanged);
     b.stage_mod_files()?;
@@ -560,6 +566,7 @@ fn live_mount_rescans_granted_roots_in_priority_order() -> Result<()> {
     assert_eq!(hit(&mut b_vm, &b)?, 16);
 
     fs::remove_file(&player_damage).unwrap();
+    a.set_retention_limit(8 * 1024 * 1024);
     a.stage_mod_files()?;
     assert_eq!(a.apply(&mut a_vm)?, crate::LiveApply::Applied(2));
     assert_eq!(hit(&mut a_vm, &a)?, 16);
@@ -620,5 +627,78 @@ fn live_mount_defers_with_an_old_revision_and_retries_after_collection() -> Resu
     assert_eq!(mount.apply(&mut vm)?, crate::LiveApply::Applied(3));
     let fresh = live_attack(&mut vm, mount.entry(), false)?;
     assert_eq!(fresh.call::<_, i32>(&mut vm, ())?, 40);
+    Ok(())
+}
+
+#[test]
+fn live_mount_links_late_initializer_imports_before_publication() -> Result<()> {
+    let entry = module(
+        "combat.luau",
+        "return function(name) local helper = require(name or './damage'); return helper() end",
+        AotNative::Bytecode,
+        &[AotImport {
+            request: "./damage",
+            target: "damage.luau",
+            alias: None,
+        }],
+    )
+    .with_reload_initializer_shape(&[]);
+    let mut damage = module(
+        "damage.luau",
+        "return function() return 10 end",
+        AotNative::Bytecode,
+        &[],
+    )
+    .with_reload_initializer_shape(&[]);
+    damage.moddable = true;
+    let private = module(
+        "private.luau",
+        "return function() return 99 end",
+        AotNative::Bytecode,
+        &[],
+    )
+    .with_reload_initializer_shape(&[]);
+    let bundled = vec![entry, damage, private].leak();
+    let bundle = Box::leak(Box::new(
+        AotBundle::from_generated("combat.luau", [47; 32], [0; 32], bundled)
+            .with_registry([47; 32], &["damage.luau"]),
+    ));
+    let mut vm = crate::RustiaBuilder::standard()
+        .aot_bundle(bundle)
+        .build()?;
+    let mut mount = bundle.mount_live(&mut vm)?;
+    for (source, diagnostic) in [
+        (
+            "local fail = require('./missing'); return function() end",
+            "cannot import",
+        ),
+        (
+            "local fail = require('./damage'); return function() end",
+            "dependency cycle",
+        ),
+    ] {
+        mount.stage("damage.luau", Some(source.as_bytes()))?;
+        assert!(mount
+            .apply(&mut vm)
+            .unwrap_err()
+            .to_string()
+            .contains(diagnostic));
+        assert_eq!(mount.entry().call::<_, i32>(&mut vm, ())?, 10);
+    }
+    mount.stage("damage.luau", Some(b"return function() return 20 end"))?;
+    assert_eq!(mount.apply(&mut vm)?, crate::LiveApply::Applied(1));
+    assert_eq!(mount.entry().call::<_, i32>(&mut vm, ())?, 20);
+    vm.exec("require = nil")?;
+    mount.stage("damage.luau", Some(b"return function() return 30 end"))?;
+    assert!(mount
+        .apply(&mut vm)
+        .unwrap_err()
+        .to_string()
+        .contains("original global require"));
+    let inaccessible = mount
+        .entry()
+        .call::<_, i32>(&mut vm, "./private")
+        .unwrap_err();
+    assert!(inaccessible.to_string().contains("unknown bundle import"));
     Ok(())
 }

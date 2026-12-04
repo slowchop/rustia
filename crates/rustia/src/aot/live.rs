@@ -3,23 +3,24 @@ use super::{module_error, transaction, AotBundle, AotMount, Error, Function, Res
 use rustia_compiler::{
     compile_with_options,
     source_bundle::{
-        reload_initializer_shape, resolve_relative_module, validate_module_key, ContentDigest,
+        reload_initializer_shape, static_dependencies, validate_module_key, ContentDigest,
+        MAX_STATIC_MODULE_DEPTH,
     },
     CompileOptions,
 };
 use rustia_parser::parse_source_bytes;
 use rustia_vm::{ModuleResolver, Program, ResolvedModule};
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::path::Path;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Weak},
 };
 
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "mod_dir.rs"]
 mod mod_dir;
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use mod_dir::ModDirectory;
 
 type Sources = BTreeMap<&'static str, Arc<[u8]>>;
@@ -56,7 +57,6 @@ pub enum LiveApply {
 /// until that action finishes.
 pub struct LiveAotMount {
     bundle: &'static AotBundle,
-    stock: Function,
     active: Function,
     active_revision: Option<Arc<LiveRevision>>,
     retained: Vec<Weak<LiveRevision>>,
@@ -64,18 +64,21 @@ pub struct LiveAotMount {
     pending: BTreeMap<&'static str, Option<Arc<[u8]>>>,
     pending_error: Option<String>,
     revision: u64,
-    #[cfg(unix)]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     directories: Vec<ModDirectory>,
 }
 
 impl AotBundle {
     /// Install the packaged entry and enable explicit staging on this mount.
-    /// Configure the VM with this bundle before mounting.
+    /// Configure the VM with this bundle before mounting. Edited revisions
+    /// import only modules allowed by the packaged bundle. Their module
+    /// environment binds Rustia's original `require` for that closed view.
+    /// Starting an instance directly from a fresh-instance-only edit remains
+    /// the host's responsibility.
     pub fn mount_live(&'static self, lua: &mut Rustia) -> Result<LiveAotMount> {
         let stock = self.mount(lua, None)?;
         Ok(LiveAotMount {
             bundle: self,
-            stock: stock.entry().clone(),
             active: stock.entry().clone(),
             active_revision: None,
             retained: Vec::new(),
@@ -83,7 +86,7 @@ impl AotBundle {
             pending: BTreeMap::new(),
             pending_error: None,
             revision: 0,
-            #[cfg(unix)]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             directories: Vec::new(),
         })
     }
@@ -150,18 +153,46 @@ impl LiveAotMount {
         let source = source
             .filter(|bytes| ContentDigest::of_bytes(bytes).as_bytes() != &module.source_digest);
         self.pending.remove(module.path);
-        if source.is_some_and(|bytes| {
-            bytes.len()
-                > self
-                    .retention_limit
-                    .saturating_sub(self.retained_override_bytes())
-        }) {
-            let message = format!("override {path:?} exceeds available live retention");
-            self.pending_error = Some(message.clone());
-            return Err(Error::embed(message));
-        }
-        self.pending.insert(module.path, source.map(Arc::from));
+        let frozen = match source {
+            Some(bytes) => match self.retain_source(
+                module.path,
+                bytes,
+                self.retention_limit
+                    .saturating_sub(self.retained_override_bytes()),
+            ) {
+                Ok((frozen, _)) => Some(frozen),
+                Err(error) => {
+                    self.pending_error = Some(error.to_string());
+                    return Err(error);
+                }
+            },
+            None => None,
+        };
+        self.pending.insert(module.path, frozen);
         Ok(())
+    }
+
+    fn retain_source(
+        &self,
+        path: &str,
+        bytes: &[u8],
+        remaining: usize,
+    ) -> Result<(Arc<[u8]>, usize)> {
+        if let Some(active) = self
+            .active_revision
+            .as_ref()
+            .and_then(|view| view.sources.get(path))
+        {
+            if active.as_ref() == bytes {
+                return Ok((Arc::clone(active), 0));
+            }
+        }
+        if bytes.len() > remaining {
+            return Err(Error::embed(format!(
+                "override {path:?} exceeds available live retention"
+            )));
+        }
+        Ok((Arc::from(bytes), bytes.len()))
     }
 
     /// Add an override directory with permissions for the named bundle paths.
@@ -169,7 +200,7 @@ impl LiveAotMount {
     /// Directories are searched in the order added. Only declared editable
     /// paths may be granted. The mount keeps the opened directory handle.
     /// Hosts without confined directory lookup can supply bytes with [Self::stage].
-    #[cfg(unix)]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn add_mod_directory(&mut self, path: &Path, replacements: &[&str]) -> Result<()> {
         let grants = replacements
             .iter()
@@ -193,7 +224,7 @@ impl LiveAotMount {
     /// cannot be read rejects the scan. Apply stays blocked until a successful
     /// scan or an explicit discard. Call this before the first gameplay entry
     /// to pick up overrides already present on disk.
-    #[cfg(unix)]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn stage_mod_files(&mut self) -> Result<()> {
         self.pending.clear();
         let outcome = (|| {
@@ -209,10 +240,12 @@ impl LiveAotMount {
                         continue;
                     }
                     granted = true;
-                    if let Some(bytes) = directory.read(module.path, remaining)? {
+                    if let Some(bytes) = directory.read(module.path)? {
                         if ContentDigest::of_bytes(&bytes).as_bytes() != &module.source_digest {
-                            remaining -= bytes.len();
-                            candidate = Some(Arc::from(bytes));
+                            let (retained, charged) =
+                                self.retain_source(module.path, &bytes, remaining)?;
+                            remaining -= charged;
+                            candidate = Some(retained);
                         }
                         break;
                     }
@@ -274,20 +307,19 @@ impl LiveAotMount {
             return Ok(LiveApply::Unchanged);
         }
 
+        if !vm.reload_require_is_original() {
+            return Err(Error::embed(
+                "live reload requires the original global require",
+            ));
+        }
+
         let revision = self
             .revision
             .checked_add(1)
             .ok_or_else(|| Error::embed("live revision overflow"))?;
-        if sources.is_empty() {
-            self.active = self.stock.clone();
-            self.active_revision = None;
-            self.revision = revision;
-            self.discard();
-            return Ok(LiveApply::Applied(revision));
-        }
-
         let prefix = self.bundle.prefix();
         let mut programs: BTreeMap<&'static str, Program> = BTreeMap::new();
+        let mut initializer_graph = BTreeMap::new();
         let available = self
             .retention_limit
             .saturating_sub(self.retained_override_bytes());
@@ -295,7 +327,7 @@ impl LiveAotMount {
         // Every initializer can be reached by a later computed import. Start
         // with a fresh cache and validate the full packaged module set.
         for module in self.bundle.modules {
-            if let Some(source) = sources.get(module.path) {
+            let imports = if let Some(source) = sources.get(module.path) {
                 let chunk = parse_source_bytes(source).map_err(|error| {
                     Error::from_engine(error).with_context(format!("staging {:?}", module.path))
                 })?;
@@ -315,12 +347,32 @@ impl LiveAotMount {
                     return Ok(LiveApply::RetentionDeferred);
                 }
                 programs.insert(module.path, program);
-            } else if !module.reload_initializer_shape() {
+                static_dependencies(module.path, source).map_err(Error::external)?
+            } else if let Some(imports) = module.reload_initializer_imports() {
+                imports.iter().map(|&path| path.to_owned()).collect()
+            } else {
                 return Ok(LiveApply::FreshInstanceRequired {
                     module: module.path,
                 });
-            }
+            };
+            let edges = imports
+                .iter()
+                .map(|target| {
+                    self.bundle
+                        .module(target)
+                        .filter(|_| self.bundle.permits_packaged_target(module, target))
+                        .map(|module| module.path)
+                        .ok_or_else(|| {
+                            Error::embed(format!(
+                                "initializer {:?} cannot import {target:?}",
+                                module.path
+                            ))
+                        })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            initializer_graph.insert(module.path, edges);
         }
+        validate_initializer_graph(&initializer_graph)?;
 
         let bundle = self.bundle;
         let entry = match programs.get(bundle.entry()) {
@@ -335,24 +387,25 @@ impl LiveAotMount {
         let view = Arc::clone(&candidate);
         let resolver = ModuleResolver::new(
             move |request, referrer| {
-                let key = referrer
+                let module = referrer
                     .and_then(|name| name.strip_prefix(&prefix))
-                    .and_then(|parent| resolve_relative_module(parent, request).ok())
+                    .and_then(|path| bundle.module(path))
+                    .and_then(|parent| bundle.resolve_packaged_import(parent, request))
                     .ok_or_else(|| {
-                        module_error(format!("invalid live bundle import {request:?}"))
+                        module_error(format!(
+                            "unknown bundle import {request:?} from {referrer:?}"
+                        ))
                     })?;
-                let program = match view.programs.get(key.as_str()) {
+                let program = match view.programs.get(module.path) {
                     Some(edited) => edited.clone(),
-                    None => {
-                        let module = bundle.module(&key).ok_or_else(|| {
-                            module_error(format!("unknown live bundle module {key:?}"))
-                        })?;
-                        bundle
-                            .named_program(module)
-                            .map_err(|error| module_error(error.to_string()))?
-                    }
+                    None => bundle
+                        .named_program(module)
+                        .map_err(|error| module_error(error.to_string()))?,
                 };
-                Ok(ResolvedModule::new(key, program))
+                Ok(ResolvedModule::new(
+                    format!("{prefix}{}", module.path),
+                    program,
+                ))
             },
             true,
         );
@@ -378,4 +431,48 @@ impl LiveAotMount {
         self.discard();
         Ok(LiveApply::Applied(revision))
     }
+}
+
+fn validate_initializer_graph(graph: &BTreeMap<&str, Vec<&str>>) -> Result<()> {
+    fn visit<'a>(
+        graph: &BTreeMap<&'a str, Vec<&'a str>>,
+        path: &'a str,
+        stack: &mut BTreeSet<&'a str>,
+        heights: &mut BTreeMap<&'a str, usize>,
+    ) -> Result<usize> {
+        let limit = || {
+            Error::embed(format!(
+                "initializer graph exceeds {MAX_STATIC_MODULE_DEPTH} modules"
+            ))
+        };
+        if let Some(&height) = heights.get(path) {
+            return if stack.len() + height <= MAX_STATIC_MODULE_DEPTH {
+                Ok(height)
+            } else {
+                Err(limit())
+            };
+        }
+        if !stack.insert(path) {
+            return Err(Error::embed(format!(
+                "initializer dependency cycle at {path:?}"
+            )));
+        }
+        if stack.len() > MAX_STATIC_MODULE_DEPTH {
+            return Err(limit());
+        }
+        let mut height = 1;
+        for &child in &graph[path] {
+            height = height.max(1 + visit(graph, child, stack, heights)?);
+        }
+        stack.remove(path);
+        heights.insert(path, height);
+        Ok(height)
+    }
+
+    let mut stack = BTreeSet::new();
+    let mut heights = BTreeMap::new();
+    for &path in graph.keys() {
+        visit(graph, path, &mut stack, &mut heights)?;
+    }
+    Ok(())
 }

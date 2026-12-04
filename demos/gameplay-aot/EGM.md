@@ -6,7 +6,7 @@ A standalone, unpublished Cargo game using the public build and runtime APIs. [C
 
 ## Verification
 
-The [live edit fixture](live-edit/EGM.md) checks a real mod-directory edit through the downstream Cargo bundle and public staged API. Run `cargo test --locked --test live_reload` on Unix.
+The [live edit fixture](live-edit/EGM.md) checks a real mod-directory edit through the downstream Cargo bundle and public staged API. Run `cargo test --locked --test live_reload` on Linux or macOS.
 
 The `round` strict bundle and [chunk host](src/chunk_main.rs) exercise compiled initialization, calls, loops and multiple live results. The package check also runs this binary without script inputs and requires generated execution throughout the round. The strict [closure bundle](counter/closures.luau) and its [downstream test](tests/closure_calls.rs) exercise untyped calls, environments, cells, coroutine suspension, result adjustment and recursion limits across generated and interpreter-only runs.
 

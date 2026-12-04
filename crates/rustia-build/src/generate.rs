@@ -7,8 +7,8 @@ use rustia_compiler::{
     compile_with_options,
     compiled_call::{generate_arithmetic_helper, generate_from_bundle},
     source_bundle::{
-        package_dependency_edges, reload_initializer_shape, ContentDigest, SourceBundle,
-        StaticModule,
+        package_dependency_edges, reload_initializer_shape, static_dependencies, ContentDigest,
+        SourceBundle, StaticModule,
     },
     CompileOptions,
 };
@@ -140,9 +140,12 @@ pub(super) fn bundle(
         let digest = ContentDigest::of_bytes(bytes);
         let moddable = decl.moddable.contains(key);
         let reload_shape = if reload_initializer_shape(&chunk, &program) {
-            ".with_reload_initializer_shape()"
+            static_dependencies(key, bytes)
+                .ok()
+                .map(|targets| format!(".with_reload_initializer_shape(&{targets:?})"))
+                .unwrap_or_default()
         } else {
-            ""
+            String::new()
         };
         inputs.push(format!(
             "__rustia::AotModule::from_generated({key:?}, {:?}, {moddable}, &[{imports}], {native}, include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{image_name}\"))){generated_bodies}{reload_shape}",
