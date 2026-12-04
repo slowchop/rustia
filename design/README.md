@@ -22,6 +22,11 @@ fixture counts, or release acceptance. To use Rustia, start with the
 These documents describe contracts and intent. Use the code, tests, and
 `CURRENT.md` to distinguish implemented behavior from remaining design work.
 
+## Proposed runtime changes
+
+- [101 — Live Luau edits](101-live-luau-edits.md) describes per-VM reload,
+  coroutine behavior and background compilation.
+
 ## Validation and release
 
 - [57 — Memory measurement protocol](57-memory-benchmarking.md),

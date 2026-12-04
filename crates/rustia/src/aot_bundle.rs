@@ -87,6 +87,7 @@ pub struct AotModule {
     pub(crate) path: &'static str,
     pub(crate) source_digest: [u8; 32],
     pub(crate) moddable: bool,
+    reload_initializer_shape: bool,
     pub(crate) native: AotNative,
     pub(crate) imports: &'static [AotImport],
     image: &'static [u8],
@@ -108,12 +109,26 @@ impl AotModule {
             path,
             source_digest,
             moddable,
+            reload_initializer_shape: false,
             imports,
             native,
             image,
             bodies: None,
             program: OnceLock::new(),
         }
+    }
+
+    /// Record initializer shape admission from the exact packaged source.
+    #[doc(hidden)]
+    pub const fn with_reload_initializer_shape(mut self) -> Self {
+        self.reload_initializer_shape = true;
+        self
+    }
+
+    /// Whether the packaged initializer has the supported reload syntax.
+    #[doc(hidden)]
+    pub const fn reload_initializer_shape(&self) -> bool {
+        self.reload_initializer_shape
     }
 
     /// Install one generated entry per body in the frozen image, initializer first.

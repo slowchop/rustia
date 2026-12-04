@@ -24,6 +24,8 @@ This directory implements the application API. [lib.rs](./lib.rs) privately comp
 
 A Cargo AOT bundle routes its static imports and declared relative module requests through its own immutable registry. Equivalent spellings share a canonical module identity. The next configured resolver handles unmatched requests. The requesting VM owns loading, suspension, rollback and cached values within its current installation cohort. [Bundle resolver](aot.rs)
 
+- [Live AOT mounts](aot/EGM.md) stage host-supplied module bytes and publish a separate installation cohort.
+
 ## Invariants
 
 - The facade does not expose raw VM `Value`, bytecode, heap identity, or GC lifetimes.

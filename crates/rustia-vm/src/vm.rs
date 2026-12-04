@@ -701,6 +701,7 @@ struct ExternalRootRegistry {
 
 #[derive(Clone, Default)]
 struct ModuleCohort {
+    resolver: Option<ModuleResolver>,
     cache: BTreeMap<String, Option<Value>>,
     loading: Vec<ModuleLoad>,
 }
@@ -3533,6 +3534,40 @@ impl Vm {
         self.retain_value(Value::vector(vector))
     }
 
+    /// Creates a fresh reload environment with the VM's original require.
+    ///
+    /// Binding the original builtin keeps preflight admission valid even if
+    /// guest code has since replaced the global named `require`.
+    #[cfg(feature = "aot")]
+    #[doc(hidden)]
+    pub fn create_reload_module_environment(&mut self) -> Result<Value> {
+        if self.guest_transactions.is_empty() || self.settings.module_resolver.is_none() {
+            return Err(Error::new(ErrorKind::InvalidProgram {
+                reason: "reload environment requires an installation and module resolution",
+            })
+            .without_source_location());
+        }
+        let key = self.string("require");
+        let require = self
+            .heap
+            .table_get(self.standard_globals, key)
+            .ok_or_else(|| {
+                Error::new(ErrorKind::InvalidProgram {
+                    reason: "original require builtin is missing",
+                })
+                .without_source_location()
+            })?;
+        let environment = self.create_module_environment()?;
+        self.set_table_index(
+            environment
+                .as_table()
+                .expect("module environment is a table"),
+            key,
+            require,
+        )?;
+        Ok(environment)
+    }
+
     /// Creates an unrooted module environment whose `_G` is itself and whose
     /// missing reads inherit from the VM globals table.
     ///
@@ -3908,6 +3943,26 @@ impl Vm {
     /// Allocates a fresh lazy module-cache cohort for one installation.
     #[doc(hidden)]
     pub fn create_module_cohort(&mut self) -> Result<u32> {
+        self.allocate_module_cohort(None)
+    }
+
+    /// Creates an installation cohort whose calls resolve against its own
+    /// module view. The resolver is fixed for the lifetime of the cohort.
+    #[cfg(feature = "aot")]
+    #[doc(hidden)]
+    pub fn create_module_cohort_with_resolver(&mut self, resolver: ModuleResolver) -> Result<u32> {
+        if self.settings.module_resolver.is_none()
+            || (self.profile.is_deterministic_sim() && !resolver.deterministic())
+        {
+            return Err(Error::new(ErrorKind::InvalidProgram {
+                reason: "module cohort resolver is incompatible with VM settings",
+            })
+            .without_source_location());
+        }
+        self.allocate_module_cohort(Some(resolver))
+    }
+
+    fn allocate_module_cohort(&mut self, resolver: Option<ModuleResolver>) -> Result<u32> {
         if self.guest_transactions.is_empty() {
             return Err(Error::new(ErrorKind::InvalidProgram {
                 reason: "module cohort requires an active guest transaction",
@@ -3921,7 +3976,13 @@ impl Vm {
             })
             .without_source_location()
         })?;
-        self.module_cohorts.insert(cohort, ModuleCohort::default());
+        self.module_cohorts.insert(
+            cohort,
+            ModuleCohort {
+                resolver,
+                ..ModuleCohort::default()
+            },
+        );
         self.mark_control_memory_dirty();
         Ok(cohort)
     }

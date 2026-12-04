@@ -6,7 +6,10 @@ use rustia_compiler::{
     callback_source::{select, Selection},
     compile_with_options,
     compiled_call::{generate_arithmetic_helper, generate_from_bundle},
-    source_bundle::{package_dependency_edges, ContentDigest, SourceBundle, StaticModule},
+    source_bundle::{
+        package_dependency_edges, reload_initializer_shape, ContentDigest, SourceBundle,
+        StaticModule,
+    },
     CompileOptions,
 };
 use std::{
@@ -136,8 +139,13 @@ pub(super) fn bundle(
         let imports = import_list(module, &active, &mut direct_targets);
         let digest = ContentDigest::of_bytes(bytes);
         let moddable = decl.moddable.contains(key);
+        let reload_shape = if reload_initializer_shape(&chunk, &program) {
+            ".with_reload_initializer_shape()"
+        } else {
+            ""
+        };
         inputs.push(format!(
-            "__rustia::AotModule::from_generated({key:?}, {:?}, {moddable}, &[{imports}], {native}, include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{image_name}\"))){generated_bodies}",
+            "__rustia::AotModule::from_generated({key:?}, {:?}, {moddable}, &[{imports}], {native}, include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{image_name}\"))){generated_bodies}{reload_shape}",
             digest.as_bytes(),
         ));
     }

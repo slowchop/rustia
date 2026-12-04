@@ -16,6 +16,9 @@ use std::{
     sync::Arc,
 };
 
+mod live;
+pub use live::{LiveAotMount, LiveApply};
+
 /// Immutable accepted source and its per-mount, per-module revision.
 #[derive(Clone, Debug)]
 pub struct AotEdit(Arc<Revision>);

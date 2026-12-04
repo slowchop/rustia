@@ -2456,6 +2456,7 @@ dependencies = [
  "rustia-lexer",
  "rustia-parser",
  "rustia-vm",
+ "rustix",
  "serde",
  "serde_path_to_error",
  "wasm-bindgen",
