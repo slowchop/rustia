@@ -173,6 +173,8 @@ The [live mount facade](../crates/rustia/src/aot/live.rs) accepts frozen bytes f
 
 The desktop scalar worker stores only mount IDs in its ready queue. A dispatch asks the host for one compilation input from the current revision. It keeps one active input or unread result and bounds frozen input and mapped code separately. The downstream test sees an interpreted hit while work is pending, then observes a native entry without resetting score. The current backend supports one scalar multiply. Effectful compiled attacks and packaged native acceptance remain separate milestones.
 
+The [interpreted attack reference](../demos/gameplay-aot/tests/live_edit_effects.rs) verifies the guest error and the exact 100 → 80 → 60 HP sequence across Apply. An owned runtime-generated body can attach to the active revision's loaded prototype and use the same checkpoints, VM call exits and guest error propagation as Cargo-generated code. The VM test checks interpreter-only selection and collection of the attached owner. Cranelift lowering for the attack still needs to exercise this path.
+
 ## Detailed implementation
 
 Paths below are relative to the Rustia repository. New file names are proposed. Each numbered item depends on the previous item unless indicated. The [stock two-VM fixture](../demos/gameplay-aot/src/tests.rs) checks scores, enemy health, host events and native entries. Add each live-edit assertion alongside the implementation that makes it pass. The first three deliver usable interpreted reload and can be verified before adding a compiler.
