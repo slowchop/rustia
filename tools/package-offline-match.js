@@ -10,7 +10,8 @@ const path = require("node:path");
 
 function copyGameSource(root, game) {
   const demo = path.join(root, "demos/gameplay-aot");
-  for (const item of ["src", "scripts", "counter", "modules", "match", "live-edit", "Cargo.lock", "build.rs"]) {
+  const inputs = ["src", "scripts", "counter", "modules", "match", "live-edit", "live-effects", "Cargo.lock", "build.rs"];
+  for (const item of inputs) {
     fs.cpSync(path.join(demo, item), path.join(game, item), { recursive: true });
   }
   // Keep the normal downstream consumer manifest, pointing its path dependencies
