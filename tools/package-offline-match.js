@@ -10,13 +10,14 @@ const path = require("node:path");
 
 function copyGameSource(root, game) {
   const demo = path.join(root, "demos/gameplay-aot");
-  for (const item of ["src", "scripts", "counter", "modules", "match", "Cargo.lock", "build.rs"]) {
+  const inputs = ["src", "scripts", "counter", "modules", "match", "live-edit", "live-effects", "Cargo.lock", "build.rs"];
+  for (const item of inputs) {
     fs.cpSync(path.join(demo, item), path.join(game, item), { recursive: true });
   }
   // Keep the normal downstream consumer manifest, pointing its path dependencies
   // back to the checkout being checked now that the game lives in a temporary directory.
   const manifest = fs.readFileSync(path.join(demo, "Cargo.toml"), "utf8")
-    .replace(/"\.\.\/\.\.\/crates\/(rustia(?:-build)?)"/g, (_, name) => JSON.stringify(path.join(root, "crates", name)));
+    .replace(/"\.\.\/\.\.\/crates\/([\w-]+)"/g, (_, name) => JSON.stringify(path.join(root, "crates", name)));
   fs.writeFileSync(path.join(game, "Cargo.toml"), manifest);
 }
 
