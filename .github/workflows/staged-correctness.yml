@@ -241,6 +241,10 @@ jobs:
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: "22"
+      - name: Check AOT coverage
+        env:
+          RUSTIA_PREFLIGHT_ROOT: ${{ github.workspace }}/candidate
+        run: node ../trusted/tools/run-release-preflight.js --stage aot-coverage
       - name: Install matching wasm-bindgen test runner
         run: |
           if [ "$(wasm-bindgen --version 2>/dev/null || true)" != "wasm-bindgen 0.2.126" ]; then
@@ -255,10 +259,6 @@ jobs:
           bash tools/run-private-platform-golden.sh wasm bare
           cargo test --locked -p rustia --target wasm32-unknown-unknown --test web_live --test host_functions --test typed_objects --test live_value_contract --test yieldable_require --test callable_continuations --test numeric_index_contract --test type_grammar
           bash tools/run-private-platform-golden.sh wasm default
-      - name: Check AOT coverage
-        env:
-          RUSTIA_PREFLIGHT_ROOT: ${{ github.workspace }}/candidate
-        run: node ../trusted/tools/run-release-preflight.js --stage aot-coverage
 
   stage3-webkit:
     name: stage3-webkit
@@ -307,6 +307,10 @@ jobs:
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: "22"
+      - name: Check compiled corpus
+        env:
+          RUSTIA_PREFLIGHT_ROOT: ${{ github.workspace }}/candidate
+        run: node ../trusted/tools/run-release-preflight.js --stage compiled-corpus
       - name: Install pinned browser tools
         run: |
           cargo install wasm-bindgen-cli --version 0.2.126 --locked
@@ -320,10 +324,6 @@ jobs:
           cargo build --locked --manifest-path demos/web-live/Cargo.toml --target wasm32-unknown-unknown --release --target-dir demos/web-live/target
           wasm-bindgen --target web --out-dir demos/web-live/pkg --out-name rustia_example demos/web-live/target/wasm32-unknown-unknown/release/rustia_web_live_example.wasm
           node tools/browser/web-live-example.cjs
-      - name: Check compiled corpus
-        env:
-          RUSTIA_PREFLIGHT_ROOT: ${{ github.workspace }}/candidate
-        run: node ../trusted/tools/run-release-preflight.js --stage compiled-corpus
 
   stage3-preflight:
     # Bulk receipts use these stable job names.

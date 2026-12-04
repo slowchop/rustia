@@ -303,10 +303,10 @@ function checkStagedCorrectness(text) {
           - stage: release
             partition: release-checks
     steps:`, label);
-  for (const [job, stage] of [
-    ["stage3-node", "aot-coverage"],
-    ["stage3-webkit", "compiled-corpus"],
-    ["stage3-preflight", '"${{ matrix.partition }}"'],
+  for (const [job, stage, followingStep] of [
+    ["stage3-node", "aot-coverage", "Install matching wasm-bindgen test runner"],
+    ["stage3-webkit", "compiled-corpus", "Install pinned browser tools"],
+    ["stage3-preflight", '"${{ matrix.partition }}"', "Run Linux workspace-only contracts"],
   ]) {
     const block = jobs.get(job);
     requireText(block, `          ref: \${{ github.sha }}
@@ -315,8 +315,15 @@ function checkStagedCorrectness(text) {
           persist-credentials: false`, label);
     requireText(block, `          ref: \${{ inputs.checkout_sha }}
           path: candidate`, label);
+    const invoke = `run: node ../trusted/tools/run-release-preflight.js --stage ${stage}`;
+    const next = `name: ${followingStep}`;
     requireText(block, `          RUSTIA_PREFLIGHT_ROOT: \${{ github.workspace }}/candidate
-        run: node ../trusted/tools/run-release-preflight.js --stage ${stage}`, label);
+        ${invoke}`, label);
+    requireText(block, next, label);
+    if (block.indexOf("name: Verify exact checkout") > block.indexOf(invoke)
+        || block.indexOf(invoke) > block.indexOf(next)) {
+      reject(`${label} ${job} must run the protected partition after checkout verification and before ${followingStep}`);
+    }
   }
   requireText(jobs.get("stage2-differential"), "generated_differential_smoke", label);
   requireText(jobs.get("stage2-differential"), "--test upstream_compiler", label);
