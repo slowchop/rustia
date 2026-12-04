@@ -13,6 +13,7 @@ pub(super) struct ModDirectory {
     label: PathBuf,
     root: File,
     grants: BTreeSet<&'static str>,
+    whole_path: bool,
 }
 
 const DIRECTORY: OFlags = OFlags::RDONLY
@@ -28,14 +29,26 @@ impl ModDirectory {
         })?;
         let root = File::from(root);
         let probe_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
-        confined_open(&root, ".", probe_flags).map_err(|error| {
-            Error::external(std::io::Error::from(error))
-                .with_context(format!("checking confined lookup for mod root {path:?}"))
-        })?;
+        // Old kernels can reject or ignore the beneath flag. Verify the
+        // kernel reports its confinement error for a parent lookup.
+        #[cfg(target_os = "linux")]
+        let confinement_error = Errno::XDEV.raw_os_error();
+        #[cfg(target_os = "macos")]
+        let confinement_error = 107; // Darwin sys/errno.h: ENOTCAPABLE.
+        let whole_path = confined_open(&root, ".", probe_flags).is_ok()
+            && matches!(confined_open(&root, "..", probe_flags), Err(error)
+                if error.raw_os_error() == confinement_error);
+
+        if !whole_path && grants.iter().any(|path| path.contains('/')) {
+            return Err(Error::embed(format!(
+                "mod root {path:?} cannot establish beneath-root lookup for nested paths"
+            )));
+        }
         Ok(Self {
             label: path.to_owned(),
             root,
             grants,
+            whole_path,
         })
     }
 
@@ -51,7 +64,12 @@ impl ModDirectory {
 
     fn read_file(&self, path: &str) -> Result<Option<Vec<u8>>> {
         let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
-        let opened = confined_open(&self.root, path, flags);
+        let opened = if self.whole_path {
+            confined_open(&self.root, path, flags)
+        } else {
+            // Grants on this provider contain one canonical component only.
+            rustix::fs::openat(&self.root, path, flags | OFlags::NOFOLLOW, Mode::empty())
+        };
         let file = match opened {
             Ok(file) => File::from(file),
             Err(Errno::NOENT) => return Ok(None),
@@ -130,11 +148,16 @@ mod tests {
         fs::create_dir(&adjacent).unwrap();
         fs::write(adjacent.join("damage.luau"), b"return 20").unwrap();
         symlink(&adjacent, root.join("nested")).unwrap();
-        let directory = ModDirectory::open(&root, BTreeSet::from(["nested/damage.luau"])).unwrap();
-        let rejected = directory.read("nested/damage.luau");
-        let outside = confined_open(&directory.root, "../adjacent/damage.luau", OFlags::RDONLY);
+        let registration = ModDirectory::open(&root, BTreeSet::from(["nested/damage.luau"]));
+        let confined = match registration {
+            Ok(directory) => {
+                directory.read("nested/damage.luau").is_err()
+                    && confined_open(&directory.root, "../adjacent/damage.luau", OFlags::RDONLY)
+                        .is_err()
+            }
+            Err(error) => error.to_string().contains("beneath-root lookup"),
+        };
         fs::remove_dir_all(scratch).unwrap();
-        assert!(rejected.is_err());
-        assert!(outside.is_err());
+        assert!(confined);
     }
 }
