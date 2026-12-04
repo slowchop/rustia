@@ -61,8 +61,10 @@ They project the controller's typed inputs into stable run titles and verify the
 exact requested checkout before candidate commands. Quick runs the canonical
 early partition. Bulk calls the protected
 [staged correctness workflow](./.github/workflows/staged-correctness.yml), which
-gates cheap, portable/differential and full correctness stages in that order.
-The private controller remains inactive.
+gates cheap, portable/dependency/differential and full correctness stages in that order.
+The Bulk dependency check reads [deny.toml](deny.toml) from protected policy and
+scans the exact candidate's Cargo workspaces.
+The main ruleset requires the `Rustia Bulk` status through the merge queue.
 
 The [manual GitHub release workflow](./.github/workflows/github-release.yml)
 verifies the published crates from protected `main` before its separate tag and

@@ -48,6 +48,16 @@ target builds and differential checks run next. Only then do the full preflight,
 native macOS, Node/Wasm and WebKit jobs start. Every candidate job checks the
 requested commit before running candidate code.
 
+Before building the differential oracle, Bulk runs pinned `cargo-deny` from
+the protected checkout against the candidate's tracked Cargo lockfiles. The
+[license policy](../deny.toml) covers development dependencies and optional
+features, with a crate-specific MPL exception for Rhai's `smartstring`. Fresh
+RustSec findings fail the check for default builds and the runtime’s AOT and
+transferable features, excluding development dependencies and the benchmark-only
+Wasm adapter. The broader pass reports advisories in test and optional feature
+graphs as warnings and still fails on license violations. Scanner failures block
+Bulk in either pass.
+
 `just release-preflight` runs the early checks, then workspace tests and release
 checks concurrently. It keeps two heavy processes at most, retains the normal
 workspace build cache, and gives release checks a separate persistent build
