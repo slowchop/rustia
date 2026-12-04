@@ -57,6 +57,7 @@ pub struct PlayerCompiler<T> {
     queued: VecDeque<MountId>,
     running: bool,
     input_limit: usize,
+    code_budget: Arc<CodeBudget>,
     jobs: SyncSender<Job<T>>,
     replies: Receiver<CompileReply<T>>,
 }
@@ -67,23 +68,23 @@ impl<T: Send + 'static> PlayerCompiler<T> {
     /// Code pages stay charged while a reply or an installed callback owns
     /// them. A code budget failure returns a compile error to the host.
     pub fn new(input_limit: usize, code_limit: usize) -> io::Result<Self> {
-        let budget = Arc::new(CodeBudget::new(code_limit));
-        Self::with_compiler(input_limit, move |source| {
-            trace::compile(source, Arc::clone(&budget))
-        })
+        Self::with_compiler(input_limit, code_limit, trace::compile)
     }
 
     fn with_compiler(
         input_limit: usize,
-        compile: impl Fn(&[u8]) -> Result<NativeCode, CompileError> + Send + 'static,
+        code_limit: usize,
+        compile: impl Fn(&[u8], Arc<CodeBudget>) -> Result<NativeCode, CompileError> + Send + 'static,
     ) -> io::Result<Self> {
         let (jobs, incoming) = mpsc::sync_channel::<Job<T>>(1);
         let (outgoing, replies) = mpsc::sync_channel(1);
+        let code_budget = Arc::new(CodeBudget::new(code_limit));
+        let budget = Arc::clone(&code_budget);
         thread::Builder::new()
             .name("rustia-player-jit".into())
             .spawn(move || {
                 while let Ok(job) = incoming.recv() {
-                    let code = compile(&job.source);
+                    let code = compile(&job.source, Arc::clone(&budget));
                     if outgoing
                         .send(CompileReply {
                             mount: job.mount,
@@ -101,9 +102,15 @@ impl<T: Send + 'static> PlayerCompiler<T> {
             queued: VecDeque::new(),
             running: false,
             input_limit,
+            code_budget,
             jobs,
             replies,
         })
+    }
+
+    /// Page-rounded bytes held by pending and installed native bodies.
+    pub fn code_bytes(&self) -> usize {
+        self.code_budget.used()
     }
 
     /// Register a mount with this compiler.
@@ -209,7 +216,7 @@ mod tests {
     fn repeated_saves_preserve_fair_turns_and_dispatch_only_latest_bytes() {
         let (started, notice) = mpsc::channel();
         let (release, blocked) = mpsc::channel();
-        let mut worker = PlayerCompiler::with_compiler(16, move |bytes| {
+        let mut worker = PlayerCompiler::with_compiler(16, 64 * 1024, move |bytes, _| {
             started.send(bytes.to_vec()).unwrap();
             blocked.recv().unwrap();
             Err(CompileError::Unsupported)

@@ -18,6 +18,11 @@ path = "src/modules_main.rs"
 name = "rustia-offline-match"
 path = "src/offline_main.rs"
 
+[[bin]]
+name = "rustia-player-live"
+path = "src/player_main.rs"
+required-features = ["player-jit", "aot-evidence"]
+
 [workspace]
 resolver = "2"
 

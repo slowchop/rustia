@@ -47,6 +47,10 @@ impl CodeBudget {
             limit,
         }
     }
+
+    pub(crate) fn used(&self) -> usize {
+        self.used.load(Ordering::Acquire)
+    }
 }
 
 struct CodeCharge {
