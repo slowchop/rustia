@@ -63,7 +63,21 @@ for (const stage of ["quick", "workspace", "release"]) {
   assert(staged.length > 0, `protected ${stage} stage must retain commands`);
 }
 const workflow = fs.readFileSync(path.join(root, ".github/workflows/ci.yml"), "utf8");
-assert(workflow.includes("stage: [quick, workspace, release]"));
+const hostedStages = ["quick", "workspace", "release-checks", "aot-coverage", "compiled-corpus"];
+assert(workflow.includes(`stage: [${hostedStages.join(", ")}]`));
+assert(plan.every(entry => hostedStages.includes(entry.hostedStage)));
+assert(plan.every(entry => entry.stage === "release" || entry.stage === entry.hostedStage));
+assert.deepEqual(plan.filter(entry => entry.hostedStage === "aot-coverage").map(entry => entry.args),
+  [["run", "--locked", "-p", "rustia-conformance", "--features", "aot-evidence", "--", "--check-aot-coverage", "."]]);
+assert.deepEqual(plan.filter(entry => entry.hostedStage === "compiled-corpus").map(entry => entry.args),
+  [
+    ["test", "--locked", "-p", "rustia-conformance", "--features", "compiled-corpus", "--lib", "compiled_corpus"],
+    ["tools/check-compiled-corpus.py", "--jobs", "2"],
+    ["tools/check-compiled-corpus.py", "--profile", "release", "--jobs", "2",
+      "--case", "upstream.luau-0-709.calls", "--case", "upstream.luau-0-709.coroutine",
+      "--case", "upstream.luau-0-709.pcall", "--case", "upstream.luau-0-709.errors"],
+  ]);
+assert(plan.some(entry => entry.hostedStage === "release-checks"));
 assert(workflow.includes('run: test "$PREFLIGHT_RESULT" = success'));
 assert(workflow.includes('needs: [release-preflight, webkit-runtime]'));
 assert(workflow.includes('&& test "$WEBKIT_RESULT" = success'));

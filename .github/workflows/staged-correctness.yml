@@ -208,12 +208,23 @@ jobs:
     name: stage3-node
     needs: stage2-gate
     runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: candidate
     timeout-minutes: 60
     steps:
+      - name: Checkout protected policy
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: trusted
+          fetch-depth: 1
+          persist-credentials: false
       - name: Checkout candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.checkout_sha }}
+          path: candidate
           fetch-depth: 1
           persist-credentials: false
       - name: Verify exact checkout
@@ -226,6 +237,14 @@ jobs:
           toolchain: 1.95.0
           target: wasm32-unknown-unknown
           cache: false
+      - name: Install Node
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "22"
+      - name: Check AOT coverage
+        env:
+          RUSTIA_PREFLIGHT_ROOT: ${{ github.workspace }}/candidate
+        run: node ../trusted/tools/run-release-preflight.js --stage aot-coverage
       - name: Install matching wasm-bindgen test runner
         run: |
           if [ "$(wasm-bindgen --version 2>/dev/null || true)" != "wasm-bindgen 0.2.126" ]; then
@@ -250,20 +269,30 @@ jobs:
     defaults:
       run:
         shell: bash
+        working-directory: candidate
     timeout-minutes: 60
     env:
       RUSTUP_TOOLCHAIN: 1.95.0
     steps:
       - name: Install build dependencies
+        working-directory: ${{ github.workspace }}
         run: apt-get update && apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev python3
+      - name: Checkout protected policy
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: trusted
+          fetch-depth: 1
+          persist-credentials: false
       - name: Checkout candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.checkout_sha }}
+          path: candidate
           fetch-depth: 1
           persist-credentials: false
       - name: Trust container checkout
-        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE/candidate"
       - name: Verify exact checkout
         env:
           EXPECTED_CHECKOUT_SHA: ${{ inputs.checkout_sha }}
@@ -278,13 +307,17 @@ jobs:
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: "22"
+      - name: Check compiled corpus
+        env:
+          RUSTIA_PREFLIGHT_ROOT: ${{ github.workspace }}/candidate
+        run: node ../trusted/tools/run-release-preflight.js --stage compiled-corpus
       - name: Install pinned browser tools
         run: |
           cargo install wasm-bindgen-cli --version 0.2.126 --locked
           npm ci --prefix tools/browser --ignore-scripts
       - name: Run headless WebKit correctness
         run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/candidate"
           bash tools/run-browser-correctness.sh webkit 1.64.1
       - name: Run documented browser example
         run: |
@@ -293,6 +326,7 @@ jobs:
           node tools/browser/web-live-example.cjs
 
   stage3-preflight:
+    # Bulk receipts use these stable job names.
     name: stage3-preflight (${{ matrix.stage }})
     needs: stage2-gate
     runs-on: ubuntu-24.04
@@ -300,7 +334,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        stage: [workspace, release]
+        include:
+          - stage: workspace
+            partition: workspace
+          - stage: release
+            partition: release-checks
     steps:
       - name: Checkout protected policy
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -336,7 +374,7 @@ jobs:
         working-directory: candidate
         env:
           RUSTIA_PREFLIGHT_ROOT: ${{ github.workspace }}/candidate
-        run: node ../trusted/tools/run-release-preflight.js --stage "${{ matrix.stage }}"
+        run: node ../trusted/tools/run-release-preflight.js --stage "${{ matrix.partition }}"
       - name: Run Linux workspace-only contracts
         if: matrix.stage == 'workspace'
         working-directory: candidate

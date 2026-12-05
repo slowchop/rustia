@@ -5,6 +5,9 @@ const childProcess = require("child_process");
 const path = require("path");
 
 const argv = process.argv.slice(2);
+const stages = ["quick", "workspace", "release"];
+const releasePartitions = ["release-checks", "aot-coverage", "compiled-corpus"];
+const stageArguments = [...stages, ...releasePartitions];
 const configuredRoot = process.env.RUSTIA_PREFLIGHT_ROOT;
 delete process.env.RUSTIA_PREFLIGHT_ROOT;
 if (configuredRoot !== undefined && (!path.isAbsolute(configuredRoot) || path.normalize(configuredRoot) !== configuredRoot)) {
@@ -12,7 +15,7 @@ if (configuredRoot !== undefined && (!path.isAbsolute(configuredRoot) || path.no
 }
 if (configuredRoot !== undefined && !(
   (argv.length === 1 && argv[0] === "--list") ||
-  (argv.length === 2 && argv[0] === "--stage" && ["quick", "workspace", "release"].includes(argv[1]))
+  (argv.length === 2 && argv[0] === "--stage" && stageArguments.includes(argv[1]))
 )) {
   throw new Error("RUSTIA_PREFLIGHT_ROOT is available only to a protected staged invocation");
 }
@@ -255,7 +258,6 @@ run("cargo", [
 ]);
 
 // One command inventory serves local validation and every CI stage.
-const stages = ["quick", "workspace", "release"];
 const packageScripts = new Set([
   "tools/check-package-dry-runs.js", "tools/verify-conformance-package.js",
   "tools/check-external-facade.js", "tools/check-readme-examples.js",
@@ -275,10 +277,23 @@ plan.push(compilerCheck);
 function assignedStage(entry) {
   return entry === compilerCheck ? "quick" : stageOf(entry);
 }
+function hostedStage(entry, stage) {
+  if (stage !== "release") return stage;
+  if (entry.command === "cargo" && entry.args.includes("--check-aot-coverage")) return "aot-coverage";
+  if ((entry.command === "python3" && entry.args[0] === "tools/check-compiled-corpus.py") ||
+      (entry.command === "cargo" && entry.args.includes("compiled-corpus"))) return "compiled-corpus";
+  return "release-checks";
+}
+
+const inventory = plan.map(entry => {
+  const stage = assignedStage(entry);
+  return { ...entry, stage, hostedStage: hostedStage(entry, stage) };
+});
+
 if (argv.length === 1 && argv[0] === "--list") {
-  console.log(JSON.stringify(plan.map(entry => ({ ...entry, stage: assignedStage(entry) })), null, 2));
-} else if (argv.length === 2 && argv[0] === "--stage" && stages.includes(argv[1])) {
-  for (const entry of plan.filter(entry => assignedStage(entry) === argv[1] ||
+  console.log(JSON.stringify(inventory, null, 2));
+} else if (argv.length === 2 && argv[0] === "--stage" && stageArguments.includes(argv[1])) {
+  for (const entry of inventory.filter(entry => entry.stage === argv[1] || entry.hostedStage === argv[1] ||
     (argv[1] !== "quick" && entry.command === "cargo" && ["metadata", "fetch"].includes(entry.args[0])))) execute(entry);
 } else if (argv.length === 0) {
   for (const entry of plan.filter(entry => assignedStage(entry) === "quick")) execute(entry);
@@ -297,6 +312,6 @@ if (argv.length === 1 && argv[0] === "--list") {
     child.on("exit", code => resolve(code === 0));
   }))).then(results => { if (results.some(ok => !ok)) process.exitCode = 1; });
 } else {
-  console.error("usage: run-release-preflight.js [--stage quick|workspace|release|--list]");
+  console.error(`usage: run-release-preflight.js [--stage ${stageArguments.join("|")} | --list]`);
   process.exitCode = 2;
 }

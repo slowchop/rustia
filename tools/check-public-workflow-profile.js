@@ -295,8 +295,36 @@ function checkStagedCorrectness(text) {
   requireText(jobs.get("stage3-webkit"), "needs: stage2-gate", label);
   requireText(jobs.get("stage3-preflight"), "needs: stage2-gate", label);
   requireText(jobs.get("stage1-quick"), "--stage quick", label);
-  requireText(jobs.get("stage3-preflight"), "stage: [workspace, release]", label);
-  requireText(jobs.get("stage3-preflight"), '--stage "${{ matrix.stage }}"', label);
+  requireText(jobs.get("stage3-preflight"), `    name: stage3-preflight (\${{ matrix.stage }})`, label);
+  requireText(jobs.get("stage3-preflight"), `      matrix:
+        include:
+          - stage: workspace
+            partition: workspace
+          - stage: release
+            partition: release-checks
+    steps:`, label);
+  for (const [job, stage, followingStep] of [
+    ["stage3-node", "aot-coverage", "Install matching wasm-bindgen test runner"],
+    ["stage3-webkit", "compiled-corpus", "Install pinned browser tools"],
+    ["stage3-preflight", '"${{ matrix.partition }}"', "Run Linux workspace-only contracts"],
+  ]) {
+    const block = jobs.get(job);
+    requireText(block, `          ref: \${{ github.sha }}
+          path: trusted
+          fetch-depth: 1
+          persist-credentials: false`, label);
+    requireText(block, `          ref: \${{ inputs.checkout_sha }}
+          path: candidate`, label);
+    const invoke = `run: node ../trusted/tools/run-release-preflight.js --stage ${stage}`;
+    const next = `name: ${followingStep}`;
+    requireText(block, `          RUSTIA_PREFLIGHT_ROOT: \${{ github.workspace }}/candidate
+        ${invoke}`, label);
+    requireText(block, next, label);
+    if (block.indexOf("name: Verify exact checkout") > block.indexOf(invoke)
+        || block.indexOf(invoke) > block.indexOf(next)) {
+      reject(`${label} ${job} must run the protected partition after checkout verification and before ${followingStep}`);
+    }
+  }
   requireText(jobs.get("stage2-differential"), "generated_differential_smoke", label);
   requireText(jobs.get("stage2-differential"), "--test upstream_compiler", label);
   requireText(jobs.get("stage2-differential"), "--test upstream_parser", label);
@@ -532,7 +560,6 @@ function checkCi(text, mode = "private") {
   checkJobRunners(text, mode === "private" ? CI_JOBS : hostedJobs(CI_JOBS), label, mode);
   checkActionPins(text, label);
   checkNoForbidden(text, label);
-  requireText(text, "stage: [quick, workspace, release]", label);
   requireText(text, 'node tools/run-release-preflight.js --stage "${{ matrix.stage }}"', label);
   requireText(text, "fail-fast: false", label);
   const jobs = jobBlocks(text, label);
@@ -672,7 +699,10 @@ function checkCi(text, mode = "private") {
     requireText(macos, HOSTED_MAC_SETUP, label + " hosted macOS rustup setup");
   }
   const release = jobs.get("release-preflight");
-  if (!release.includes("stage: [quick, workspace, release]")) reject(`${label} must run all canonical preflight stages`);
+  const preflightStages = mode === "public"
+    ? "stage: [quick, workspace, release-checks, aot-coverage, compiled-corpus]"
+    : "stage: [quick, workspace, release]";
+  requireText(release, preflightStages, `${label} release-preflight`);
 }
 
 function checkErrorFuzz(text, mode = "private") {
@@ -932,6 +962,9 @@ function bulkSelfTest(root) {
     ["staged workflow drops dependency scan", staged.replace("bash tools/check-cargo-dependencies.sh ../candidate", "true")],
     ["staged workflow drops differential smoke", staged.replace("generated_differential_smoke", "missing_differential_smoke")],
     ["staged workflow changes WebKit image", staged.replace(/image: mcr\.microsoft\.com\/playwright:[^\n]+/, "image: mcr.microsoft.com/playwright:latest")],
+    ["staged workflow drops AOT coverage", staged.replace("--stage aot-coverage", "--stage quick")],
+    ["staged workflow uses candidate corpus policy", staged.replace("run: node ../trusted/tools/run-release-preflight.js --stage compiled-corpus", "run: node tools/run-release-preflight.js --stage compiled-corpus")],
+    ["staged workflow renames the release job", staged.replace("- stage: release", "- stage: release-checks")],
     ["staged workflow drops WebKit", staged.replace("run-browser-correctness.sh webkit 1.64.1", "true")],
     ["staged workflow enables cache", staged.replace("cache: false", "cache: true")],
   ]) {
