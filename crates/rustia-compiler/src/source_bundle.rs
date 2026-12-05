@@ -19,6 +19,58 @@ use std::{
     sync::Arc,
 };
 
+/// Checks the initializer form that an editable module may rebuild.
+///
+/// The caller must also prove that initializer imports use the VM builtin
+/// and resolve exclusively within the admitted module view. The check applies
+/// to the source and its matching compiled program, including nested writes
+/// to captures, which could otherwise reset live state when rebuilt.
+pub fn reload_initializer_shape(
+    chunk: &rustia_parser::Chunk,
+    program: &rustia_vm::Program,
+) -> bool {
+    let Some((
+        Stmt::Return {
+            value: Some(Expr::Function { attributes, .. }),
+            extra_values,
+            ..
+        },
+        prefix,
+    )) = chunk.statements.split_last()
+    else {
+        return false;
+    };
+    if !attributes.is_empty() || !extra_values.is_empty() {
+        return false;
+    }
+    let admitted_locals = prefix.iter().all(|stmt| {
+        let Stmt::Local { bindings, init, .. } = stmt else {
+            return false;
+        };
+        let ([binding], [expression]) = (bindings.as_slice(), init.as_slice()) else {
+            return false;
+        };
+        if binding.name == "require" {
+            return false;
+        }
+        match expression {
+            Expr::Nil(_) | Expr::Bool(_, _) | Expr::Number(_, _) | Expr::String(_, _) => true,
+            Expr::Call { callee, args, .. } => {
+                matches!(callee.as_ref(), Expr::Name(name, _) if name == "require")
+                    && matches!(args.as_slice(), [Expr::String(_, _)])
+            }
+            _ => false,
+        }
+    });
+    admitted_locals
+        && program.functions.iter().all(|function| {
+            function
+                .code
+                .iter()
+                .all(|instruction| instruction.op != rustia_vm::Opcode::SetUpvalue)
+        })
+}
+
 // Keep the accepted-source identity self-contained. Pulling a public crypto
 // crate into rustia-compiler exposes that crate's blanket traits through the
 // rustia facade's semantic API inventory even though this digest is private.

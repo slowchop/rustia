@@ -363,3 +363,40 @@ fn package_graph_records_possible_cycles_without_instantiating_modules() {
     assert_eq!(graph.module("a.luau").unwrap().requires[0].target, "b.luau");
     assert_eq!(graph.module("b.luau").unwrap().requires[0].target, "a.luau");
 }
+
+#[test]
+fn reload_initializer_shape_allows_helpers_and_rejects_replayed_state() {
+    use rustia_compiler::source_bundle::reload_initializer_shape;
+
+    for (source, expected) in [
+        ("return function(x) return x * 2 end", true),
+        (
+            "local damage = require('./damage'); return function(x) return damage(x) end",
+            true,
+        ),
+        (
+            "local damage = require('./damage'); register_listener(); return function(x) return damage(x) end",
+            false,
+        ),
+        (
+            "local score = 0; return function(x) score += x; return score end",
+            false,
+        ),
+        (
+            "local require = 'damage'; local damage = require('./damage'); return function() return damage end",
+            false,
+        ),
+        (
+            "local damage = require(get_name()); return function(x) return damage(x) end",
+            false,
+        ),
+        (
+            "local config = { amount = 10 }; return function() return config.amount end",
+            false,
+        ),
+    ] {
+        let chunk = rustia_parser::parse_source(source).unwrap();
+        let program = rustia_compiler::compile(&chunk).unwrap();
+        assert_eq!(reload_initializer_shape(&chunk, &program), expected, "{source}");
+    }
+}

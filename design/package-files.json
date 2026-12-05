@@ -1576,7 +1576,7 @@
       "version": "0.0.1",
       "manifest": "crates/rustia/Cargo.toml",
       "publish": false,
-      "file_count": 93,
+      "file_count": 96,
       "files": [
         ".cargo_vcs_info.json",
         "Cargo.lock",
@@ -1603,6 +1603,9 @@
         "examples/transferable.rs",
         "examples/typed_invocation.rs",
         "src/EGM.md",
+        "src/aot/EGM.md",
+        "src/aot/live.rs",
+        "src/aot/mod_dir.rs",
         "src/aot.rs",
         "src/aot_bundle.rs",
         "src/aot_evidence.rs",

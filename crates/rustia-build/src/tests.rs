@@ -79,6 +79,16 @@ fn reachable_files_are_frozen_and_mistyped_imports_fail() {
     assert!(generated.contains("pub static GAMEPLAY"));
     assert!(generated.contains("alias: Some(\"damage\")"));
     assert!(generated.contains("AotNative::Scalar"));
+    let helper = generated
+        .lines()
+        .find(|line| line.contains("AotModule::from_generated(\"damage.luau\""))
+        .unwrap();
+    let importer = generated
+        .lines()
+        .find(|line| line.contains("AotModule::from_generated(\"score.luau\""))
+        .unwrap();
+    assert!(helper.contains(".with_reload_initializer_shape(&[])"));
+    assert!(!importer.contains(".with_reload_initializer_shape("));
     assert!(!generated.contains("Private source sentinel"));
     fs::write(scripts.join("damage.luau"), HELPER.replace("x*2", "x*3")).unwrap();
     generate_all(project, &output, |_| {}).unwrap();

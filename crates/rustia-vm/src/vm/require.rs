@@ -58,11 +58,18 @@ impl Vm {
                 message: "require path must be valid UTF-8".to_owned(),
             })
         })?;
-        let resolver = self.settings.module_resolver.clone().ok_or_else(|| {
-            Error::new(ErrorKind::RuntimeError {
-                message: "require resolver is not configured".to_owned(),
-            })
-        })?;
+        let cohort_id = self.current_module_cohort();
+        let resolver = self
+            .module_cohorts
+            .get(&cohort_id)
+            .and_then(|cohort| cohort.resolver.as_ref())
+            .or(self.settings.module_resolver.as_ref())
+            .cloned()
+            .ok_or_else(|| {
+                Error::new(ErrorKind::RuntimeError {
+                    message: "require resolver is not configured".to_owned(),
+                })
+            })?;
         let referrer = requiring_program.source_name.as_deref();
         let profile = self.profile;
         let resolved = self
@@ -88,7 +95,6 @@ impl Vm {
                 ),
             }));
         }
-        let cohort_id = self.current_module_cohort();
         let environment = self.current_environment()?;
         let owner = self
             .running_coroutines

@@ -95,6 +95,26 @@ fn two_vms_share_linked_code_and_keep_separate_captures() {
 }
 
 #[test]
+fn stock_combat_bundle_keeps_independent_game_state_in_two_vms() -> rustia::Result<()> {
+    let mut stock = Match::new(100., None)?;
+    let mut editable = Match::new(100., None)?;
+
+    for expected in [10., 20., 30.] {
+        assert_eq!(stock.hit(10.)?, expected);
+        assert_eq!(editable.hit(10.)?, expected);
+    }
+    assert_eq!(editable.hit(10.)?, 40.);
+
+    for (game, hits, health) in [(&stock, 3, 70.), (&editable, 4, 60.)] {
+        assert_eq!(game.mounted.native_calls(&game.vm, "damage.luau")?, hits);
+        let enemy = game.enemy.lock().unwrap();
+        assert_eq!(enemy.health, health);
+        assert_eq!(enemy.hits, vec![(7, 10.); hits as usize]);
+    }
+    Ok(())
+}
+
+#[test]
 fn stock_combat_consumes_the_real_host_result() {
     let mut game = Match::new(12., None).unwrap();
     assert_eq!(game.hit(10.).unwrap(), 10.);

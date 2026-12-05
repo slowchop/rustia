@@ -16,6 +16,9 @@ use std::{
     sync::Arc,
 };
 
+mod live;
+pub use live::{LiveAotMount, LiveApply};
+
 /// Immutable accepted source and its per-mount, per-module revision.
 #[derive(Clone, Debug)]
 pub struct AotEdit(Arc<Revision>);
@@ -77,6 +80,29 @@ impl AotBundle {
         let program = program.with_packaged_module(&identity);
         Ok(program.with_source_name(Some(identity)))
     }
+    fn permits_packaged_target(&self, parent: &AotModule, key: &str) -> bool {
+        parent.imports.iter().any(|import| import.target == key)
+            || self.declared.binary_search(&key).is_ok()
+    }
+
+    fn resolve_packaged_import(
+        &self,
+        parent: &AotModule,
+        request: &str,
+    ) -> Option<&'static AotModule> {
+        parent
+            .imports
+            .iter()
+            .find(|import| import.request == request)
+            .and_then(|import| self.module(import.target))
+            .or_else(|| {
+                let key = resolve_relative_module(parent.path, request).ok()?;
+                self.permits_packaged_target(parent, &key)
+                    .then(|| self.module(&key))
+                    .flatten()
+            })
+    }
+
     pub(crate) fn resolver(&'static self, fallback: Option<ModuleResolver>) -> ModuleResolver {
         let prefix = self.prefix();
         let deterministic = fallback.as_ref().is_none_or(ModuleResolver::deterministic);
@@ -86,22 +112,7 @@ impl AotBundle {
                     .and_then(|s| s.strip_prefix(&prefix))
                     .and_then(|p| self.module(p))
                 {
-                    if let Some(module) = parent
-                        .imports
-                        .iter()
-                        .find(|import| import.request == request)
-                        .and_then(|import| self.module(import.target))
-                        .or_else(|| {
-                            let key = resolve_relative_module(parent.path, request).ok()?;
-                            let allowed = parent.imports.iter().any(|import| import.target == key)
-                                || self.declared.binary_search(&key.as_str()).is_ok();
-                            if allowed {
-                                self.module(&key)
-                            } else {
-                                None
-                            }
-                        })
-                    {
+                    if let Some(module) = self.resolve_packaged_import(parent, request) {
                         let program = self
                             .named_program(module)
                             .map_err(|error| module_error(error.to_string()))?;

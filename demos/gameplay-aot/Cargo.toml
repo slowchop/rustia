@@ -101,3 +101,8 @@ tempfile = { version = "3", optional = true }
 
 [build-dependencies]
 rustia-build = { path = "../../crates/rustia-build" }
+
+[package.metadata.rustia.bundles.live_edit]
+root = "live-edit"
+entry = "combat.luau"
+moddable = ["damage.luau"]
