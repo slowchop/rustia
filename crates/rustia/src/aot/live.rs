@@ -9,7 +9,7 @@ use rustia_compiler::{
     CompileOptions,
 };
 use rustia_parser::parse_source_bytes;
-use rustia_vm::{ModuleResolver, Program, ResolvedModule};
+use rustia_vm::{vm::AotCallback, ModuleResolver, Program, ResolvedModule};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::path::Path;
 use std::{
@@ -26,9 +26,49 @@ use mod_dir::ModDirectory;
 type Sources = BTreeMap<&'static str, Arc<[u8]>>;
 
 struct LiveRevision {
+    token: Arc<()>,
     sources: Sources,
     programs: BTreeMap<&'static str, Program>,
     program_bytes: usize,
+}
+
+/// The exact published input for compiling one edited module.
+#[derive(Clone, Debug)]
+pub struct LiveAotEdit {
+    token: Arc<()>,
+    path: &'static str,
+    source: Arc<[u8]>,
+}
+
+impl LiveAotEdit {
+    /// Editable module path relative to the bundle root.
+    pub fn path(&self) -> &'static str {
+        self.path
+    }
+
+    /// The same frozen bytes that produced the active bytecode.
+    pub fn source(&self) -> &[u8] {
+        &self.source
+    }
+
+    /// Share the published source allocation with a background worker.
+    pub fn shared_source(&self) -> Arc<[u8]> {
+        Arc::clone(&self.source)
+    }
+}
+
+/// Outcome of offering a trusted scalar callback to a live mount.
+#[derive(Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum LiveActivation {
+    /// The active helper will use the callback when VM policy admits it.
+    Activated,
+    /// The supplied edit does not belong to the active revision of this mount.
+    Stale,
+    /// Guest code has yet to complete the module's first require. Retry later.
+    Unloaded,
+    /// The original bytecode or an already installed callback takes precedence.
+    Ineligible,
 }
 
 /// Result of applying staged edits at an idle point.
@@ -59,6 +99,8 @@ pub struct LiveAotMount {
     bundle: &'static AotBundle,
     active: Function,
     active_revision: Option<Arc<LiveRevision>>,
+    active_cohort: Option<u32>,
+    promoted: BTreeSet<&'static str>,
     retained: Vec<Weak<LiveRevision>>,
     retention_limit: usize,
     pending: BTreeMap<&'static str, Option<Arc<[u8]>>>,
@@ -81,6 +123,8 @@ impl AotBundle {
             bundle: self,
             active: stock.entry().clone(),
             active_revision: None,
+            active_cohort: None,
+            promoted: BTreeSet::new(),
             retained: Vec::new(),
             retention_limit: 8 * 1024 * 1024,
             pending: BTreeMap::new(),
@@ -96,6 +140,60 @@ impl LiveAotMount {
     /// Current entry for a fresh action. A cloned function retains this revision.
     pub fn entry(&self) -> &Function {
         &self.active
+    }
+
+    /// Get the compiler input for a currently edited module.
+    pub fn accepted_edit(&self, path: &str) -> Option<LiveAotEdit> {
+        let revision = self.active_revision.as_ref()?;
+        let (&path, source) = revision.sources.get_key_value(path)?;
+        Some(LiveAotEdit {
+            token: Arc::clone(&revision.token),
+            path,
+            source: Arc::clone(source),
+        })
+    }
+
+    /// Offer trusted scalar code compiled from this exact edit.
+    ///
+    /// The callback must implement the arithmetic of the frozen source. Rustia
+    /// validates the revision and VM admission, and keeps existing quota and
+    /// interpreter fallback rules. The callback may retain an executable owner.
+    pub fn activate_scalar(
+        &mut self,
+        lua: &mut Rustia,
+        edit: &LiveAotEdit,
+        call: impl Fn(f64) -> f64 + Send + Sync + 'static,
+    ) -> Result<LiveActivation> {
+        let vm = lua.vm_mut();
+        self.active.as_value().raw(vm, "live mount entry")?;
+        vm.ensure_idle_capture_edit().map_err(Error::from_engine)?;
+        if !self
+            .active_revision
+            .as_ref()
+            .is_some_and(|view| Arc::ptr_eq(&view.token, &edit.token))
+        {
+            return Ok(LiveActivation::Stale);
+        }
+        if self.promoted.contains(edit.path) {
+            return Ok(LiveActivation::Ineligible);
+        }
+        let cohort = self.active_cohort.expect("a published edit owns a cohort");
+        let identity = format!("{}{}", self.bundle.prefix(), edit.path);
+        let Some(root) = vm
+            .retain_aot_import(cohort, &identity)
+            .map_err(Error::from_engine)?
+        else {
+            return Ok(LiveActivation::Unloaded);
+        };
+        if vm
+            .attach_aot_call(&root, AotCallback::Scalar(Arc::new(call)))
+            .map_err(Error::from_engine)?
+        {
+            self.promoted.insert(edit.path);
+            Ok(LiveActivation::Activated)
+        } else {
+            Ok(LiveActivation::Ineligible)
+        }
     }
 
     /// Set the mount's logical retention limit in bytes. The default is 8 MiB.
@@ -380,6 +478,7 @@ impl LiveAotMount {
             None => bundle.named_program(bundle.entry_module()?)?,
         };
         let candidate = Arc::new(LiveRevision {
+            token: Arc::new(()),
             sources,
             programs,
             program_bytes,
@@ -410,7 +509,7 @@ impl LiveAotMount {
             true,
         );
 
-        let active = transaction(vm, |vm| {
+        let (active, cohort) = transaction(vm, |vm| {
             let cohort = vm
                 .create_module_cohort_with_resolver(resolver)
                 .map_err(Error::from_engine)?;
@@ -421,12 +520,14 @@ impl LiveAotMount {
                 .run_installation_with_environment(&entry, env, cohort)
                 .map_err(Error::from_engine)?;
             let root = vm.retain_value(value).map_err(Error::from_engine)?;
-            Ok(Function::new(root, vm.decision_epoch()))
+            Ok((Function::new(root, vm.decision_epoch()), cohort))
         })?;
 
         self.active = active;
         self.retained.push(Arc::downgrade(&candidate));
         self.active_revision = Some(candidate);
+        self.active_cohort = Some(cohort);
+        self.promoted.clear();
         self.revision = revision;
         self.discard();
         Ok(LiveApply::Applied(revision))

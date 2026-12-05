@@ -12,7 +12,7 @@ and evidence. When an older status statement disagrees, this file wins.
 
 Rustia is a from-scratch Rust interpreter for pinned standalone **Luau 0.709**.
 The experimental interpreter became public on 20 November 2026 under MIT OR Apache-2.0.
-The workspace on `main` remains at **`0.0.1`** with **all 9 blocked by publish=false**.
+The workspace remains at **`0.0.1`** with **all 10 blocked by publish=false**.
 The **0.2.0 interpreter preview** shipped on 28 November 2026
 as six crates.io packages and a [GitHub prerelease](https://github.com/slowchop/rustia/releases/tag/v0.2.0).
 The tag and all six archives identify

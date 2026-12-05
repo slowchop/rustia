@@ -6,6 +6,8 @@
 
 ## Interface
 
+- [Desktop player JIT](rustia-player-jit/EGM.md) owns the optional executable scalar backend.
+
 The workspace packages and their boundaries are documented in their package maps.
 
 ## Subdirectories & System Boundaries
