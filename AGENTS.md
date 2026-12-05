@@ -120,8 +120,11 @@ serves them.
    variants named consistently. A name should tell the truth about cost and effects (`get` is cheap; `compile`
    is not).
 
-8. **No unsafe code in the public workspace; invariants are documented and asserted.** Production crates and
-   the benchmark harness inherit `unsafe_code = "forbid"`. Experimental spikes or standalone FFI demos may use
+8. **Keep unsafe code inside the reviewed native adapter.** Production crates and
+   the benchmark harness inherit `unsafe_code = "forbid"`, with one exception for the
+   desktop generated-code adapter in `crates/rustia-player-jit/src/scalar.rs`. Its
+   safe interface owns finalized memory through the last callable reference. Changes
+   to that boundary require independent safety review. Experimental spikes or standalone FFI demos may use
    `unsafe` only with an explicit local reason and `SAFETY:` comments. Use `debug_assert!` for cheap invariants.
    `DeterministicSim` is a strict subset of `ReproducibleStandard` — a test asserts anything that runs under
    the former produces identical results under the latter. `live()` deliberately adds nondeterministic

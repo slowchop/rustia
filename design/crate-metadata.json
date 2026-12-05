@@ -11,9 +11,9 @@
     "publish": false
   },
   "summary": {
-    "package_count": 9,
+    "package_count": 10,
     "workspace_version": "0.0.1",
-    "publish_false_count": 9,
+    "publish_false_count": 10,
     "all_readmes_exist": true,
     "internal_dependency_versions_explicit": true
   },
@@ -71,6 +71,38 @@
       "internal_dependencies": [
         {
           "name": "rustia-lexer",
+          "requirement": "^0.0.1",
+          "optional": false
+        }
+      ]
+    },
+    {
+      "name": "rustia-player-jit",
+      "version": "0.0.1",
+      "manifest": "crates/rustia-player-jit/Cargo.toml",
+      "publish": false,
+      "edition": "2021",
+      "rust_version": "1.95",
+      "license": "MIT OR Apache-2.0",
+      "description": "Optional desktop native code generation for Rustia live edits",
+      "readme": "README.md",
+      "repository": "https://github.com/slowchop/rustia",
+      "homepage": "https://github.com/slowchop/rustia",
+      "keywords": [
+        "luau",
+        "scripting",
+        "deterministic",
+        "wasm",
+        "embedding"
+      ],
+      "categories": [
+        "compilers",
+        "game-development",
+        "wasm"
+      ],
+      "internal_dependencies": [
+        {
+          "name": "rustia-parser",
           "requirement": "^0.0.1",
           "optional": false
         }

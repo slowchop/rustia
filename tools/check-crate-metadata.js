@@ -12,6 +12,7 @@ const checkOnly = process.argv.includes("--check");
 const expectedPackages = [
   "rustia-lexer",
   "rustia-parser",
+  "rustia-player-jit",
   "rustia-vm",
   "rustia-compiler",
   "rustia-build",

@@ -8,6 +8,7 @@ members = [
     "crates/rustia-conformance",
     "crates/rustia-lexer",
     "crates/rustia-parser",
+    "crates/rustia-player-jit",
     "crates/rustia-vm",
 ]
 resolver = "2"

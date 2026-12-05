@@ -3,10 +3,10 @@
   "source": "cargo metadata --no-deps plus design/package-files.json",
   "command": "node tools/check-publishability.js",
   "summary": {
-    "package_count": 9,
-    "public_rustia_crate_count": 8,
-    "publish_false_count": 9,
-    "blocked_count": 9,
+    "package_count": 10,
+    "public_rustia_crate_count": 9,
+    "publish_false_count": 10,
+    "blocked_count": 10,
     "first_publish_candidates_after_policy_flip": [
       "rustia-lexer",
       "rustia-vm"
@@ -14,6 +14,7 @@
     "public_crate_publish_order": [
       "rustia-lexer",
       "rustia-parser",
+      "rustia-player-jit",
       "rustia-vm",
       "rustia-compiler",
       "rustia",
@@ -69,6 +70,35 @@
         {
           "code": "internal_dependencies_unpublished",
           "detail": "Requires published or removed internal crates first: rustia-lexer."
+        }
+      ]
+    },
+    {
+      "name": "rustia-player-jit",
+      "version": "0.0.1",
+      "manifest": "crates/rustia-player-jit/Cargo.toml",
+      "publish": false,
+      "role": "public-rustia-crate",
+      "package_file_audit": {
+        "file_count": 11,
+        "forbidden_path_violations": 0
+      },
+      "internal_dependencies": [
+        {
+          "name": "rustia-parser",
+          "requirement": "^0.0.1",
+          "optional": false
+        }
+      ],
+      "status": "blocked",
+      "blockers": [
+        {
+          "code": "publish_false",
+          "detail": "The workspace intentionally keeps this crate private with publish = false."
+        },
+        {
+          "code": "internal_dependencies_unpublished",
+          "detail": "Requires published or removed internal crates first: rustia-parser."
         }
       ]
     },
