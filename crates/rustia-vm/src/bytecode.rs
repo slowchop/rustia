@@ -679,6 +679,13 @@ impl Program {
         Arc::as_ptr(&self.constants).cast()
     }
 
+    /// Reserved storage estimate for an independently retained reload program.
+    #[cfg(feature = "aot")]
+    #[doc(hidden)]
+    pub fn reload_reserved_program_bytes(&self) -> usize {
+        self.memory_usage(true).1
+    }
+
     pub(crate) fn memory_usage(&self, include_shared_constants: bool) -> (usize, usize) {
         let mut live = size_of::<Self>();
         let mut reserved = size_of::<Self>();

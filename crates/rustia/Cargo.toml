@@ -18,7 +18,7 @@ publish.workspace = true
 default = ["platform-adapters"]
 platform-adapters = ["dep:getrandom", "dep:js-sys", "dep:wasm-bindgen", "getrandom/wasm_js"]
 send = ["rustia-vm/send"]
-aot = ["dep:libc", "rustia-vm/aot", "rustia-vm/bundled-program"]
+aot = ["dep:libc", "dep:rustix", "rustia-vm/aot", "rustia-vm/bundled-program"]
 aot-evidence = ["aot", "rustia-vm/aot-evidence"]
 
 [dependencies]
@@ -32,6 +32,7 @@ serde_path_to_error.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", optional = true }
+rustix = { version = "1.1", features = ["fs"], optional = true }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 js-sys = { version = "0.3", optional = true }

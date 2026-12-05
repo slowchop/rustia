@@ -269,3 +269,436 @@ fn stacked_registries_route_computed_requests_only_for_their_own_referrers() {
         );
     }
 }
+
+#[test]
+fn retained_swing_resolves_its_own_module_view_after_resume() -> Result<()> {
+    let mut vm = Rustia::from_settings(
+        crate::Profile::ReproducibleStandard,
+        VmSettings {
+            module_resolver: Some(ModuleResolver::new(
+                |_, _| panic!("the default resolver cannot serve an isolated view"),
+                true,
+            )),
+            ..Default::default()
+        },
+    );
+    vm.exec("require = function() error('shadowed require ran') end")?;
+    let swing = rustia_compiler::compile(
+        &parse_source(
+            r#"
+            local combat = require("combat")
+            return function(pause)
+                return coroutine.wrap(function()
+                    if pause then coroutine.yield(0) end
+                    assert(require("damage") == combat)
+                    return combat()
+                end)
+            end
+            "#,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let combat =
+        rustia_compiler::compile(&parse_source(r#"return require("damage")"#).unwrap()).unwrap();
+
+    let install = |lua: &mut Rustia, damage: &str| -> Result<Function> {
+        let damage = rustia_compiler::compile(&parse_source(damage).unwrap()).unwrap();
+        let combat = combat.clone();
+        let resolver = ModuleResolver::new(
+            move |requested, _| match requested {
+                "combat" => Ok(ResolvedModule::new("combat", combat.clone())),
+                "damage" => Ok(ResolvedModule::new("damage", damage.clone())),
+                _ => Err(module_error(format!("unknown module {requested}"))),
+            },
+            true,
+        );
+        let vm = lua.vm_mut();
+        transaction(vm, |vm| {
+            let cohort = vm
+                .create_module_cohort_with_resolver(resolver)
+                .map_err(Error::from_engine)?;
+            let env = vm
+                .create_reload_module_environment()
+                .map_err(Error::from_engine)?;
+            let raw = vm
+                .run_installation_with_environment(&swing, env, cohort)
+                .map_err(Error::from_engine)?;
+            let retained = vm.retain_value(raw).map_err(Error::from_engine)?;
+            Ok(Function::new(retained, vm.decision_epoch()))
+        })
+    };
+
+    let old = install(&mut vm, "return function() return 10 end")?;
+    let pause = vm.load("return true").eval_live()?;
+    let sleeper = Function::from_value(old.call_values(&mut vm, &[pause])?.remove(0));
+    assert_eq!(sleeper.call::<_, i32>(&mut vm, ())?, 0);
+    let fresh = install(&mut vm, "return function() return 20 end")?;
+    drop(old);
+    vm.exec("collectgarbage('collect')")?;
+    assert_eq!(
+        Function::from_value(fresh.call_values(&mut vm, &[])?.remove(0))
+            .call::<_, i32>(&mut vm, ())?,
+        20
+    );
+    assert_eq!(sleeper.call::<_, i32>(&mut vm, ())?, 10);
+    Ok(())
+}
+
+const LIVE_COMBAT: &str = r#"
+local damage = require("./damage")
+return function(pause)
+    return coroutine.wrap(function()
+        if pause then coroutine.yield(0) end
+        assert(require("./damage") == damage)
+        local amount = damage()
+        hit(amount)
+        return amount
+    end)
+end
+"#;
+
+fn live_fixture(effectful: bool) -> &'static AotBundle {
+    static PURE: OnceLock<AotBundle> = OnceLock::new();
+    static EFFECTFUL: OnceLock<AotBundle> = OnceLock::new();
+    (if effectful { &EFFECTFUL } else { &PURE }).get_or_init(|| {
+        let mut damage = module(
+            "damage.luau",
+            "return function() return 10 end",
+            AotNative::Bytecode,
+            &[],
+        )
+        .with_reload_initializer_shape(&[]);
+        damage.moddable = true;
+        let combat_source = if effectful {
+            format!("register_listener()\n{LIVE_COMBAT}")
+        } else {
+            LIVE_COMBAT.to_owned()
+        };
+        let mut combat = module(
+            "combat.luau",
+            &combat_source,
+            AotNative::Bytecode,
+            &[AotImport {
+                request: "./damage",
+                target: "damage.luau",
+                alias: None,
+            }],
+        );
+        if !effectful {
+            combat = combat.with_reload_initializer_shape(&["damage.luau"]);
+        }
+        AotBundle::from_generated("combat.luau", [0; 32], [0; 32], vec![combat, damage].leak())
+    })
+}
+
+fn live_attack(vm: &mut Rustia, entry: &Function, pause: bool) -> Result<Function> {
+    let arguments = if pause {
+        vec![vm.load("return true").eval_live()?]
+    } else {
+        vec![]
+    };
+    Ok(Function::from_value(
+        entry.call_values(vm, &arguments)?.remove(0),
+    ))
+}
+
+#[test]
+fn live_mount_applies_helper_only_edit_without_replaying_listener() -> Result<()> {
+    use crate::RustiaBuilder;
+    use std::sync::Mutex;
+
+    for old_first in [false, true] {
+        let bundle = live_fixture(false);
+        let make = || {
+            let events = Arc::new(Mutex::new((0, Vec::new())));
+            let registrations = Arc::clone(&events);
+            let listener = Arc::clone(&events);
+            let mut vm = RustiaBuilder::standard().aot_bundle(bundle).build()?;
+            vm.add_effect_fn("register_listener", move || {
+                registrations.lock().unwrap().0 += 1
+            })?;
+            vm.add_effect_fn("hit", move |amount: i32| {
+                let mut listener = listener.lock().unwrap();
+                for _ in 0..listener.0 {
+                    listener.1.push(amount);
+                }
+            })?;
+            vm.exec("register_listener()")?;
+            Ok::<_, Error>((vm, events))
+        };
+        let (mut edited, edited_events) = make()?;
+        let (mut stock, stock_events) = make()?;
+        let stock_mount = bundle.mount_live(&mut stock)?;
+        let mut mount = bundle.mount_live(&mut edited)?;
+        let original = mount.entry().clone();
+        let sleeper = live_attack(&mut edited, mount.entry(), true)?;
+        assert_eq!(sleeper.call::<_, i32>(&mut edited, ())?, 0);
+
+        mount.stage("damage.luau", Some(b"return function("))?;
+        assert!(mount.apply(&mut edited).is_err());
+        mount.stage("damage.luau", Some(b"return function() return 20 end"))?;
+        assert!(mount.apply(&mut stock).is_err());
+        assert_eq!(mount.apply(&mut edited)?, crate::LiveApply::Applied(1));
+
+        let fresh = live_attack(&mut edited, mount.entry(), false)?;
+        let order = if old_first {
+            [(&sleeper, 10), (&fresh, 20)]
+        } else {
+            [(&fresh, 20), (&sleeper, 10)]
+        };
+        for (attack, amount) in order {
+            assert_eq!(attack.call::<_, i32>(&mut edited, ())?, amount);
+        }
+        let stock_attack = live_attack(&mut stock, stock_mount.entry(), false)?;
+        assert_eq!(stock_attack.call::<_, i32>(&mut stock, ())?, 10);
+        let effects = edited_events.lock().unwrap();
+        assert_eq!(effects.0, 1);
+        assert_eq!(effects.1.as_slice(), &order.map(|(_, amount)| amount));
+        assert_eq!(effects.1.iter().sum::<i32>(), 30);
+        let stock = stock_events.lock().unwrap();
+        assert_eq!(stock.0, 1);
+        assert_eq!(stock.1, [10]);
+        drop(stock);
+        drop(effects);
+        mount.stage("damage.luau", None)?;
+        assert_eq!(mount.apply(&mut edited)?, crate::LiveApply::Applied(2));
+        assert_eq!(mount.apply(&mut edited)?, crate::LiveApply::Unchanged);
+        let restored = live_attack(&mut edited, mount.entry(), false)?;
+        assert_eq!(restored.call::<_, i32>(&mut edited, ())?, 10);
+        let globals = edited.globals()?;
+        globals.set_live(&mut edited, "original", &original.as_value())?;
+        globals.set_live(&mut edited, "restored", &mount.entry().as_value())?;
+        assert!(edited.eval::<bool>("return original ~= restored")?);
+    }
+    Ok(())
+}
+
+#[test]
+fn live_mount_leaves_effectful_importer_on_stock_revision() -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let bundle = live_fixture(true);
+    let mut vm = crate::RustiaBuilder::standard()
+        .aot_bundle(bundle)
+        .build()?;
+    let registrations = Arc::new(AtomicUsize::new(0));
+    let registered = Arc::clone(&registrations);
+    vm.add_effect_fn("register_listener", move || {
+        registered.fetch_add(1, Ordering::Relaxed);
+    })?;
+    vm.add_effect_fn("hit", |_: i32| ())?;
+    let mut mount = bundle.mount_live(&mut vm)?;
+    assert_eq!(registrations.load(Ordering::Relaxed), 1);
+    mount.stage("damage.luau", Some(b"return function() return 20 end"))?;
+    assert_eq!(
+        mount.apply(&mut vm)?,
+        crate::LiveApply::FreshInstanceRequired {
+            module: "combat.luau"
+        }
+    );
+    let attack = live_attack(&mut vm, mount.entry(), false)?;
+    assert_eq!(attack.call::<_, i32>(&mut vm, ())?, 10);
+    assert_eq!(registrations.load(Ordering::Relaxed), 1);
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn live_mount_rescans_granted_roots_in_priority_order() -> Result<()> {
+    use std::os::unix::fs::symlink;
+
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let scratch = Scratch(
+        std::env::temp_dir().join(format!("rustia-live-roots-{}-{stamp}", std::process::id())),
+    );
+    let player = scratch.0.join("player");
+    let community = scratch.0.join("community");
+    fs::create_dir_all(&player).unwrap();
+    fs::create_dir(&community).unwrap();
+    let player_damage = player.join("damage.luau");
+    let community_damage = community.join("damage.luau");
+    let write = |path: &Path, amount: i32| {
+        fs::write(path, format!("return function() return {amount} end")).unwrap();
+    };
+    write(&player_damage, 20);
+    write(&community_damage, 15);
+
+    let bundle = live_fixture(false);
+    let make = || {
+        let mut vm = crate::RustiaBuilder::standard()
+            .aot_bundle(bundle)
+            .build()?;
+        vm.add_effect_fn("hit", |_: i32| ())?;
+        let mount = bundle.mount_live(&mut vm)?;
+        Ok::<_, Error>((vm, mount))
+    };
+    let hit = |vm: &mut Rustia, mount: &crate::LiveAotMount| -> Result<i32> {
+        live_attack(vm, mount.entry(), false)?.call(vm, ())
+    };
+    let (mut a_vm, mut a) = make()?;
+    let (mut b_vm, mut b) = make()?;
+    a.add_mod_directory(&player, &["damage.luau"])?;
+    a.add_mod_directory(&community, &["damage.luau"])?;
+    b.add_mod_directory(&player, &[])?;
+    b.add_mod_directory(&community, &["damage.luau"])?;
+    for (vm, mount, amount) in [(&mut a_vm, &mut a, 20), (&mut b_vm, &mut b, 15)] {
+        mount.stage_mod_files()?;
+        assert_eq!(mount.apply(vm)?, crate::LiveApply::Applied(1));
+        assert_eq!(hit(vm, mount)?, amount);
+    }
+
+    write(&community_damage, 16);
+    a.set_retention_limit(a.retained_override_bytes());
+    a.stage_mod_files()?;
+    assert_eq!(a.apply(&mut a_vm)?, crate::LiveApply::Unchanged);
+    b.stage_mod_files()?;
+    assert_eq!(b.apply(&mut b_vm)?, crate::LiveApply::Applied(2));
+    assert_eq!(hit(&mut b_vm, &b)?, 16);
+
+    fs::remove_file(&player_damage).unwrap();
+    a.set_retention_limit(8 * 1024 * 1024);
+    a.stage_mod_files()?;
+    assert_eq!(a.apply(&mut a_vm)?, crate::LiveApply::Applied(2));
+    assert_eq!(hit(&mut a_vm, &a)?, 16);
+
+    symlink(&community_damage, &player_damage).unwrap();
+    assert!(a.stage_mod_files().is_err());
+    assert!(a.apply(&mut a_vm).is_err());
+    assert_eq!(hit(&mut a_vm, &a)?, 16);
+    fs::remove_file(&player_damage).unwrap();
+    fs::write(&player_damage, "return function(").unwrap();
+    a.stage_mod_files()?;
+    assert!(a.apply(&mut a_vm).is_err());
+    assert_eq!(hit(&mut a_vm, &a)?, 16);
+
+    fs::write(&player_damage, vec![b' '; AotMount::MAX_OVERRIDE_BYTES + 1]).unwrap();
+    assert!(a.stage_mod_files().is_err());
+    assert!(a.apply(&mut a_vm).is_err());
+    fs::remove_file(&player_damage).unwrap();
+    a.stage_mod_files()?;
+    assert_eq!(a.apply(&mut a_vm)?, crate::LiveApply::Unchanged);
+    assert_eq!(hit(&mut a_vm, &a)?, 16);
+    Ok(())
+}
+
+#[test]
+fn live_mount_defers_with_an_old_revision_and_retries_after_collection() -> Result<()> {
+    let bundle = live_fixture(false);
+    let mut vm = crate::RustiaBuilder::standard()
+        .aot_bundle(bundle)
+        .build()?;
+    vm.add_effect_fn("hit", |_: i32| ())?;
+    let mut mount = bundle.mount_live(&mut vm)?;
+    const FIRST: &[u8] = b"return function() return 20 end";
+    const SECOND: &[u8] = b"return function() return 30 end";
+    const THIRD: &[u8] = b"return function() return 40 end";
+
+    mount.stage("damage.luau", Some(FIRST))?;
+    assert_eq!(mount.apply(&mut vm)?, crate::LiveApply::Applied(1));
+    let first = live_attack(&mut vm, mount.entry(), true)?;
+    assert_eq!(first.call::<_, i32>(&mut vm, ())?, 0);
+
+    mount.stage("damage.luau", Some(SECOND))?;
+    assert_eq!(mount.apply(&mut vm)?, crate::LiveApply::Applied(2));
+    vm.vm_mut().collect_garbage();
+    let retained = mount.retained_override_bytes();
+    mount.set_retention_limit(retained + THIRD.len());
+    mount.stage("damage.luau", Some(THIRD))?;
+
+    assert_eq!(mount.apply(&mut vm)?, crate::LiveApply::RetentionDeferred);
+    let current = live_attack(&mut vm, mount.entry(), false)?;
+    assert_eq!(current.call::<_, i32>(&mut vm, ())?, 30);
+    assert_eq!(first.call::<_, i32>(&mut vm, ())?, 20);
+    drop(first);
+    drop(current);
+    vm.vm_mut().collect_garbage();
+
+    assert!(mount.retained_override_bytes() < retained);
+    assert_eq!(mount.apply(&mut vm)?, crate::LiveApply::Applied(3));
+    let fresh = live_attack(&mut vm, mount.entry(), false)?;
+    assert_eq!(fresh.call::<_, i32>(&mut vm, ())?, 40);
+    Ok(())
+}
+
+#[test]
+fn live_mount_links_late_initializer_imports_before_publication() -> Result<()> {
+    let entry = module(
+        "combat.luau",
+        "return function(name) local helper = require(name or './damage'); return helper() end",
+        AotNative::Bytecode,
+        &[AotImport {
+            request: "./damage",
+            target: "damage.luau",
+            alias: None,
+        }],
+    )
+    .with_reload_initializer_shape(&[]);
+    let mut damage = module(
+        "damage.luau",
+        "return function() return 10 end",
+        AotNative::Bytecode,
+        &[],
+    )
+    .with_reload_initializer_shape(&[]);
+    damage.moddable = true;
+    let private = module(
+        "private.luau",
+        "return function() return 99 end",
+        AotNative::Bytecode,
+        &[],
+    )
+    .with_reload_initializer_shape(&[]);
+    let bundled = vec![entry, damage, private].leak();
+    let bundle = Box::leak(Box::new(
+        AotBundle::from_generated("combat.luau", [47; 32], [0; 32], bundled)
+            .with_registry([47; 32], &["damage.luau"]),
+    ));
+    let mut vm = crate::RustiaBuilder::standard()
+        .aot_bundle(bundle)
+        .build()?;
+    let mut mount = bundle.mount_live(&mut vm)?;
+    for (source, diagnostic) in [
+        (
+            "local fail = require('./missing'); return function() end",
+            "cannot import",
+        ),
+        (
+            "local fail = require('./damage'); return function() end",
+            "dependency cycle",
+        ),
+    ] {
+        mount.stage("damage.luau", Some(source.as_bytes()))?;
+        assert!(mount
+            .apply(&mut vm)
+            .unwrap_err()
+            .to_string()
+            .contains(diagnostic));
+        assert_eq!(mount.entry().call::<_, i32>(&mut vm, ())?, 10);
+    }
+    mount.stage("damage.luau", Some(b"return function() return 20 end"))?;
+    assert_eq!(mount.apply(&mut vm)?, crate::LiveApply::Applied(1));
+    assert_eq!(mount.entry().call::<_, i32>(&mut vm, ())?, 20);
+    vm.exec("require = nil")?;
+    mount.stage("damage.luau", Some(b"return function() return 30 end"))?;
+    assert!(mount
+        .apply(&mut vm)
+        .unwrap_err()
+        .to_string()
+        .contains("original global require"));
+    let inaccessible = mount
+        .entry()
+        .call::<_, i32>(&mut vm, "./private")
+        .unwrap_err();
+    assert!(inaccessible.to_string().contains("unknown bundle import"));
+    Ok(())
+}
