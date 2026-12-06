@@ -31,6 +31,6 @@ cp demos/gameplay-aot/browser-player/{corpus.html,corpus.mjs,corpus-worker.mjs} 
 cp -R conformance "$BROWSER_OUTPUT/"
 ```
 
-Serve the staged directory and open `corpus.html`. The worker loads one pinned fixture at a time and installs browser-generated Wasm for its initializer, prototypes and prelude. The shared oracle compares frozen bytecode, observable results, error locations, instruction counts, collection counts and runtime entry across tiers. The receipt lists passes, expected frontend rejections and individual failures. A worker exception or timeout counts as a failure and the next case gets a fresh worker.
+Serve the staged directory and open `corpus.html`. The build records a SHA-256 digest for each pinned fixture. The runner checks that deliberately altered bytes are rejected, then the worker loads one pinned fixture at a time and installs browser-generated Wasm for its initializer, prototypes and prelude. The shared oracle compares frozen bytecode, observable results, error locations, instruction counts, collection counts and runtime entry across tiers. The receipt lists passes, expected frontend rejections and individual failures. A worker exception or timeout counts as a failure and the next case gets a fresh worker.
 
 Use `?mode=reachability-exact` for the second frontend mode or `?case=upstream.luau-0-709.basic` for one fixture. The optional driver compiles fixture bodies synchronously inside its test worker. The gameplay demo uses its separate asynchronous edit worker.

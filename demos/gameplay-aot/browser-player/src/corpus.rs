@@ -1,5 +1,6 @@
 //! Browser host for the strict, pinned differential oracle.
 use super::{bind_corpus_body, wasm, CompiledBody, Step};
+use rustia_compiler::source_bundle::ContentDigest;
 use rustia_conformance::compiled_corpus::run_runtime_corpus_with_sources;
 use rustia_vm::{
     vm::generated::{RuntimeGeneratedBody, RuntimeStep},
@@ -11,6 +12,7 @@ use wasm_bindgen::prelude::*;
 const MANIFEST: &str = include_str!("../../../../conformance/MANIFEST.tsv");
 const REFS: &str = include_str!("../../../../conformance/REFS.tsv");
 const PHASES: &str = include_str!("../../../../conformance/compiled-error-phases.tsv");
+const DIGESTS: &str = include_str!(concat!(env!("OUT_DIR"), "/fixture-digests.tsv"));
 
 #[wasm_bindgen]
 pub fn corpus_manifest() -> String {
@@ -24,6 +26,14 @@ pub fn run_corpus_case(
     path: &str,
     bytes: Vec<u8>,
 ) -> Result<String, JsValue> {
+    let digest = ContentDigest::of_bytes(&bytes).to_string();
+    if !DIGESTS
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .any(|(fixture, expected)| fixture == path && expected == digest)
+    {
+        return Err(JsValue::from_str("fixture source digest mismatch"));
+    }
     let mut bytes = Some(bytes);
     let report = run_runtime_corpus_with_sources(
         [MANIFEST, REFS, PHASES],

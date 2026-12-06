@@ -535,6 +535,7 @@ version = "0.0.1"
 dependencies = [
  "rustia",
  "rustia-build",
+ "rustia-compiler",
  "rustia-conformance",
  "rustia-player-jit",
  "rustia-vm",

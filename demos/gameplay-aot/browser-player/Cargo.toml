@@ -12,9 +12,10 @@ publish = false
 crate-type = ["cdylib"]
 
 [features]
-corpus = ["dep:rustia-conformance", "dep:rustia-vm"]
+corpus = ["dep:rustia-conformance", "dep:rustia-compiler", "dep:rustia-vm"]
 
 [dependencies]
+rustia-compiler = { path = "../../../crates/rustia-compiler", optional = true }
 rustia-conformance = { path = "../../../crates/rustia-conformance", features = ["compiled-corpus"], optional = true }
 rustia-vm = { path = "../../../crates/rustia-vm", optional = true }
 rustia = { path = "../../../crates/rustia", default-features = false, features = ["aot-evidence"] }
@@ -22,6 +23,7 @@ rustia-player-jit = { path = "../../../crates/rustia-player-jit" }
 wasm-bindgen = "=0.2.125"
 
 [build-dependencies]
+rustia-compiler = { path = "../../../crates/rustia-compiler", optional = true }
 rustia-build = { path = "../../../crates/rustia-build" }
 
 [package.metadata.rustia.bundles.game]

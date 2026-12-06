@@ -1,4 +1,4 @@
-import init, { corpus_manifest } from "./player.js";
+import init, { corpus_manifest, run_corpus_case } from "./player.js";
 
 const workerUrl = new URL("corpus-worker.mjs", import.meta.url);
 const caseTimeoutMs = 180_000;
@@ -18,6 +18,22 @@ function request(worker, input) {
     });
 }
 
+async function rejectChangedSource(mode, [id, , , , , , path]) {
+    const response = await fetch(new URL(path, import.meta.url));
+    if (!response.ok) throw new Error(`source control returned HTTP ${response.status}`);
+    const original = new Uint8Array(await response.arrayBuffer());
+    const bytes = new Uint8Array(original.length + 1);
+    bytes.set(original);
+    bytes[original.length] = 1;
+    try {
+        run_corpus_case(mode, id, path, bytes);
+    } catch (error) {
+        if (String(error) === "fixture source digest mismatch") return;
+        throw error;
+    }
+    throw new Error("browser corpus accepted altered fixture bytes");
+}
+
 export async function runCorpus(mode, selection) {
     await init();
     const cases = corpus_manifest().split("\n")
@@ -26,7 +42,9 @@ export async function runCorpus(mode, selection) {
         .filter(([id, , , , oracle]) => oracle === "luau-0.709" && (!selection || selection === id));
     if (!cases.length) throw new Error("no pinned fixture matched");
 
-    const receipt = { mode, total: cases.length, passed: 0, frontendRejections: 0, failures: [] };
+    await rejectChangedSource(mode, cases[0]);
+    const receipt = { mode, total: cases.length, passed: 0, frontendRejections: 0, failures: [],
+        changedSource: "rejected" };
     let worker;
     try {
         for (const [id, , , , , , path] of cases) {
