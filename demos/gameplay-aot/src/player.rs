@@ -199,7 +199,14 @@ pub(crate) fn run() -> Result<()> {
         let address: std::net::SocketAddr =
             probe.to_str().ok_or("invalid probe address")?.parse()?;
         assert!(address.ip().is_loopback());
-        assert!(std::net::TcpStream::connect_timeout(&address, Duration::from_secs(1)).is_err());
+        let reachable =
+            std::net::TcpStream::connect_timeout(&address, Duration::from_secs(1)).is_ok();
+        if args.next().as_deref() == Some(std::ffi::OsStr::new("--probe-reachable")) {
+            assert!(reachable, "network control could not reach its listener");
+            println!("network probe reachable");
+            return Ok(());
+        }
+        assert!(!reachable, "network probe reached its listener");
         println!("network probe blocked");
     }
     fs::create_dir(&directory)?;
