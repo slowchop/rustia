@@ -2701,7 +2701,10 @@ dependencies = [
  "cranelift-jit 0.135.10",
  "cranelift-module 0.135.10",
  "region",
+ "rustia",
+ "rustia-compiler",
  "rustia-parser",
+ "rustia-vm",
 ]
 
 [[package]]

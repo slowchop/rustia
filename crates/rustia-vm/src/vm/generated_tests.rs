@@ -118,6 +118,67 @@ fn store(frame: &mut GeneratedFrame<'_, '_>, mut pc: usize) -> Result<GeneratedE
 }
 
 #[test]
+fn runtime_generated_body_follows_prototype_lifetime_and_execution_policy() {
+    let program = Program::with_functions(
+        Function::new(
+            vec![
+                Instruction::with_aux(Opcode::LoadFunction, 0, 0, 0, 0),
+                Instruction::new(Opcode::Return, 0, 1, 0),
+            ],
+            1,
+        ),
+        vec![Constant::String(b"effect".to_vec()), Constant::Number(42.)],
+        vec![Function::new(
+            vec![
+                Instruction::new(Opcode::LoadConst, 0, 0, 1),
+                Instruction::with_aux(Opcode::SetGlobal, 0, 0, 0, 0),
+                Instruction::new(Opcode::Return, 0, 0, 0),
+            ],
+            1,
+        )],
+    );
+    let mut vm = Vm::new(Profile::ReproducibleStandard);
+    let closure = vm.run(&program).unwrap();
+    let root = vm.retain_value(closure).unwrap();
+    let entries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let lifetime = Arc::downgrade(&entries);
+    let counter = entries.clone();
+    assert!(vm
+        .attach_runtime_generated(
+            &root,
+            Arc::new(move |frame, pc| {
+                counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                store(frame, pc)
+            }),
+        )
+        .unwrap());
+    assert!(!vm.attach_runtime_generated(&root, Arc::new(store)).unwrap());
+
+    vm.start_aot_evidence(AotExecutionMode::InterpreterOnly);
+    vm.call_retained_function(closure, &[]).unwrap();
+    assert_eq!(entries.load(std::sync::atomic::Ordering::Relaxed), 0);
+    vm.take_aot_evidence().unwrap();
+
+    vm.start_aot_evidence(AotExecutionMode::Enabled);
+    vm.call_retained_function(closure, &[]).unwrap();
+    assert_eq!(entries.load(std::sync::atomic::Ordering::Relaxed), 1);
+    let report = vm.take_aot_evidence().unwrap();
+    let counts = report.bodies().values().next().unwrap();
+    assert_eq!((counts.generated, counts.interpreted), (1, 0));
+    assert_eq!(
+        vm.get_global_value("effect").unwrap().as_number(),
+        Some(42.)
+    );
+
+    drop(entries);
+    vm.collect_garbage();
+    assert!(lifetime.upgrade().is_some());
+    drop(root);
+    vm.collect_garbage();
+    assert!(lifetime.upgrade().is_none());
+}
+
+#[test]
 fn generated_quota_stop_matches_interpreter_before_effect_and_inside_fold() {
     let program = Program::new(
         Function::new(

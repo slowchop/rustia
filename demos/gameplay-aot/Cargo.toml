@@ -27,6 +27,11 @@ root = "scripts"
 entry = "combat.luau"
 moddable = ["damage.luau"]
 
+[package.metadata.rustia.bundles.live_effects]
+root = "live-effects"
+entry = "entry.luau"
+moddable = ["combat/attack.luau"]
+
 [package.metadata.rustia.bundles.counter]
 root = "counter"
 entry = "score.luau"
