@@ -26,6 +26,8 @@ The [compiled-call backend](compiled_call.rs) emits a self-contained arithmetic 
 
 ## Invariants
 
+The bytecode compiler iterates nested `do`, `while`, and statement `if` scopes. Each body restores its lexical registers on exit. The enclosing statement keeps its source span through jump completion and branch changes.
+
 Falling off a source chunk emits a zero-count `Return`, the same implicit result count as a nested function. The embedded runtime can observe this count when calling a loaded chunk.
 
 [aot_inventory.rs](aot_inventory.rs) enumerates the initializer and every nested prototype in final bytecode order for build and conformance reports. A body's index and instruction PCs refer to the supplied compilation mode.

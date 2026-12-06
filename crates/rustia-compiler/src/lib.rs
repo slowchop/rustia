@@ -283,6 +283,27 @@ struct Compiler {
     scope_register_starts: Vec<u16>,
 }
 
+struct BlockScope {
+    locals: BTreeMap<String, Binding>,
+    fastcall_candidate_names: BTreeSet<String>,
+    next_register: u16,
+}
+
+struct PendingBlock<'a> {
+    parent: std::slice::Iter<'a, Stmt>,
+    parent_span: Option<Span>,
+    span: Span,
+    scope: BlockScope,
+    exit: BlockExit<'a>,
+}
+
+enum BlockExit<'a> {
+    Do,
+    While { start: usize, leave: usize },
+    IfThen { otherwise: &'a [Stmt], leave: usize },
+    IfElse { leave: usize },
+}
+
 impl Compiler {
     fn new(options: CompileOptions) -> Self {
         Self::with_capture_hints(options, Vec::new())
@@ -367,25 +388,145 @@ impl Compiler {
     }
 
     fn compile_block(&mut self, statements: &[Stmt]) -> Result<()> {
-        for statement in statements {
-            self.compile_statement(statement)?;
+        let diagnostic_span = self.diagnostic_span;
+        let result = self.compile_block_statements(statements);
+        self.diagnostic_span = diagnostic_span;
+        result
+    }
+
+    fn compile_block_statements(&mut self, statements: &[Stmt]) -> Result<()> {
+        let mut statements = statements.iter();
+        let mut pending: Vec<PendingBlock<'_>> = Vec::new();
+        loop {
+            if let Some(statement) = statements.next() {
+                let (body, exit, parent_span, span) = match statement {
+                    Stmt::Do { body, span } => {
+                        let parent_span = self.begin_block_statement(*span);
+                        (body, BlockExit::Do, parent_span, *span)
+                    }
+                    Stmt::While {
+                        condition,
+                        body,
+                        span,
+                    } => {
+                        let parent_span = self.begin_block_statement(*span);
+                        let start = self.code.len();
+                        let leave = self.emit_block_condition(condition)?;
+                        self.loop_breaks.push(Vec::new());
+                        self.loop_continues.push(Vec::new());
+                        self.loop_scope_depths
+                            .push(self.scope_register_starts.len());
+                        (body, BlockExit::While { start, leave }, parent_span, *span)
+                    }
+                    Stmt::If {
+                        condition,
+                        then_body,
+                        else_body,
+                        span,
+                    } => {
+                        let parent_span = self.begin_block_statement(*span);
+                        let leave = self.emit_block_condition(condition)?;
+                        (
+                            then_body,
+                            BlockExit::IfThen {
+                                otherwise: else_body,
+                                leave,
+                            },
+                            parent_span,
+                            *span,
+                        )
+                    }
+                    _ => {
+                        self.compile_statement(statement)?;
+                        continue;
+                    }
+                };
+                pending.push(PendingBlock {
+                    parent: std::mem::replace(&mut statements, body.iter()),
+                    parent_span,
+                    span,
+                    scope: self.open_block_scope(),
+                    exit,
+                });
+                continue;
+            }
+            let Some(block) = pending.pop() else {
+                return Ok(());
+            };
+            self.close_block_scope(block.scope)?;
+            match block.exit {
+                BlockExit::Do => {}
+                BlockExit::While { start, leave } => {
+                    self.patch_loop_continues_to(start, block.span)?;
+                    let start = self.jump_target(start, block.span)?;
+                    self.code
+                        .push(Instruction::with_aux(Opcode::Jump, 0, 0, 0, start));
+                    let end = self.code.len();
+                    self.patch_jump_to(leave, end, block.span)?;
+                    self.patch_loop_breaks_to(end, block.span)?;
+                }
+                BlockExit::IfThen { otherwise, leave } if !otherwise.is_empty() => {
+                    let end_jump = self.code.len();
+                    self.code
+                        .push(Instruction::with_aux(Opcode::Jump, 0, 0, 0, 0));
+                    self.patch_jump_to_here(leave, block.span)?;
+                    statements = otherwise.iter();
+                    pending.push(PendingBlock {
+                        parent: block.parent,
+                        parent_span: block.parent_span,
+                        span: block.span,
+                        scope: self.open_block_scope(),
+                        exit: BlockExit::IfElse { leave: end_jump },
+                    });
+                    continue;
+                }
+                BlockExit::IfThen { leave, .. } | BlockExit::IfElse { leave } => {
+                    self.patch_jump_to_here(leave, block.span)?;
+                }
+            }
+            self.diagnostic_span = block.parent_span;
+            statements = block.parent;
         }
-        Ok(())
+    }
+
+    fn begin_block_statement(&mut self, span: Span) -> Option<Span> {
+        let previous = self.diagnostic_span.replace(span);
+        self.record_source_for_next_instruction(span);
+        previous
+    }
+
+    fn emit_block_condition(&mut self, condition: &Expr) -> Result<usize> {
+        let register = self.compile_expr(condition)?;
+        let leave = self.code.len();
+        self.emit_instruction(Instruction::with_aux(Opcode::JumpIfNot, register, 0, 0, 0));
+        self.free_register(register);
+        Ok(leave)
     }
 
     fn compile_scoped_block(&mut self, statements: &[Stmt]) -> Result<()> {
-        let locals = self.locals.clone();
-        let fastcall_candidate_names = self.fastcall_candidate_names.clone();
+        let scope = self.open_block_scope();
+        self.compile_block(statements)?;
+        self.close_block_scope(scope)
+    }
+
+    fn open_block_scope(&mut self) -> BlockScope {
         let next_register = self.next_register;
         self.scope_register_starts.push(next_register);
-        self.compile_block(statements)?;
-        self.clear_local_cells_from(next_register)?;
+        BlockScope {
+            locals: self.locals.clone(),
+            fastcall_candidate_names: self.fastcall_candidate_names.clone(),
+            next_register,
+        }
+    }
+
+    fn close_block_scope(&mut self, scope: BlockScope) -> Result<()> {
+        self.clear_local_cells_from(scope.next_register)?;
         self.scope_register_starts
             .pop()
             .expect("scope register stack should be balanced");
-        self.locals = locals;
-        self.fastcall_candidate_names = fastcall_candidate_names;
-        self.next_register = next_register;
+        self.locals = scope.locals;
+        self.fastcall_candidate_names = scope.fastcall_candidate_names;
+        self.next_register = scope.next_register;
         Ok(())
     }
 
@@ -429,17 +570,9 @@ impl Compiler {
                 values,
                 span,
             } => self.compile_assignment(targets, *op, values, *span),
-            Stmt::If {
-                condition,
-                then_body,
-                else_body,
-                span,
-            } => self.compile_if(condition, then_body, else_body, *span),
-            Stmt::While {
-                condition,
-                body,
-                span,
-            } => self.compile_while(condition, body, *span),
+            Stmt::Do { .. } | Stmt::If { .. } | Stmt::While { .. } => {
+                unreachable!("nested blocks are lowered by the block driver")
+            }
             Stmt::ForNumeric {
                 variable,
                 start,
@@ -460,7 +593,6 @@ impl Compiler {
                 condition,
                 span,
             } => self.compile_repeat(body, condition, *span),
-            Stmt::Do { body, .. } => self.compile_scoped_block(body),
             Stmt::Break { span } => self.compile_break(*span),
             Stmt::Continue { span } => self.compile_continue(*span),
             Stmt::TypeAlias { .. } | Stmt::TypeFunction { .. } => Ok(()),
@@ -1136,65 +1268,6 @@ impl Compiler {
                 _ => None,
             },
         }
-    }
-
-    fn compile_if(
-        &mut self,
-        condition: &Expr,
-        then_body: &[Stmt],
-        else_body: &[Stmt],
-        span: Span,
-    ) -> Result<()> {
-        let condition_register = self.compile_expr(condition)?;
-        let false_jump = self.code.len();
-        self.emit_instruction(Instruction::with_aux(
-            Opcode::JumpIfNot,
-            condition_register,
-            0,
-            0,
-            0,
-        ));
-        self.free_register(condition_register);
-
-        self.compile_scoped_block(then_body)?;
-        if else_body.is_empty() {
-            self.patch_jump_to_here(false_jump, span)?;
-            return Ok(());
-        }
-
-        let end_jump = self.code.len();
-        self.code
-            .push(Instruction::with_aux(Opcode::Jump, 0, 0, 0, 0));
-        self.patch_jump_to_here(false_jump, span)?;
-        self.compile_scoped_block(else_body)?;
-        self.patch_jump_to_here(end_jump, span)
-    }
-
-    fn compile_while(&mut self, condition: &Expr, body: &[Stmt], span: Span) -> Result<()> {
-        let loop_start = self.code.len();
-        let condition_register = self.compile_expr(condition)?;
-        let false_jump = self.code.len();
-        self.emit_instruction(Instruction::with_aux(
-            Opcode::JumpIfNot,
-            condition_register,
-            0,
-            0,
-            0,
-        ));
-        self.free_register(condition_register);
-
-        self.loop_breaks.push(Vec::new());
-        self.loop_continues.push(Vec::new());
-        self.loop_scope_depths
-            .push(self.scope_register_starts.len());
-        self.compile_scoped_block(body)?;
-        self.patch_loop_continues_to(loop_start, span)?;
-        let loop_start = self.jump_target(loop_start, span)?;
-        self.code
-            .push(Instruction::with_aux(Opcode::Jump, 0, 0, 0, loop_start));
-        let loop_end = self.code.len();
-        self.patch_jump_to(false_jump, loop_end, span)?;
-        self.patch_loop_breaks_to(loop_end, span)
     }
 
     fn compile_numeric_for(
@@ -9505,6 +9578,31 @@ return table.find(t, make(500)) == nil
             if let Some(expected) = expected_kind {
                 assert_eq!(result.kind(), expected);
             }
+        }
+    }
+
+    #[test]
+    fn deep_statement_blocks_preserve_captured_locals_and_break_targets() {
+        let source = format!(
+            "local answer; {} local value = 42; answer = function() return value end; {} return answer()",
+            "while true do do if true then ".repeat(64),
+            "end; end; break end; ".repeat(64),
+        );
+        let chunk = parse_source(&source).unwrap();
+        for experimental_o2 in [
+            super::ExperimentalO2Options::default(),
+            super::ExperimentalO2Options::reachability_exact(),
+        ] {
+            let program = compile_with_options(
+                &chunk,
+                CompileOptions {
+                    experimental_o2,
+                    ..CompileOptions::default()
+                },
+            )
+            .unwrap();
+            let mut vm = Vm::new(Profile::ReproducibleStandard);
+            assert_eq!(vm.run(&program).unwrap().as_number(), Some(42.0));
         }
     }
 
