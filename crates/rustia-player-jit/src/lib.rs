@@ -1,4 +1,4 @@
-//! Bounded runtime lowering for desktop player edits.
+//! Bounded runtime compilation for player edits.
 #![deny(unsafe_code)]
 
 mod compile_error;
@@ -7,6 +7,24 @@ mod portable;
 
 pub use compile_error::CompileError;
 pub use portable::{PortableEdit, PortableEntries};
+
+#[cfg(any(
+    all(
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        any(target_os = "linux", target_os = "macos")
+    ),
+    all(target_arch = "wasm32", target_os = "unknown")
+))]
+mod scalar_shape;
+
+#[cfg(any(
+    all(
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        any(target_os = "linux", target_os = "macos")
+    ),
+    all(target_arch = "wasm32", target_os = "unknown")
+))]
+pub mod wasm;
 
 #[cfg(all(
     any(target_arch = "aarch64", target_arch = "x86_64"),
