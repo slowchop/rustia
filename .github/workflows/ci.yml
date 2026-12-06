@@ -320,6 +320,16 @@ jobs:
             Remove-Item -LiteralPath $install -Recurse -Force
           }
 
+      - name: Verify the full Windows native JIT corpus
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($mode in @('default', 'reachability-exact')) {
+            $env:RUSTIA_JIT_CORPUS_MODE = $mode
+            cargo test --locked --release -p rustia-player-jit --target x86_64-pc-windows-msvc strict_runtime_corpus -- --ignored --nocapture
+            if ($LASTEXITCODE -ne 0) { throw "Strict Windows JIT corpus failed in $mode mode" }
+          }
+
   webkit-runtime:
     name: Browser runtime (headless WebKit)
     if: github.event.repository.private == false
