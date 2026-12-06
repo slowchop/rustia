@@ -547,7 +547,11 @@ impl Vm {
             };
             #[cfg(feature = "aot-evidence")]
             if let Some(evidence) = &mut frame.vm.aot_evidence {
-                evidence.record(program, context.prototype, Executor::Generated);
+                let executor = match body {
+                    GeneratedEntry::Static(_) => Executor::Generated,
+                    GeneratedEntry::Runtime(_) => Executor::RuntimeGenerated,
+                };
+                evidence.record(program, context.prototype, executor);
             }
             let exit = body
                 .execute(&mut frame, pc)

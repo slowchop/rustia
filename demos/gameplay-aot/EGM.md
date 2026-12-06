@@ -8,6 +8,8 @@ A standalone, MIT OR Apache-2.0, unpublished Cargo game using the public build a
 
 The [live attack fixture](live-effects/EGM.md) verifies that guest failure preserves one completed damage event and that the next revision continues with the same enemy state.
 
+With `player-jit,aot-evidence`, [live_reload.rs](tests/live_reload.rs) requires the edited helper's exact prototype to enter runtime-generated code under ordinary VM fuel and memory limits. It replays the same input with interpreter-only observation and checks the strict diagnostic, damage and score. [live_edit_effects.rs](tests/live_edit_effects.rs) requires runtime-generated entries for the attack and its continuation after the damage event.
+
 The [desktop package check](../../tools/check-player-package.py) copies the built live-edit game and attack tests into an isolated install. The game checks a blocked loopback connection, then verifies the two VM execution tiers, state, stale reply and code retirement. The installer test runs the interpreted and compiled attack cases as separate exact test invocations.
 
 The [live edit fixture](live-edit/EGM.md) checks a real mod-directory edit through the downstream Cargo bundle and public staged API. Run `cargo test --locked --test live_reload` on Linux or macOS.

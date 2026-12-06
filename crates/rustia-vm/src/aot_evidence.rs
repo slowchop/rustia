@@ -36,6 +36,8 @@ pub struct AotBody {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct AotBodyCounts {
     pub generated: u64,
+    /// Subset of generated entries served by a body attached at runtime.
+    pub runtime_generated: u64,
     pub interpreted: u64,
 }
 
@@ -51,6 +53,7 @@ pub struct AotEvidence {
 pub(crate) enum Executor {
     Interpreter,
     Generated,
+    RuntimeGenerated,
 }
 
 impl AotEvidence {
@@ -95,6 +98,36 @@ impl AotEvidence {
         }
     }
 
+    /// Require runtime-generated execution of one exact module and body.
+    pub fn require_runtime_generated(
+        &self,
+        module: &str,
+        prototype: Option<u32>,
+    ) -> Result<(), String> {
+        let site = || match prototype {
+            Some(index) => format!("{module} prototype {index}"),
+            None => format!("{module} initializer"),
+        };
+        let mut observed = false;
+        for (body, counts) in &self.bodies {
+            if body.module != module || body.prototype != prototype {
+                continue;
+            }
+            if counts.interpreted != 0 {
+                return Err(format!("{} fell back to the interpreter", site()));
+            }
+            if counts.generated != counts.runtime_generated {
+                return Err(format!("{} entered build-generated code", site()));
+            }
+            observed |= counts.runtime_generated != 0;
+        }
+        if observed {
+            Ok(())
+        } else {
+            Err(format!("{} did not enter runtime-generated code", site()))
+        }
+    }
+
     pub(crate) fn record(&mut self, program: &Program, prototype: Option<u32>, executor: Executor) {
         let (origin, module) = match &program.packaged_module {
             Some(key) => (AotCodeOrigin::Packaged, key.as_ref()),
@@ -119,6 +152,10 @@ impl AotEvidence {
         let count = match executor {
             Executor::Interpreter => &mut counts.interpreted,
             Executor::Generated => &mut counts.generated,
+            Executor::RuntimeGenerated => {
+                counts.runtime_generated = counts.runtime_generated.saturating_add(1);
+                &mut counts.generated
+            }
         };
         *count = count.saturating_add(1);
     }

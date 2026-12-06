@@ -23,6 +23,8 @@ pub struct AotBodyExecution<'a> {
     pub packaged: bool,
     /// Entries into generated code.
     pub generated: u64,
+    /// Generated entries supplied by a body attached at runtime.
+    pub runtime_generated: u64,
     /// Entries into the interpreter for this body, including resumed execution.
     pub interpreted: u64,
 }
@@ -43,6 +45,7 @@ impl AotExecutionEvidence {
                 name: body.name.as_deref(),
                 packaged: body.origin == rustia_vm::AotCodeOrigin::Packaged,
                 generated: counts.generated,
+                runtime_generated: counts.runtime_generated,
                 interpreted: counts.interpreted,
             })
     }
@@ -50,6 +53,14 @@ impl AotExecutionEvidence {
     /// Require positive compiled execution and reject interpreter dispatch of packaged code.
     pub fn require_packaged_aot(&self) -> Result<()> {
         self.0.require_packaged_aot().map_err(Error::embed)
+    }
+
+    /// Require the named body to execute in runtime-generated code with no
+    /// interpreter or build-generated entries during the observation.
+    pub fn require_runtime_generated(&self, module: &str, prototype: Option<u32>) -> Result<()> {
+        self.0
+            .require_runtime_generated(module, prototype)
+            .map_err(Error::embed)
     }
 }
 
