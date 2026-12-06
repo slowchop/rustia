@@ -193,6 +193,32 @@ impl LiveAotMount {
         })
     }
 
+    /// Attach trusted generated code for a specific prototype in the frozen edit.
+    ///
+    /// The module must have completed its first require. The compiler must emit
+    /// code for the specified prototype index from the accepted source.
+    pub fn activate_generated_prototype(
+        &mut self,
+        lua: &mut Rustia,
+        edit: &LiveAotEdit,
+        prototype: u32,
+        body: impl Fn(
+                &mut crate::GeneratedFrame<'_, '_, '_>,
+                usize,
+            ) -> crate::GeneratedResult<crate::GeneratedExit>
+            + Send
+            + Sync
+            + 'static,
+    ) -> Result<LiveActivation> {
+        self.activate_inner(lua, edit, false, |vm, root| {
+            vm.attach_runtime_generated_prototype(
+                root,
+                prototype,
+                crate::generated_frame::runtime_body(body),
+            )
+        })
+    }
+
     /// Offer trusted generated code for an edited module's next uncached require.
     ///
     /// The callback must implement the initializer of the exact edit. Rustia
@@ -254,6 +280,16 @@ impl LiveAotMount {
         edit: &LiveAotEdit,
         attach: impl FnOnce(&mut Vm, &RetainedValue) -> rustia_vm::Result<bool>,
     ) -> Result<LiveActivation> {
+        self.activate_inner(lua, edit, true, attach)
+    }
+
+    fn activate_inner(
+        &mut self,
+        lua: &mut Rustia,
+        edit: &LiveAotEdit,
+        exported: bool,
+        attach: impl FnOnce(&mut Vm, &RetainedValue) -> rustia_vm::Result<bool>,
+    ) -> Result<LiveActivation> {
         let vm = lua.vm_mut();
         self.active.as_value().raw(vm, "live mount entry")?;
         vm.ensure_idle_capture_edit().map_err(Error::from_engine)?;
@@ -264,7 +300,7 @@ impl LiveAotMount {
         {
             return Ok(LiveActivation::Stale);
         }
-        if self.promoted.contains(edit.path) {
+        if exported && self.promoted.contains(edit.path) {
             return Ok(LiveActivation::Ineligible);
         }
         let cohort = self.active_cohort.expect("a published edit owns a cohort");
@@ -276,7 +312,9 @@ impl LiveAotMount {
             return Ok(LiveActivation::Unloaded);
         };
         if attach(vm, &root).map_err(Error::from_engine)? {
-            self.promoted.insert(edit.path);
+            if exported {
+                self.promoted.insert(edit.path);
+            }
             Ok(LiveActivation::Activated)
         } else {
             Ok(LiveActivation::Ineligible)

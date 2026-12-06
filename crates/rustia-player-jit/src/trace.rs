@@ -24,6 +24,8 @@ pub enum NativeCode {
     Trace(NativeTrace),
     /// A module chunk to install before the first require.
     Initializer(NativeTrace),
+    /// One bytecode prototype within an edited module.
+    Prototype { index: u32, body: NativeTrace },
 }
 
 /// Owns the executable body that drives the VM frame and its call exits.
@@ -75,6 +77,20 @@ pub(crate) fn compile_initializer(
 ) -> Result<NativeCode, CompileError> {
     let (chunk, program) = compile_program(source)?;
     compile_body(initializer_body(&chunk, &program)?, budget).map(NativeCode::Initializer)
+}
+
+pub(crate) fn compile_prototype(
+    source: &[u8],
+    budget: Arc<CodeBudget>,
+    index: u32,
+) -> Result<NativeCode, CompileError> {
+    let (_, program) = compile_program(source)?;
+    let function = program
+        .functions
+        .get(index as usize)
+        .ok_or(CompileError::Unsupported)?;
+    let body = compile_body(function, budget)?;
+    Ok(NativeCode::Prototype { index, body })
 }
 
 fn initializer_body<'a>(chunk: &Chunk, program: &'a Program) -> Result<&'a Function, CompileError> {
