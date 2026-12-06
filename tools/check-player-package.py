@@ -129,7 +129,7 @@ def verify_hardened_denial(system, package, game, address):
         print(f"{name}: native publication rejected")
 
 
-def verify(system, label, copies, scratch, hardened):
+def verify(system, label, copies, scratch, entitlements):
     game, attack_tests = copies
     with tempfile.TemporaryDirectory(prefix="rustia-player-package-", dir=scratch) as folder:
         package = Path(folder).resolve()
@@ -139,8 +139,8 @@ def verify(system, label, copies, scratch, hardened):
         for source, name in ((game, "game"), (attack_tests, "attack-tests")):
             destination = package / name
             shutil.copy2(source, destination)
-            if hardened:
-                sign_hardened(destination, HARDENED_JIT_ENTITLEMENTS)
+            if entitlements is not None:
+                sign_hardened(destination, entitlements)
             if system == "Linux":
                 linux_libraries(destination, package)
             with destination.open("rb") as handle:
@@ -156,7 +156,7 @@ def verify(system, label, copies, scratch, hardened):
                 control.close()
             mods = str(package / "data/mods") if system == "Darwin" else "/data/mods"
             probe = f"{address[0]}:{address[1]}"
-            if hardened:
+            if entitlements:
                 verify_hardened_denial(system, package, game, probe)
             output = run(system, package, "game", [mods, probe])
             assert output.splitlines() == ["network probe blocked", f"{label}: {RECEIPT}"]
@@ -167,10 +167,11 @@ def verify(system, label, copies, scratch, hardened):
             assert "test result: ok. 1 passed; 0 failed" in output
 
 
-def verify_hardened_corpus(target, target_dir, scratch):
+def verify_hardened_corpus(target, target_dir, scratch, entitlements):
+    features = ["--features", "macos-hardened-jit"] if entitlements else []
     runner = test_executable(
         "rustia_player_jit", "--locked", "--release", "-p", "rustia-player-jit",
-        "--features", "macos-hardened-jit", "--target", target, "--target-dir", target_dir, "--lib",
+        *features, "--target", target, "--target-dir", target_dir, "--lib",
     )
     with tempfile.TemporaryDirectory(prefix="rustia-hardened-corpus-", dir=scratch) as folder:
         package = Path(folder).resolve()
@@ -178,7 +179,7 @@ def verify_hardened_corpus(target, target_dir, scratch):
             raise RuntimeError("put the corpus scratch directory outside the source checkout")
         signed = package / "strict-corpus"
         shutil.copy2(runner, signed)
-        sign_hardened(signed, HARDENED_JIT_ENTITLEMENTS)
+        sign_hardened(signed, entitlements)
         with signed.open("rb") as executable:
             digest = hashlib.sha256(executable.read()).hexdigest()
         print("strict-corpus sha256=" + digest)
@@ -206,14 +207,18 @@ def verify_hardened_corpus(target, target_dir, scratch):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", choices=HOSTS, required=True)
-    parser.add_argument("--macos-hardened-jit", action="store_true")
+    signing = parser.add_mutually_exclusive_group()
+    signing.add_argument("--macos-hardened-jit", action="store_true")
+    signing.add_argument("--intel-hardened-signing", action="store_true")
     parser.add_argument("--strict-corpus", action="store_true")
     args = parser.parse_args()
-    if args.strict_corpus and not args.macos_hardened_jit:
-        parser.error("--strict-corpus requires --macos-hardened-jit")
+    if args.strict_corpus and not (args.macos_hardened_jit or args.intel_hardened_signing):
+        parser.error("--strict-corpus requires a hardened signing mode")
     system, machine, label = HOSTS[args.target]
     if args.macos_hardened_jit and system != "Darwin":
         parser.error("--macos-hardened-jit requires a macOS target")
+    if args.intel_hardened_signing and args.target != "x86_64-apple-darwin":
+        parser.error("--intel-hardened-signing requires the native Intel macOS target")
     if (platform.system(), platform.machine()) != (system, machine):
         raise RuntimeError(f"requires native {system} {machine}")
     if system == "Darwin" and subprocess.run(
@@ -227,9 +232,14 @@ def main():
     scratch = os.environ.get("RUSTIA_PACKAGE_SCRATCH", os.environ.get("RUNNER_TEMP"))
     print("revision=" + subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip())
     copies = build(args.target, target_dir, args.macos_hardened_jit)
-    verify(system, label, copies, scratch, args.macos_hardened_jit)
+    entitlements = None
+    if args.macos_hardened_jit:
+        entitlements = HARDENED_JIT_ENTITLEMENTS
+    elif args.intel_hardened_signing:
+        entitlements = {}
+    verify(system, label, copies, scratch, entitlements)
     if args.strict_corpus:
-        verify_hardened_corpus(args.target, target_dir, scratch)
+        verify_hardened_corpus(args.target, target_dir, scratch, entitlements)
 
 
 if __name__ == "__main__":

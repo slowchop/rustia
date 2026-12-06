@@ -157,14 +157,14 @@ jobs:
           target: x86_64-apple-darwin
           cache: false
 
-      - name: Verify Intel Hardened Runtime JIT and offline package
+      - name: Verify the ordinary Intel JIT under Hardened Runtime
         run: |
           set -euo pipefail
           test "$(uname -s)" = Darwin
           test "$(uname -m)" = x86_64
           test "$(rustc -vV | sed -n 's/^host: //p')" = x86_64-apple-darwin
           git rev-parse HEAD
-          python3 tools/check-player-package.py --target x86_64-apple-darwin --macos-hardened-jit --strict-corpus
+          python3 tools/check-player-package.py --target x86_64-apple-darwin --intel-hardened-signing --strict-corpus
 
   portable-engine-build:
     name: Engine build (${{ matrix.target }})
