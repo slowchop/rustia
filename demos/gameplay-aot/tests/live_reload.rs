@@ -726,3 +726,60 @@ fn edited_calls_keep_varargs_and_multiple_returns() -> Result<()> {
     assert_eq!(indices, [0, 1]);
     Ok(())
 }
+
+#[cfg(all(
+    feature = "player-jit",
+    feature = "aot-evidence",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn edited_closures_mutate_call_local_cells_without_rebuilding_module_state() -> Result<()> {
+    use rustia::AotExecutionMode;
+
+    let bundle = &scripts::LIVE_LAZY;
+    let mut vm = RustiaBuilder::standard().aot_bundle(bundle).build()?;
+    let mut mount = bundle.mount_live(&mut vm)?;
+    mount.stage(
+        "damage.luau",
+        Some(br#"local bonus = 2
+        return function(base)
+            local score = base
+            local function add(amount)
+                score = score + amount + bonus
+                return score
+            end
+            return add(1), add(3), score
+        end"#),
+    )?;
+    assert_eq!(mount.apply(&mut vm)?, LiveApply::Applied(1));
+    let entry = mount.entry().clone();
+    assert_eq!(entry.call::<_, (i32, i32, i32)>(&mut vm, 10)?, (13, 18, 18));
+    let edit = mount.accepted_edit("damage.luau").unwrap();
+    promote_prototypes(&mut vm, &mut mount, &edit, &[0, 1])?;
+    vm.start_aot_evidence(AotExecutionMode::Enabled);
+    assert_eq!(entry.call::<_, (i32, i32, i32)>(&mut vm, 10)?, (13, 18, 18));
+    assert_eq!(entry.call::<_, (i32, i32, i32)>(&mut vm, 20)?, (23, 28, 28));
+    let report = vm.take_aot_evidence().expect("edited closure evidence");
+    let mut observed = Vec::new();
+    for body in report.bodies().filter(|body| {
+        body.module
+            .strip_prefix("@rustia/bundle/")
+            .and_then(|module| module.split_once('/'))
+            .is_some_and(|(_, path)| path == edit.path())
+    }) {
+        report.require_runtime_generated(body.module, body.prototype)?;
+        observed.push(body.prototype.expect("called prototype"));
+    }
+    assert_eq!(observed, [0, 1]);
+
+    mount.stage(
+        "damage.luau",
+        Some(b"local score = 0; return function(base) score += base; return score end"),
+    )?;
+    assert_eq!(
+        mount.apply(&mut vm)?,
+        LiveApply::FreshInstanceRequired { module: "damage.luau" }
+    );
+    assert_eq!(mount.entry().call::<_, (i32, i32, i32)>(&mut vm, 30)?, (33, 38, 38));
+    Ok(())
+}

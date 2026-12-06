@@ -195,7 +195,7 @@ fn encode(ins: Instruction) -> Result<u64, CompileError> {
         | JumpIf | JumpIfNot | ForPrep | ForLoop | CoerceForNumber | Add | Sub | Mul | Div
         | FloorDiv | Mod | Pow | Equal | NotEqual | Less | LessEqual | Greater | GreaterEqual
         | IpairsPrep | IpairsLoop | PairsPrep | PairsLoop | GenericCallPrep | GenericCallLoop
-        | GeneralizedIterPrep | GeneralizedIterLoop | GetUpvalue => {}
+        | GeneralizedIterPrep | GeneralizedIterLoop | GetUpvalue | SetUpvalue => {}
         LoadConstWide if ins.aux >= 0 => {}
         Call | FastCall if u8::try_from(ins.aux).is_ok() => {}
         CallMulti if ins.a < u8::MAX || ins.b == 0 => {}
@@ -269,6 +269,10 @@ fn execute_instruction(
             true
         }
         Halt => return Ok(Step::Exit(GeneratedExit::Halt)),
+        SetUpvalue => {
+            frame.set_upvalue(a, aux)?;
+            true
+        }
         GetUpvalue => {
             frame.get_upvalue(a, aux)?;
             true
@@ -475,6 +479,7 @@ mod tests {
             GeneralizedIterPrep,
             GeneralizedIterLoop,
             GetUpvalue,
+            SetUpvalue,
             LoadFunction,
             GetLocalCell,
             SetLocalCell,

@@ -24,7 +24,8 @@ use std::{
 /// The caller must also prove that initializer imports use the VM builtin
 /// and resolve exclusively within the admitted module view. The check applies
 /// to the source and its matching compiled program, including nested writes
-/// to captures, which could otherwise reset live state when rebuilt.
+/// to captures originating in the initializer, which would reset live state
+/// when rebuilt.
 pub fn reload_initializer_shape(
     chunk: &rustia_parser::Chunk,
     program: &rustia_vm::Program,
@@ -62,12 +63,40 @@ pub fn reload_initializer_shape(
             _ => false,
         }
     });
-    admitted_locals
-        && program.functions.iter().all(|function| {
-            function
-                .code
-                .iter()
-                .all(|instruction| instruction.op != rustia_vm::Opcode::SetUpvalue)
+    if !admitted_locals {
+        return false;
+    }
+    let writes_captures = program.functions.iter().any(|function| {
+        function
+            .code
+            .iter()
+            .any(|instruction| instruction.op == rustia_vm::Opcode::SetUpvalue)
+    });
+    if !writes_captures {
+        return true;
+    }
+    // A nested call may create and mutate its own cells. It can only mutate
+    // an initializer binding if a function made by that initializer captures
+    // the binding through a shared cell rather than by value.
+    use rustia_vm::bytecode::UpvalueDescriptor;
+    program
+        .main
+        .code
+        .iter()
+        .filter(|instruction| instruction.op == rustia_vm::Opcode::LoadFunction)
+        .all(|instruction| {
+            usize::try_from(instruction.aux)
+                .ok()
+                .and_then(|index| program.functions.get(index))
+                .is_some_and(|function| {
+                    function.upvalues.iter().all(|upvalue| {
+                        matches!(
+                            upvalue,
+                            UpvalueDescriptor::ParentLocalValue(_)
+                                | UpvalueDescriptor::ParentUpvalueValue(_)
+                        )
+                    })
+                })
         })
 }
 
