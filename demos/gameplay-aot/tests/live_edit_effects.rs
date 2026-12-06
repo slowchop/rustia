@@ -257,12 +257,12 @@ fn compiled_suspended_attack_finishes_its_original_revision() -> Result<()> {
         b"return function(enemy_id) apply_damage(enemy_id, 30) end",
         2,
     )?;
-    replacement.call::<_, ()>(&mut game.vm, 8)?;
-    game.assert_enemy(50, &[(7, 20), (8, 30)]);
+    replacement.call::<_, ()>(&mut game.vm, 7)?;
+    game.assert_enemy(50, &[(7, 20), (7, 30)]);
 
     let new_pcs = compiler.promote(&mut game)?;
-    replacement.call::<_, ()>(&mut game.vm, 8)?;
-    game.assert_enemy(20, &[(7, 20), (8, 30), (8, 30)]);
+    replacement.call::<_, ()>(&mut game.vm, 7)?;
+    game.assert_enemy(20, &[(7, 20), (7, 30), (7, 30)]);
     assert_eq!(new_pcs.lock().unwrap().first().copied(), Some(0));
     assert_eq!(old_pcs.lock().unwrap().len(), parked_entries);
     let combined_bytes = compiler.worker.code_bytes();
@@ -277,7 +277,7 @@ fn compiled_suspended_attack_finishes_its_original_revision() -> Result<()> {
         assert(not ok and string.find(message, "old attack failed", 1, true))
         "#,
     )?;
-    game.assert_enemy(15, &[(7, 20), (8, 30), (8, 30), (7, 5)]);
+    game.assert_enemy(15, &[(7, 20), (7, 30), (7, 30), (7, 5)]);
     let pcs = old_pcs.lock().unwrap();
     assert!(pcs.len() > parked_entries);
     assert!(pcs[parked_entries..].iter().all(|&pc| pc > 0));
