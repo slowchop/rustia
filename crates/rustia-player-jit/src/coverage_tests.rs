@@ -133,9 +133,9 @@ fn inventory_covers_admitted_and_rejected_live_module_shapes() {
         Admission::TraceInput
     );
     assert!(matches!(
-        classify(b"return function(base) return base + 2 end"),
+        classify(b"return function(base) return #base end"),
         Admission::TraceOpcodeUnsupported {
-            opcode: Opcode::Add,
+            opcode: Opcode::Len,
             ..
         }
     ));
