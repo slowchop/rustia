@@ -14,7 +14,7 @@ use rustia_parser::Chunk;
 use rustia_vm::{Function, Instruction, Opcode, Program};
 use std::sync::Arc;
 
-const MAX_TRACE_INSTRUCTIONS: usize = 128;
+const MAX_TRACE_INSTRUCTIONS: usize = 512;
 
 /// Native code selected for one edited module's exported function.
 pub enum NativeCode {
@@ -97,8 +97,7 @@ pub(crate) fn compile_prototype(
 }
 
 fn initializer_body<'a>(chunk: &Chunk, program: &'a Program) -> Result<&'a Function, CompileError> {
-    if !reload_initializer_shape(chunk, program) || program.main.code.len() > MAX_TRACE_INSTRUCTIONS
-    {
+    if !reload_initializer_shape(chunk, program) {
         return Err(CompileError::Unsupported);
     }
     Ok(&program.main)
@@ -113,14 +112,22 @@ fn compile_program(source: &[u8]) -> Result<(Chunk, Program), CompileError> {
 
 fn compile_body(function: &Function, budget: Arc<CodeBudget>) -> Result<NativeTrace, CompileError> {
     if function.code.len() > MAX_TRACE_INSTRUCTIONS {
-        return Err(CompileError::Unsupported);
+        return Err(CompileError::BodyInstructionLimit {
+            instructions: function.code.len(),
+            limit: MAX_TRACE_INSTRUCTIONS,
+        });
     }
     let instructions: Vec<_> = function
         .code
         .iter()
         .copied()
-        .map(|instruction| {
-            let encoded = encode(instruction)?;
+        .enumerate()
+        .map(|(pc, instruction)| {
+            let encoded =
+                encode(instruction).map_err(|_| CompileError::UnsupportedInstruction {
+                    pc,
+                    opcode: instruction.op,
+                })?;
             let branch_target = match instruction.op {
                 Opcode::Jump
                 | Opcode::JumpIf
@@ -203,9 +210,7 @@ fn encode(ins: Instruction) -> Result<u64, CompileError> {
         | GetTableKs
         | SetTableKs
         | SetGlobal
-        | AppendCallExpand
-        | TableCreate
-        | ConcatArgs => {}
+        | AppendCallExpand => {}
         AppendCall | AppendCallVarargs | AppendVarargs if ins.aux > 0 => {}
         LoadConst | Move | ClearLocalCell | GetGlobal | GetImport | Return | Not | Jump
         | JumpIf | JumpIfNot | ForPrep | ForLoop | CoerceForNumber | Add | Sub | Mul | Div
@@ -216,6 +221,7 @@ fn encode(ins: Instruction) -> Result<u64, CompileError> {
         Call | FastCall if u8::try_from(ins.aux).is_ok() => {}
         CallMulti if ins.a < u8::MAX || ins.b == 0 => {}
         ReturnCall | ReturnCallVarargs if u16::try_from(ins.aux).is_ok() => {}
+        builtin if GeneratedBuiltin::from_opcode_tag(builtin as u8).is_some() => {}
         _ => return Err(CompileError::Unsupported),
     }
     let [x, y, z, w] = ins.aux.to_le_bytes();
@@ -307,14 +313,6 @@ fn execute_instruction(
         }
         CoerceForNumber => {
             frame.coerce_for_number(a, b, c)?;
-            true
-        }
-        TableCreate => {
-            frame.library_call(GeneratedBuiltin::TABLE_CREATE, a, b, c, aux)?;
-            true
-        }
-        ConcatArgs => {
-            frame.library_call(GeneratedBuiltin::CONCAT_ARGS, a, b, c, aux)?;
             true
         }
         NewArray => {
@@ -448,7 +446,12 @@ fn execute_instruction(
                 args_len: b,
             }));
         }
-        _ => return Err(frame.invalid_pc(pc)),
+        _ => {
+            let builtin =
+                GeneratedBuiltin::from_opcode_tag(tag).ok_or_else(|| frame.invalid_pc(pc))?;
+            frame.library_call(builtin, a, b, c, aux)?;
+            true
+        }
     };
     if done {
         Ok(Step::Next)
@@ -506,97 +509,18 @@ mod tests {
     #[test]
     fn trace_input_inventory_covers_every_vm_opcode() {
         use Opcode::*;
-        // Use zero operands to probe lowering. Separate tests exercise
-        // operand restrictions on otherwise admitted opcodes.
-        let admitted: Vec<_> = Opcode::ALL
-            .into_iter()
-            .filter(|&op| encode(Instruction::new(op, 0, 0, 0)).is_ok())
-            .collect();
-        let expected = [
-            LoadConst,
-            Move,
-            Return,
-            GetGlobal,
-            Call,
-            CallMulti,
-            GetImport,
-            FastCall,
-            ClearLocalCell,
-            LoadConstWide,
-            Not,
-            Jump,
-            JumpIf,
-            JumpIfNot,
-            ForPrep,
-            ForLoop,
-            CoerceForNumber,
-            Add,
-            Sub,
-            Mul,
-            Div,
-            FloorDiv,
-            Mod,
-            Pow,
-            Equal,
-            NotEqual,
-            Less,
-            LessEqual,
-            Greater,
-            GreaterEqual,
-            IpairsPrep,
-            IpairsLoop,
-            PairsPrep,
-            PairsLoop,
-            GenericCallPrep,
-            GenericCallLoop,
-            GeneralizedIterPrep,
-            GeneralizedIterLoop,
-            GetUpvalue,
-            SetUpvalue,
-            LoadFunction,
-            GetLocalCell,
-            SetLocalCell,
-            Halt,
-            LoadCurrentFunction,
-            LoadVarargs,
-            ReturnVarargs,
-            CallVarargs,
-            CallExpand,
-            CallExpand2,
-            CallExpand3,
-            CallExpandVarargs,
-            ReturnCall,
-            ReturnCallVarargs,
-            ReturnCallExpand,
-            ReturnCallExpand2,
-            ReturnCallExpandVarargs,
-            ReturnCallExpand2Varargs,
-            CheckMethod,
-            NameCall,
-            NewArray,
-            Neg,
-            Len,
-            Concat,
-            GetIndex,
-            SetIndex,
-            GetTableKs,
-            SetTableKs,
-            SetGlobal,
-            AppendCallExpand,
-            TableCreate,
-            ConcatArgs,
-        ];
-        assert_eq!(admitted.len(), expected.len());
-        for opcode in expected {
-            assert!(admitted.contains(&opcode), "{opcode:?}");
-        }
+        // The append forms require a positive table index. Zero is an
+        // accepted representative operand for the other encoder guards.
         for opcode in Opcode::ALL {
-            let tier = if admitted.contains(&opcode) {
-                "vm-helper"
-            } else {
-                "unsupported"
-            };
-            println!("{opcode:?}\t{tier}");
+            let aux = i32::from(matches!(
+                opcode,
+                AppendVarargs | AppendCall | AppendCallVarargs
+            ));
+            assert!(
+                encode(Instruction::with_aux(opcode, 0, 0, 0, aux)).is_ok(),
+                "{opcode:?} has no JIT lowering"
+            );
+            println!("{opcode:?}\tvm-helper");
         }
     }
 }

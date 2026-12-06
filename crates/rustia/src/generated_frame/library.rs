@@ -1,4 +1,4 @@
-//! Fixed library calls used by Cargo-generated code.
+//! Fixed library calls used by Cargo-generated code and the runtime compiler.
 use super::{GeneratedError, GeneratedFrame, GeneratedResult};
 
 #[doc(hidden)]
@@ -6,12 +6,26 @@ use super::{GeneratedError, GeneratedFrame, GeneratedResult};
 pub struct GeneratedBuiltin(rustia_vm::vm::generated::GeneratedBuiltin);
 
 macro_rules! builtins {
-    ($($name:ident),+ $(,)?) => { $(
-        pub const $name: Self = Self(rustia_vm::vm::generated::GeneratedBuiltin::$name);
-    )+ };
+    ($($name:ident),+ $(,)?) => {
+        $(
+            pub const $name: Self = Self(rustia_vm::vm::generated::GeneratedBuiltin::$name);
+        )+
+        const BY_OPCODE: [Option<Self>; 256] = {
+            let mut entries = [None; 256];
+            $(
+                entries[Self::$name.0.opcode_tag() as usize] = Some(Self::$name);
+            )+
+            entries
+        };
+    };
 }
 
 impl GeneratedBuiltin {
+    /// Resolve a specialized builtin from an opcode emitted by Rustia's compiler.
+    pub const fn from_opcode_tag(tag: u8) -> Option<Self> {
+        Self::BY_OPCODE[tag as usize]
+    }
+
     builtins!(
         MATH_FLOOR,
         MATH_CEIL,

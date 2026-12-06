@@ -10,6 +10,7 @@ enum Admission {
     InitializerInput,
     ScalarInput,
     TraceInput,
+    BodyInstructionLimit { instructions: usize },
     TraceOpcodeUnsupported { pc: usize, opcode: Opcode },
     TraceShapeUnsupported,
 }
@@ -37,6 +38,11 @@ fn admission(
     } else {
         return Admission::TraceShapeUnsupported;
     };
+    if body.code.len() > MAX_TRACE_INSTRUCTIONS {
+        return Admission::BodyInstructionLimit {
+            instructions: body.code.len(),
+        };
+    }
     for (pc, instruction) in body.code.iter().copied().enumerate() {
         if encode(instruction).is_err() {
             return Admission::TraceOpcodeUnsupported {

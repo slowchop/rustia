@@ -863,3 +863,64 @@ fn native_tables_keep_identity_and_retain_metamethod_effects_after_yield() -> Re
     report.require_runtime_generated(body.module, body.prototype)?;
     Ok(())
 }
+
+#[cfg(all(
+    feature = "player-jit",
+    feature = "aot-evidence",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn native_libraries_preserve_buffer_bytes_userdata_and_host_effects() -> Result<()> {
+    use rustia::AotExecutionMode;
+
+    let bundle = &scripts::LIVE_LAZY;
+    let mut vm = RustiaBuilder::standard().aot_bundle(bundle).build()?;
+    let effects = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&effects);
+    vm.add_effect_fn("report_library", move |score: i32, reads: i32, writes: i32| {
+        recorded.lock().unwrap().push((score, reads, writes));
+    })?;
+    let mut mount = bundle.mount_live(&mut vm)?;
+    let source = format!(
+        "return function()
+             local function exercise()
+                 {}
+             end
+             local value, slots, data, slot, marker, order, compares, score, reads, writes = exercise()
+             report_library(score, reads, writes)
+             return value, slots, data, slot, marker, order, compares, score
+         end",
+        include_str!("../counter/library.luau")
+    );
+    mount.stage("damage.luau", Some(source.as_bytes()))?;
+    assert_eq!(mount.apply(&mut vm)?, LiveApply::Applied(1));
+    let globals = vm.globals()?;
+    globals.set_live(&mut vm, "current_library", &mount.entry().as_value())?;
+    let check = r#"
+        local value, slots, data, slot, marker, order, compares, score = current_library()
+        assert(value == 10 and slots == "a:zb" and data == "b\0ab\0a" and slot == "z")
+        assert(marker == 98 and order == "1,2,3,4" and compares > 0 and score == 9)
+        return compares
+    "#;
+    let comparisons = vm.eval::<i32>(check)?;
+    assert_eq!(*effects.lock().unwrap(), [(9, 1, 1)]);
+
+    let edit = mount.accepted_edit("damage.luau").unwrap();
+    promote_prototypes(&mut vm, &mut mount, &edit, &[0, 1, 2, 3, 4])?;
+    vm.start_aot_evidence(AotExecutionMode::Enabled);
+    assert_eq!(vm.eval::<i32>(check)?, comparisons);
+    assert_eq!(*effects.lock().unwrap(), [(9, 1, 1), (9, 1, 1)]);
+    let report = vm.take_aot_evidence().expect("edited library evidence");
+    let mut observed = Vec::new();
+    for body in report.bodies().filter(|body| {
+        body.module
+            .strip_prefix("@rustia/bundle/")
+            .and_then(|module| module.split_once('/'))
+            .is_some_and(|(_, path)| path == edit.path())
+    }) {
+        report.require_runtime_generated(body.module, body.prototype)?;
+        observed.push(body.prototype.expect("called prototype"));
+    }
+    assert_eq!(observed, [0, 1, 2, 3, 4]);
+    Ok(())
+}
