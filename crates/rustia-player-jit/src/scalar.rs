@@ -97,7 +97,7 @@ mod tests {
                 assert!(vm
                     .attach_aot_call(
                         &root,
-                        AotCallback::Scalar(Arc::new(move |arg| {
+                        AotCallback::LiveScalar(Arc::new(move |arg| {
                             entries.fetch_add(1, Ordering::Relaxed);
                             code.call(arg)
                         })),

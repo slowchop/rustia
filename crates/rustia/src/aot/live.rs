@@ -165,7 +165,7 @@ impl LiveAotMount {
         call: impl Fn(f64) -> f64 + Send + Sync + 'static,
     ) -> Result<LiveActivation> {
         self.activate(lua, edit, |vm, root| {
-            vm.attach_aot_call(root, AotCallback::Scalar(Arc::new(call)))
+            vm.attach_aot_call(root, AotCallback::LiveScalar(Arc::new(call)))
         })
     }
 

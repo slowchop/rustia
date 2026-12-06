@@ -7,6 +7,7 @@ use super::*;
 #[derive(Clone)]
 pub enum AotCallback {
     Scalar(Arc<dyn Fn(f64) -> f64 + Send + Sync>),
+    LiveScalar(Arc<dyn Fn(f64) -> f64 + Send + Sync>),
     Numeric {
         capture: &'static str,
         call: fn(f64, f64) -> (f64, f64),
@@ -113,7 +114,7 @@ impl Vm {
         };
         let program = self.dynamic_program(program_id)?;
         let capture = match &callback {
-            AotCallback::Scalar(_) => None,
+            AotCallback::Scalar(_) | AotCallback::LiveScalar(_) => None,
             AotCallback::Numeric { capture, .. } => Some(*capture),
         };
         let Some(instructions) = program.aot_body_len(prototype as usize, capture) else {
@@ -215,7 +216,7 @@ impl Vm {
             return Ok(None);
         };
         if Some(slot.prototype) != context.prototype
-            || (matches!(slot.callback, AotCallback::Numeric { .. })
+            || (!matches!(slot.callback, AotCallback::LiveScalar(_))
                 && (self.settings.memory_limit_bytes.is_some() || fuel.state.fuel.is_some()))
             || self.settings.enable_memory_tracking
             || self.scalar_instrumentation_forced()
@@ -256,7 +257,7 @@ impl Vm {
             None => None,
         };
         let value = match slot.callback.clone() {
-            AotCallback::Scalar(call) => {
+            AotCallback::Scalar(call) | AotCallback::LiveScalar(call) => {
                 if let Some(limit) = self.settings.memory_limit_bytes {
                     // Check the roots of the real frame, just as the first
                     // interpreter checkpoint does. This body cannot allocate
@@ -360,7 +361,7 @@ mod tests {
                 assert!(vm
                     .attach_aot_call(
                         &root,
-                        AotCallback::Scalar(Arc::new(|_| {
+                        AotCallback::LiveScalar(Arc::new(|_| {
                             panic!("collection must be handled by the ordinary frame");
                         })),
                     )
