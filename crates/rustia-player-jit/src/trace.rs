@@ -73,7 +73,15 @@ fn compile_trace(source: &[u8], budget: Arc<CodeBudget>) -> Result<NativeTrace, 
                 | Opcode::JumpIf
                 | Opcode::JumpIfNot
                 | Opcode::ForPrep
-                | Opcode::ForLoop => {
+                | Opcode::ForLoop
+                | Opcode::IpairsPrep
+                | Opcode::IpairsLoop
+                | Opcode::PairsPrep
+                | Opcode::PairsLoop
+                | Opcode::GenericCallPrep
+                | Opcode::GenericCallLoop
+                | Opcode::GeneralizedIterPrep
+                | Opcode::GeneralizedIterLoop => {
                     Some(usize::try_from(instruction.aux).map_err(|_| CompileError::Unsupported)?)
                 }
                 _ => None,
@@ -118,7 +126,9 @@ fn encode(ins: Instruction) -> Result<u64, CompileError> {
     match ins.op {
         LoadConst | Move | ClearLocalCell | GetGlobal | GetImport | Return | Not | Jump
         | JumpIf | JumpIfNot | ForPrep | ForLoop | CoerceForNumber | Add | Sub | Mul | Div
-        | FloorDiv | Mod | Pow | Equal | NotEqual | Less | LessEqual | Greater | GreaterEqual => {}
+        | FloorDiv | Mod | Pow | Equal | NotEqual | Less | LessEqual | Greater | GreaterEqual
+        | IpairsPrep | IpairsLoop | PairsPrep | PairsLoop | GenericCallPrep | GenericCallLoop
+        | GeneralizedIterPrep | GeneralizedIterLoop => {}
         LoadConstWide if ins.aux >= 0 => {}
         Call | FastCall if u8::try_from(ins.aux).is_ok() => {}
         CallMulti if ins.a < u8::MAX => {}
@@ -204,19 +214,31 @@ fn execute_instruction(
                 Step::Next
             });
         }
-        ForPrep => {
-            return Ok(if frame.for_prep(a)? {
-                Step::Next
-            } else {
-                Step::Branch
-            })
-        }
-        ForLoop => {
-            return Ok(if frame.for_loop(a)? {
-                Step::Branch
-            } else {
-                Step::Next
-            })
+        ForPrep | IpairsPrep | PairsPrep | ForLoop | IpairsLoop | PairsLoop | GenericCallPrep
+        | GenericCallLoop | GeneralizedIterPrep | GeneralizedIterLoop => {
+            let advanced = match opcode {
+                ForPrep => Some(frame.for_prep(a)?),
+                ForLoop => Some(frame.for_loop(a)?),
+                IpairsPrep => Some(frame.ipairs_prep(a)?),
+                IpairsLoop => Some(frame.ipairs_loop(a)?),
+                PairsPrep => Some(frame.pairs_prep(a)?),
+                PairsLoop => Some(frame.pairs_loop(a)?),
+                GenericCallPrep | GenericCallLoop => {
+                    frame.generic_iterator(a, b, c, aux as usize, *opcode == GenericCallLoop)?
+                }
+                GeneralizedIterPrep => frame.generalized_prep(a, b, c, aux)?,
+                GeneralizedIterLoop => frame.generalized_loop(a, b, c, aux as usize)?,
+                _ => unreachable!("only iterator instructions reach this arm"),
+            };
+            let backedge = matches!(
+                opcode,
+                ForLoop | IpairsLoop | PairsLoop | GenericCallLoop | GeneralizedIterLoop
+            );
+            return Ok(match advanced {
+                Some(advance) if advance == backedge => Step::Branch,
+                Some(_) => Step::Next,
+                None => Step::Exit(GeneratedExit::Pending { next_pc }),
+            });
         }
         Return => return Ok(Step::Exit(GeneratedExit::Return { first: a, count: b })),
         Call | FastCall => {
@@ -304,6 +326,14 @@ mod tests {
             LessEqual,
             Greater,
             GreaterEqual,
+            IpairsPrep,
+            IpairsLoop,
+            PairsPrep,
+            PairsLoop,
+            GenericCallPrep,
+            GenericCallLoop,
+            GeneralizedIterPrep,
+            GeneralizedIterLoop,
         ];
         assert_eq!(admitted.len(), expected.len());
         for opcode in expected {

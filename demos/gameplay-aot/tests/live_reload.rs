@@ -240,10 +240,6 @@ fn edited_helper_runs_native_after_background_compilation() -> Result<()> {
 ))]
 #[test]
 fn edited_numeric_loops_match_interpreter_and_stop_at_the_same_fuel_boundary() -> Result<()> {
-    use rustia::{AotExecutionMode, LiveActivation, VmErrorKind};
-    use rustia_player_jit::{Dispatch, NativeCode, PlayerCompiler};
-    use std::time::{Duration, Instant};
-
     const SOURCE: &[u8] = br#"return function(base)
         local total = 0
         for i = 1, base do
@@ -256,6 +252,46 @@ fn edited_numeric_loops_match_interpreter_and_stop_at_the_same_fuel_boundary() -
         return total
     end"#;
 
+    assert_loop_parity(SOURCE, &[(0., 0.), (1., 0.), (4., 21.)], false)
+}
+
+#[cfg(all(
+    feature = "player-jit",
+    feature = "aot-evidence",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn edited_generic_loops_match_interpreter_across_iterator_calls() -> Result<()> {
+    const SOURCE: &[u8] = br#"return function(base)
+        local total = 0
+        for _ in ipairs(items) do
+            total = total + 1
+        end
+        for _, v in pairs(items) do
+            total = total + v
+        end
+        for _, v in items do
+            total = total + v
+        end
+        for _, v in advance, base, 0 do
+            total = total + v
+        end
+        return total
+    end"#;
+
+    assert_loop_parity(SOURCE, &[(0., 15.), (1., 16.), (4., 25.)], true)
+}
+
+#[cfg(all(
+    feature = "player-jit",
+    feature = "aot-evidence",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+fn assert_loop_parity(source: &[u8], cases: &[(f64, f64)], iterator_calls: bool) -> Result<()> {
+    use rustia::{AotExecutionMode, LiveActivation, VmErrorKind};
+    use rustia_player_jit::{Dispatch, NativeCode, PlayerCompiler};
+    use std::time::{Duration, Instant};
+
     let bundle = &scripts::LIVE_EDIT;
     let make_vm = || -> Result<_> {
         let mut vm = RustiaBuilder::standard()
@@ -263,8 +299,9 @@ fn edited_numeric_loops_match_interpreter_and_stop_at_the_same_fuel_boundary() -
             .aot_bundle(bundle)
             .build()?;
         vm.add_effect_fn("apply_damage", |_: i32, _: f64| {})?;
+        vm.exec("items = {1, 2, 3}; function advance(limit, previous) if previous < limit then return previous + 1, previous + 1 end end")?;
         let mut mount = bundle.mount_live(&mut vm)?;
-        mount.stage("damage.luau", Some(SOURCE))?;
+        mount.stage("damage.luau", Some(source))?;
         assert_eq!(mount.apply(&mut vm)?, LiveApply::Applied(1));
         Ok((vm, mount))
     };
@@ -300,7 +337,7 @@ fn edited_numeric_loops_match_interpreter_and_stop_at_the_same_fuel_boundary() -
     );
 
     native_vm.start_aot_evidence(AotExecutionMode::Enabled);
-    for (input, expected) in [(0., 0.), (1., 0.), (4., 21.)] {
+    for &(input, expected) in cases {
         assert_eq!(interpreted.entry().call::<_, f64>(&mut interp_vm, input)?, expected);
         assert_eq!(mount.entry().call::<_, f64>(&mut native_vm, input)?, expected);
     }
@@ -310,7 +347,7 @@ fn edited_numeric_loops_match_interpreter_and_stop_at_the_same_fuel_boundary() -
             Some(VmErrorKind::FuelExhausted { .. })
         ));
         let site = error.source_location().expect("fuel exhaustion has a source location");
-        (site.source.to_string(), site.line)
+        (site.source.to_string(), site.line, error.source_span())
     };
     let interp_site = error_site(
         interpreted.entry().call::<_, f64>(&mut interp_vm, 10_000.).unwrap_err(),
@@ -319,9 +356,17 @@ fn edited_numeric_loops_match_interpreter_and_stop_at_the_same_fuel_boundary() -
         mount.entry().call::<_, f64>(&mut native_vm, 10_000.).unwrap_err(),
     );
     assert_eq!(native_site, interp_site);
-    assert!(native_site.0.ends_with("damage.luau"));
+    if !iterator_calls {
+        assert!(native_site.0.ends_with("damage.luau"));
+    }
     let evidence = native_vm.take_aot_evidence().expect("loop evidence");
     let body = evidence.bodies().find(|body| body.module.ends_with("damage.luau")).unwrap();
     evidence.require_runtime_generated(body.module, Some(0))?;
+    let entry_count = u64::try_from(cases.len() + 1).unwrap();
+    if iterator_calls {
+        assert!(body.runtime_generated > entry_count);
+    } else {
+        assert_eq!(body.runtime_generated, entry_count);
+    }
     Ok(())
 }
