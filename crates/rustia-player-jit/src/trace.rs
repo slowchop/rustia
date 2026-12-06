@@ -190,7 +190,18 @@ fn encode(ins: Instruction) -> Result<u64, CompileError> {
         | ReturnCallExpandVarargs
         | ReturnCallExpand2Varargs
         | CheckMethod
-        | NameCall => {}
+        | NameCall
+        | NewArray
+        | Neg
+        | Len
+        | Concat
+        | GetIndex
+        | SetIndex
+        | GetTableKs
+        | SetTableKs
+        | SetGlobal
+        | AppendCallExpand => {}
+        AppendCall | AppendCallVarargs | AppendVarargs if ins.aux > 0 => {}
         LoadConst | Move | ClearLocalCell | GetGlobal | GetImport | Return | Not | Jump
         | JumpIf | JumpIfNot | ForPrep | ForLoop | CoerceForNumber | Add | Sub | Mul | Div
         | FloorDiv | Mod | Pow | Equal | NotEqual | Less | LessEqual | Greater | GreaterEqual
@@ -293,7 +304,26 @@ fn execute_instruction(
             frame.coerce_for_number(a, b, c)?;
             true
         }
+        NewArray => {
+            frame.new_array(a, b, c, aux)?;
+            true
+        }
+        Neg => frame.negate(a, b)?,
+        Len => frame.length(a, b)?,
+        Concat => frame.concatenate(a, b, c)?,
+        GetIndex => frame.get_index(a, b, c)?,
+        SetIndex => frame.set_index(a, b, c)?,
+        GetTableKs => frame.get_table_ks(a, b, c, aux)?,
+        SetTableKs => frame.set_table_ks(a, b, c, aux)?,
+        AppendVarargs => {
+            frame.append_varargs(a, aux as usize)?;
+            true
+        }
+        AppendCall | AppendCallVarargs => {
+            frame.append_call(a, b, c, aux as usize, *opcode == AppendCallVarargs)?
+        }
         GetGlobal => frame.get_global(a, aux)?,
+        SetGlobal => frame.set_global(a, aux)?,
         GetImport => frame.get_import(a, aux)?,
         Add => frame.add(a, b, c)?,
         Sub => frame.sub(a, b, c)?,
@@ -376,7 +406,8 @@ fn execute_instruction(
         | ReturnCallExpand
         | ReturnCallExpand2
         | ReturnCallExpandVarargs
-        | ReturnCallExpand2Varargs => {
+        | ReturnCallExpand2Varargs
+        | AppendCallExpand => {
             return Ok(Step::Exit(GeneratedExit::ExpandedCall { next_pc }));
         }
         Return => return Ok(Step::Exit(GeneratedExit::Return { first: a, count: b })),
@@ -430,6 +461,20 @@ mod tests {
             Err(CompileError::Unsupported)
         ));
     }
+    #[test]
+    fn table_append_requires_positive_destination_index() {
+        for opcode in [
+            Opcode::AppendCall,
+            Opcode::AppendCallVarargs,
+            Opcode::AppendVarargs,
+        ] {
+            assert!(encode(Instruction::with_aux(opcode, 0, 0, 0, 1)).is_ok());
+            for index in [0, -1] {
+                assert!(encode(Instruction::with_aux(opcode, 0, 0, 0, index)).is_err());
+            }
+        }
+    }
+
     #[test]
     fn trace_input_inventory_covers_every_vm_opcode() {
         use Opcode::*;
@@ -500,6 +545,16 @@ mod tests {
             ReturnCallExpand2Varargs,
             CheckMethod,
             NameCall,
+            NewArray,
+            Neg,
+            Len,
+            Concat,
+            GetIndex,
+            SetIndex,
+            GetTableKs,
+            SetTableKs,
+            SetGlobal,
+            AppendCallExpand,
         ];
         assert_eq!(admitted.len(), expected.len());
         for opcode in expected {
