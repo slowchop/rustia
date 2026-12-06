@@ -38,7 +38,7 @@ fn admission(
         return Admission::ExportShapeUnsupported;
     };
     for (pc, instruction) in body.code.iter().copied().enumerate() {
-        if encode(instruction).is_err() {
+        if crate::lowering::validate_operands(instruction).is_err() {
             return Admission::TraceOpcodeUnsupported {
                 pc,
                 opcode: instruction.op,
