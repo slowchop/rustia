@@ -209,10 +209,16 @@ fn edited_helper_runs_native_after_background_compilation() -> Result<()> {
     #[cfg(feature = "aot-evidence")]
     {
         let evidence = vm.take_aot_evidence().expect("edited helper evidence");
-        let body = evidence
-            .bodies()
-            .find(|body| body.module.ends_with("damage.luau") && body.prototype == Some(0))
-            .expect("edited helper body executed");
+        let mut rows = evidence.bodies().filter(|body| {
+            body.module
+                .strip_prefix("@rustia/bundle/")
+                .and_then(|module| module.split_once('/'))
+                .is_some_and(|(_, path)| path == edit.path())
+        });
+        let body = rows.next().expect("edited helper body executed");
+        assert!(rows.next().is_none(), "expected one edited helper body");
+        assert!(!body.packaged);
+        assert_eq!(body.prototype, Some(0));
         assert_eq!(body.runtime_generated, 1);
         evidence.require_runtime_generated(body.module, body.prototype)?;
 
