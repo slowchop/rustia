@@ -386,3 +386,99 @@ fn assert_loop_parity(source: &[u8], cases: &[(f64, f64)], iterator_calls: bool)
     }
     Ok(())
 }
+
+#[cfg(all(
+    feature = "player-jit",
+    feature = "aot-evidence",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn native_initializer_runs_only_for_the_first_require_of_its_revision() -> Result<()> {
+    use rustia::{AotExecutionMode, LiveActivation};
+    use rustia_player_jit::{CompileTarget, Dispatch, NativeCode, PlayerCompiler};
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        time::{Duration, Instant},
+    };
+
+    let bundle = &scripts::LIVE_LAZY;
+    let mut vm = RustiaBuilder::standard().aot_bundle(bundle).build()?;
+    let mut mount = bundle.mount_live(&mut vm)?;
+    let mut compiler = PlayerCompiler::new(256 * 1024, 256 * 1024).unwrap();
+    let id = compiler.register().unwrap();
+    let source = b"local bonus = 2; return function(base) return base + bonus end";
+    mount.stage("damage.luau", Some(source))?;
+    assert_eq!(mount.apply(&mut vm)?, LiveApply::Applied(1));
+    let edit = mount.accepted_edit("damage.luau").unwrap();
+    compiler.queue(id);
+    assert_eq!(
+        compiler
+            .dispatch_target(|_| {
+                Some((edit.clone(), edit.shared_source(), CompileTarget::Initializer))
+            })
+            .unwrap(),
+        Dispatch::Submitted(id)
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let reply = loop {
+        if let Some(reply) = compiler.try_reply().unwrap() {
+            break reply;
+        }
+        assert!(Instant::now() < deadline, "compiler did not reply");
+        std::thread::yield_now();
+    };
+    assert_eq!(reply.mount, id);
+    let NativeCode::Initializer(code) = reply.code.unwrap() else {
+        panic!("expected a compiled initializer");
+    };
+    let entries = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&entries);
+    assert_eq!(
+        mount.activate_generated_initializer(&mut vm, &reply.input, move |frame, pc| {
+            seen.fetch_add(1, Ordering::Relaxed);
+            code.execute(frame, pc)
+        })?,
+        LiveActivation::Activated
+    );
+    assert_eq!(
+        mount.activate_generated_initializer(&mut vm, &edit, |_, _| panic!("replaced initializer"))?,
+        LiveActivation::Ineligible
+    );
+    vm.start_aot_evidence(AotExecutionMode::Enabled);
+    assert_eq!(mount.entry().call::<_, f64>(&mut vm, 10.)?, 12.);
+    assert_eq!(mount.entry().call::<_, f64>(&mut vm, 20.)?, 22.);
+    assert_eq!(entries.load(Ordering::Relaxed), 1);
+    let evidence = vm.take_aot_evidence().expect("initializer evidence");
+    let mut rows = evidence.bodies().filter(|body| {
+        body.prototype.is_none()
+            && body
+                .module
+                .strip_prefix("@rustia/bundle/")
+                .and_then(|module| module.split_once('/'))
+                .is_some_and(|(_, path)| path == edit.path())
+    });
+    let body = rows.next().expect("edited initializer executed");
+    assert!(rows.next().is_none());
+    assert!(!body.packaged);
+    assert_eq!(body.runtime_generated, 1);
+    evidence.require_runtime_generated(body.module, None)?;
+
+    mount.stage(
+        "damage.luau",
+        Some(b"local bonus = 3; return function(base) return base + bonus end"),
+    )?;
+    assert_eq!(mount.apply(&mut vm)?, LiveApply::Applied(2));
+    assert_eq!(
+        mount.activate_generated_initializer(&mut vm, &edit, |_, _| panic!("accepted stale edit"))?,
+        LiveActivation::Stale
+    );
+    assert_eq!(mount.entry().call::<_, f64>(&mut vm, 10.)?, 13.);
+    let edit = mount.accepted_edit("damage.luau").unwrap();
+    assert_eq!(
+        mount.activate_generated_initializer(&mut vm, &edit, |_, _| panic!("replayed an initializer"))?,
+        LiveActivation::Ineligible
+    );
+    assert_eq!(mount.entry().call::<_, f64>(&mut vm, 20.)?, 23.);
+    assert_eq!(entries.load(Ordering::Relaxed), 1);
+    Ok(())
+}

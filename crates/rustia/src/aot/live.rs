@@ -14,7 +14,7 @@ use rustia_vm::{vm::AotCallback, ModuleResolver, Program, ResolvedModule, Retain
 use std::path::Path;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Weak},
+    sync::{Arc, Mutex, Weak},
 };
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -28,7 +28,7 @@ type Sources = BTreeMap<&'static str, Arc<[u8]>>;
 struct LiveRevision {
     token: Arc<()>,
     sources: Sources,
-    programs: BTreeMap<&'static str, Program>,
+    programs: Mutex<BTreeMap<&'static str, Program>>,
     program_bytes: usize,
 }
 
@@ -187,6 +187,57 @@ impl LiveAotMount {
     ) -> Result<LiveActivation> {
         self.activate(lua, edit, |vm, root| {
             vm.attach_runtime_generated(root, crate::generated_frame::runtime_body(body))
+        })
+    }
+
+    /// Offer trusted generated code for an edited module's first require.
+    ///
+    /// The callback must implement the initializer of the exact edit. Rustia
+    /// leaves an existing cached result or in-progress load alone. The bundle
+    /// entry has already run during Apply and is ineligible.
+    pub fn activate_generated_initializer(
+        &mut self,
+        lua: &mut Rustia,
+        edit: &LiveAotEdit,
+        body: impl Fn(
+                &mut crate::GeneratedFrame<'_, '_, '_>,
+                usize,
+            ) -> crate::GeneratedResult<crate::GeneratedExit>
+            + Send
+            + Sync
+            + 'static,
+    ) -> Result<LiveActivation> {
+        let vm = lua.vm_mut();
+        self.active.as_value().raw(vm, "live mount entry")?;
+        vm.ensure_idle_capture_edit().map_err(Error::from_engine)?;
+        let Some(view) = self
+            .active_revision
+            .as_ref()
+            .filter(|view| Arc::ptr_eq(&view.token, &edit.token))
+        else {
+            return Ok(LiveActivation::Stale);
+        };
+        let cohort = self.active_cohort.expect("a published edit owns a cohort");
+        let identity = format!("{}{}", self.bundle.prefix(), edit.path);
+        if edit.path == self.bundle.entry()
+            || vm
+                .aot_import_has_started(cohort, &identity)
+                .map_err(Error::from_engine)?
+        {
+            return Ok(LiveActivation::Ineligible);
+        }
+
+        let mut programs = view
+            .programs
+            .lock()
+            .map_err(|_| Error::embed("live module programs lock is poisoned"))?;
+        let installed = programs.get_mut(edit.path).is_some_and(|program| {
+            program.install_runtime_initializer(crate::generated_frame::runtime_body(body))
+        });
+        Ok(if installed {
+            LiveActivation::Activated
+        } else {
+            LiveActivation::Ineligible
         })
     }
 
@@ -509,7 +560,7 @@ impl LiveAotMount {
         let candidate = Arc::new(LiveRevision {
             token: Arc::new(()),
             sources,
-            programs,
+            programs: Mutex::new(programs),
             program_bytes,
         });
         let view = Arc::clone(&candidate);
@@ -524,8 +575,14 @@ impl LiveAotMount {
                             "unknown bundle import {request:?} from {referrer:?}"
                         ))
                     })?;
-                let program = match view.programs.get(module.path) {
-                    Some(edited) => edited.clone(),
+                let edited = view
+                    .programs
+                    .lock()
+                    .map_err(|_| module_error("live module programs lock is poisoned".into()))?
+                    .get(module.path)
+                    .cloned();
+                let program = match edited {
+                    Some(edited) => edited,
                     None => bundle
                         .named_program(module)
                         .map_err(|error| module_error(error.to_string()))?,

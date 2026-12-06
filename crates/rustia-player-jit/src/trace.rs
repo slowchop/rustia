@@ -22,6 +22,8 @@ pub enum NativeCode {
     Scalar(NativeScalar),
     /// A function with VM-managed calls and continuation boundaries.
     Trace(NativeTrace),
+    /// A module chunk to install before the first require.
+    Initializer(NativeTrace),
 }
 
 /// Owns the executable body that drives the VM frame and its call exits.
@@ -63,10 +65,37 @@ pub(crate) fn compile(source: &[u8], budget: Arc<CodeBudget>) -> Result<NativeCo
 }
 
 fn compile_trace(source: &[u8], budget: Arc<CodeBudget>) -> Result<NativeTrace, CompileError> {
+    let (chunk, program) = compile_program(source)?;
+    compile_body(trace_body(&chunk, &program)?, budget)
+}
+
+pub(crate) fn compile_initializer(
+    source: &[u8],
+    budget: Arc<CodeBudget>,
+) -> Result<NativeCode, CompileError> {
+    let (chunk, program) = compile_program(source)?;
+    compile_body(initializer_body(&chunk, &program)?, budget).map(NativeCode::Initializer)
+}
+
+fn initializer_body<'a>(chunk: &Chunk, program: &'a Program) -> Result<&'a Function, CompileError> {
+    if !reload_initializer_shape(chunk, program) || program.main.code.len() > MAX_TRACE_INSTRUCTIONS
+    {
+        return Err(CompileError::Unsupported);
+    }
+    Ok(&program.main)
+}
+
+fn compile_program(source: &[u8]) -> Result<(Chunk, Program), CompileError> {
     let chunk = rustia_parser::parse_source_bytes(source).map_err(|_| CompileError::Unsupported)?;
     let options = CompileOptions::default().with_source_bytes("<player-jit>", source);
     let program = compile_with_options(&chunk, options).map_err(|_| CompileError::Unsupported)?;
-    let function = trace_body(&chunk, &program)?;
+    Ok((chunk, program))
+}
+
+fn compile_body(function: &Function, budget: Arc<CodeBudget>) -> Result<NativeTrace, CompileError> {
+    if function.code.len() > MAX_TRACE_INSTRUCTIONS {
+        return Err(CompileError::Unsupported);
+    }
     let instructions: Vec<_> = function
         .code
         .iter()
@@ -138,6 +167,8 @@ fn trace_body<'a>(chunk: &Chunk, program: &'a Program) -> Result<&'a Function, C
 fn encode(ins: Instruction) -> Result<u64, CompileError> {
     use Opcode::*;
     match ins.op {
+        LoadFunction if ins.aux >= 0 => {}
+        Halt | GetLocalCell | SetLocalCell => {}
         LoadConst | Move | ClearLocalCell | GetGlobal | GetImport | Return | Not | Jump
         | JumpIf | JumpIfNot | ForPrep | ForLoop | CoerceForNumber | Add | Sub | Mul | Div
         | FloorDiv | Mod | Pow | Equal | NotEqual | Less | LessEqual | Greater | GreaterEqual
@@ -189,6 +220,19 @@ fn execute_instruction(
             frame.load_const(a, aux as usize)?;
             true
         }
+        LoadFunction => {
+            frame.load_function(a, aux)?;
+            true
+        }
+        GetLocalCell => {
+            frame.get_local_cell(a, b)?;
+            true
+        }
+        SetLocalCell => {
+            frame.set_local_cell(a, b)?;
+            true
+        }
+        Halt => return Ok(Step::Exit(GeneratedExit::Halt)),
         GetUpvalue => {
             frame.get_upvalue(a, aux)?;
             true
@@ -353,6 +397,10 @@ mod tests {
             GeneralizedIterPrep,
             GeneralizedIterLoop,
             GetUpvalue,
+            LoadFunction,
+            GetLocalCell,
+            SetLocalCell,
+            Halt,
         ];
         assert_eq!(admitted.len(), expected.len());
         for opcode in expected {
