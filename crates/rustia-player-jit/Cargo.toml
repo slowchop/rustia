@@ -25,6 +25,7 @@ rustia-vm.workspace = true
 
 [target.'cfg(all(any(target_arch = "aarch64", target_arch = "x86_64"), any(target_os = "linux", target_os = "macos")))'.dev-dependencies]
 rustia-vm = { workspace = true, features = ["aot-evidence"] }
+rustia-conformance = { version = "0.0.1", path = "../rustia-conformance", features = ["compiled-corpus"] }
 
 [lints.rust]
 unsafe_code = "deny"

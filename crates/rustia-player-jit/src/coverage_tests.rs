@@ -234,3 +234,30 @@ fn whole_program_cranelift_execution_covers_initializer_and_nested_library_bodie
             .unwrap();
     }
 }
+
+#[test]
+#[ignore = "runs the strict pinned Luau corpus on a native host"]
+fn strict_runtime_corpus() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mode = std::env::var("RUSTIA_JIT_CORPUS_MODE").unwrap_or_else(|_| "default".into());
+    let selection = std::env::var("RUSTIA_JIT_CORPUS_CASE").ok();
+    let report = rustia_conformance::compiled_corpus::run_runtime_corpus(
+        &repo,
+        &mode,
+        selection.as_deref(),
+        |program| {
+            compile_program_bodies(program, 8 * 1024 * 1024).map_err(|error| error.to_string())
+        },
+    )
+    .unwrap();
+    for error in &report.failures {
+        eprintln!("FAIL\t{mode}\t{error}");
+    }
+    println!(
+        "{mode}: {} runtime passes, {} expected frontend rejections, {} failures",
+        report.passed,
+        report.frontend_rejections,
+        report.failures.len()
+    );
+    assert!(report.failures.is_empty());
+}

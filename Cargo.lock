@@ -2703,6 +2703,7 @@ dependencies = [
  "region",
  "rustia",
  "rustia-compiler",
+ "rustia-conformance",
  "rustia-parser",
  "rustia-vm",
 ]
