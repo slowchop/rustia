@@ -17,10 +17,10 @@
       "rustia-vm",
       "rustia-compiler",
       "rustia",
-      "rustia-player-jit",
       "rustia-build",
       "rustia-cli",
-      "rustia-conformance"
+      "rustia-conformance",
+      "rustia-player-jit"
     ],
     "benchmark_crate_status": "blocked until standalone split or rustia-adapter strategy is chosen"
   },
@@ -80,12 +80,22 @@
       "publish": false,
       "role": "public-rustia-crate",
       "package_file_audit": {
-        "file_count": 13,
+        "file_count": 16,
         "forbidden_path_violations": 0
       },
       "internal_dependencies": [
         {
           "name": "rustia-parser",
+          "requirement": "^0.0.1",
+          "optional": false
+        },
+        {
+          "name": "rustia-parser",
+          "requirement": "^0.0.1",
+          "optional": false
+        },
+        {
+          "name": "rustia-vm",
           "requirement": "^0.0.1",
           "optional": false
         },
@@ -103,6 +113,11 @@
           "name": "rustia",
           "requirement": "^0.0.1",
           "optional": false
+        },
+        {
+          "name": "rustia-conformance",
+          "requirement": "^0.0.1",
+          "optional": false
         }
       ],
       "status": "blocked",
@@ -113,7 +128,7 @@
         },
         {
           "code": "internal_dependencies_unpublished",
-          "detail": "Requires published or removed internal crates first: rustia-parser, rustia-vm, rustia-compiler, rustia."
+          "detail": "Requires published or removed internal crates first: rustia-parser, rustia-parser, rustia-vm, rustia-vm, rustia-compiler, rustia, rustia-conformance."
         }
       ]
     },
@@ -124,7 +139,7 @@
       "publish": false,
       "role": "public-rustia-crate",
       "package_file_audit": {
-        "file_count": 64,
+        "file_count": 65,
         "forbidden_path_violations": 0
       },
       "internal_dependencies": [],
