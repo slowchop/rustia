@@ -15470,16 +15470,15 @@ impl Vm {
         let buffer = self.buffer_arg(args[0])?;
         let bit_offset = self.buffer_bit_offset_arg(args[1])?;
         let bit_count = self.buffer_bit_count_arg(args[2])?;
-        self.check_buffer_bit_range(buffer, bit_offset, bit_count)?;
+        let (byte_offset, first_bit, byte_count) =
+            self.buffer_bit_window(buffer, bit_offset, bit_count)?;
         if bit_count == 0 {
             return Ok(Value::number(0.0));
         }
-        let byte_offset = bit_offset / 8;
-        let byte_count = (bit_offset % 8 + bit_count).div_ceil(8);
         let bytes = self.buffer_read_checked(buffer, byte_offset, byte_count)?;
         let mut result = 0u32;
         for bit in 0..bit_count {
-            let absolute = bit_offset % 8 + bit;
+            let absolute = first_bit + bit;
             let byte = bytes[absolute / 8];
             if byte & (1 << (absolute % 8)) != 0 {
                 result |= 1 << bit;
@@ -15630,15 +15629,14 @@ impl Vm {
         let bit_offset = self.buffer_bit_offset_arg(args[1])?;
         let bit_count = self.buffer_bit_count_arg(args[2])?;
         let value = self.buffer_integer_arg(args[3])? as u32;
-        self.check_buffer_bit_range(buffer, bit_offset, bit_count)?;
+        let (byte_offset, first_bit, byte_count) =
+            self.buffer_bit_window(buffer, bit_offset, bit_count)?;
         if bit_count == 0 {
             return Ok(());
         }
-        let byte_offset = bit_offset / 8;
-        let byte_count = (bit_offset % 8 + bit_count).div_ceil(8);
         let mut bytes = self.buffer_read_checked(buffer, byte_offset, byte_count)?;
         for bit in 0..bit_count {
-            let absolute = bit_offset % 8 + bit;
+            let absolute = first_bit + bit;
             let mask = 1u8 << (absolute % 8);
             let byte = &mut bytes[absolute / 8];
             if value & (1 << bit) != 0 {
@@ -15686,8 +15684,15 @@ impl Vm {
         Ok(integer as usize)
     }
 
-    fn buffer_bit_offset_arg(&mut self, value: Value) -> Result<usize> {
-        self.buffer_offset_arg(value)
+    fn buffer_bit_offset_arg(&mut self, value: Value) -> Result<u64> {
+        let number = self
+            .coerce_to_number(value)?
+            .ok_or_else(|| Error::new(ErrorKind::TypeError { expected: "number" }))?;
+        let integer = number.trunc();
+        if !integer.is_finite() || integer < 0.0 || integer >= u64::MAX as f64 {
+            return Err(buffer_out_of_bounds());
+        }
+        Ok(integer as u64)
     }
 
     fn buffer_bit_count_arg(&mut self, value: Value) -> Result<usize> {
@@ -15742,26 +15747,29 @@ impl Vm {
         }
     }
 
-    fn check_buffer_bit_range(
+    fn buffer_bit_window(
         &mut self,
         buffer: u32,
-        bit_offset: usize,
+        bit_offset: u64,
         bit_count: usize,
-    ) -> Result<()> {
+    ) -> Result<(usize, usize, usize)> {
         let len = self.heap.buffer_len(buffer).ok_or_else(|| {
             Error::new(ErrorKind::InvalidProgram {
                 reason: "buffer handle is missing",
             })
         })?;
-        let bit_len = len.checked_mul(8).ok_or_else(buffer_out_of_bounds)?;
         let end = bit_offset
-            .checked_add(bit_count)
+            .checked_add(bit_count as u64)
             .ok_or_else(buffer_out_of_bounds)?;
-        if end > bit_len {
-            Err(buffer_out_of_bounds())
-        } else {
-            Ok(())
+        // Check against the byte length so a usable buffer's bit length need
+        // never fit the host pointer width. The validated byte offset fits usize.
+        if end.div_ceil(8) > len as u64 {
+            return Err(buffer_out_of_bounds());
         }
+        let byte_offset = (bit_offset / 8) as usize;
+        let first_bit = (bit_offset % 8) as usize;
+        let byte_count = (first_bit + bit_count).div_ceil(8);
+        Ok((byte_offset, first_bit, byte_count))
     }
 
     fn native_rawequal(&mut self, args: &[Value]) -> Result<Value> {

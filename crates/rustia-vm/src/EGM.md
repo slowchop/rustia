@@ -71,3 +71,5 @@ VM calls execute guest code, mutate heap and counters, allocate/collect, and may
 From the repository root, run `cargo test --locked -p rustia-vm` and repeat with
 `--features send`. Compile the transferable lower-level boundary for Wasm with
 `cargo check --locked -p rustia-vm --target wasm32-unknown-unknown --features send`.
+
+Buffer bit operations validate wide bit offsets against the byte length before indexing. This preserves the pinned large-buffer cases on Wasm32. [Buffer fixture](../../../conformance/upstream/luau-0.709/tests/conformance/buffers.luau)
