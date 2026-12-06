@@ -26,7 +26,6 @@ fn typed_manifest_rejects_mistakes() {
         ),
         (format!("{MANIFEST}\nmode=123"), "mode"),
         (format!("{MANIFEST}\nmode='stric-chunk'"), "mode"),
-        (format!("{MANIFEST}\nmode='chunk'"), "moddable paths"),
         (format!("{MANIFEST}\nmode='strict-chunk'"), "moddable paths"),
         (MANIFEST.replace("score.luau", "../score.luau"), "canonical"),
         (
@@ -51,6 +50,8 @@ fn typed_manifest_rejects_mistakes() {
             .expect("malformed declaration");
         assert!(error.contains(message), "{error}");
     }
+    let config = format!("{MANIFEST}\nmode='chunk'\nmodules=['damage.luau']");
+    assert!(manifest::read(&config).is_ok());
 }
 
 #[test]

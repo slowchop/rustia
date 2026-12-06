@@ -16,9 +16,19 @@ pub type RuntimeGeneratedBody = Arc<
     dyn for<'a, 'h> Fn(&mut GeneratedFrame<'a, 'h>, usize) -> Result<GeneratedExit> + Send + Sync,
 >;
 
-pub(super) enum GeneratedEntry {
+#[derive(Clone)]
+pub(crate) enum GeneratedEntry {
     Static(GeneratedBody),
     Runtime(RuntimeGeneratedBody),
+}
+
+impl std::fmt::Debug for GeneratedEntry {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Static(_) => "Static",
+            Self::Runtime(_) => "Runtime",
+        })
+    }
 }
 
 impl GeneratedEntry {
@@ -509,7 +519,7 @@ impl Vm {
             return None;
         }
         if let Some(body) = program.generated_body(prototype) {
-            return Some(GeneratedEntry::Static(body));
+            return Some(body.clone());
         }
         let loaded = self.dynamic_programs.get(program_id?)?;
         let (attached_prototype, body) = loaded.runtime_generated.as_ref()?;
