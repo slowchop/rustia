@@ -231,6 +231,16 @@ async function verifyLazyBodies(BrowserGame) {
         equal(stale.compiled_entries(), 0);
         equal(outer.compiled_entries() > 0, true);
         equal(inner.compiled_entries() > 0, true);
+
+        const third = retain(game.edit(source(5)));
+        const late = retain(third.initializer());
+        const totalBefore = game.compiled_entries();
+        equal(game.hit(20), 25);
+        equal(game.promote(late, await late.compile()), false);
+        equal(game.hit(20), 25);
+        equal(game.score(), 86);
+        equal(late.compiled_entries(), 0);
+        equal(game.compiled_entries(), totalBefore);
     } finally {
         for (const handle of handles) handle.free();
         game.free();
