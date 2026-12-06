@@ -191,8 +191,20 @@ fn finalize(
     Ok((owner, address))
 }
 
+#[repr(u64)]
+pub(crate) enum StepControl {
+    Stop,
+    Next,
+    Branch,
+}
+
+pub(crate) struct ContinuationInstruction {
+    pub encoded: u64,
+    pub branch_target: Option<usize>,
+}
+
 struct ContinuationState<'a> {
-    step: &'a mut dyn FnMut(u64, u64) -> bool,
+    step: &'a mut dyn FnMut(u64, u64) -> StepControl,
     panic: Option<Box<dyn std::any::Any + Send>>,
 }
 
@@ -203,10 +215,10 @@ extern "C" fn run_step(state: &mut ContinuationState<'_>, pc: u64, instruction: 
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         (state.step)(pc, instruction)
     })) {
-        Ok(should_continue) => u64::from(should_continue),
+        Ok(control) => control as u64,
         Err(payload) => {
             state.panic = Some(payload);
-            0
+            StepControl::Stop as u64
         }
     }
 }
@@ -217,7 +229,7 @@ pub(crate) struct NativeContinuation {
 }
 
 impl NativeContinuation {
-    pub(crate) fn call(&self, pc: usize, mut step: impl FnMut(u64, u64) -> bool) {
+    pub(crate) fn call(&self, pc: usize, mut step: impl FnMut(u64, u64) -> StepControl) {
         let mut state = ContinuationState {
             step: &mut step,
             panic: None,
@@ -230,9 +242,16 @@ impl NativeContinuation {
 }
 
 pub(crate) fn compile_continuation(
-    instructions: &[u64],
+    instructions: &[ContinuationInstruction],
     budget: Arc<CodeBudget>,
 ) -> Result<NativeContinuation, CompileError> {
+    if instructions.iter().any(|instruction| {
+        instruction
+            .branch_target
+            .is_some_and(|pc| pc >= instructions.len())
+    }) {
+        return Err(CompileError::Unsupported);
+    }
     let (memory, address) = finalize(budget, |ctx, module| {
         let pointer = module.target_config().pointer_type();
         ctx.func.signature.params.extend([
@@ -263,19 +282,23 @@ pub(crate) fn compile_continuation(
             dispatch.set_entry(index as u128, block);
         }
         dispatch.emit(&mut b, pc, stop);
-        for (index, (&block, &instruction)) in blocks.iter().zip(instructions).enumerate() {
+        for (index, (&block, instruction)) in blocks.iter().zip(instructions).enumerate() {
             b.switch_to_block(block);
             let pc = b.ins().iconst(types::I64, index as i64);
-            let instruction = b.ins().iconst(types::I64, instruction as i64);
+            let encoded = b.ins().iconst(types::I64, instruction.encoded as i64);
             let call = b
                 .ins()
-                .call_indirect(signature, callback, &[state, pc, instruction]);
-            let go = b.inst_results(call)[0];
+                .call_indirect(signature, callback, &[state, pc, encoded]);
+            let control = b.inst_results(call)[0];
+            let mut edges = Switch::new();
             if let Some(&next) = blocks.get(index + 1) {
-                b.ins().brif(go, next, &[], stop, &[]);
-            } else {
-                b.ins().jump(stop, &[]);
+                edges.set_entry(StepControl::Next as u128, next);
             }
+            if let Some(target) = instruction.branch_target {
+                let target = blocks[target];
+                edges.set_entry(StepControl::Branch as u128, target);
+            }
+            edges.emit(&mut b, control, stop);
         }
         b.switch_to_block(stop);
         b.ins().return_(&[]);
@@ -305,18 +328,40 @@ mod tests {
     #[test]
     fn continuation_stops_at_the_requested_boundary_and_does_not_unwind_through_code(
     ) -> Result<(), CompileError> {
-        let code = compile_continuation(&[111, 222, 333], Arc::new(CodeBudget::new(64 * 1024)))?;
+        let instructions = [
+            ContinuationInstruction {
+                encoded: 111,
+                branch_target: None,
+            },
+            ContinuationInstruction {
+                encoded: 222,
+                branch_target: None,
+            },
+            ContinuationInstruction {
+                encoded: 333,
+                branch_target: Some(0),
+            },
+        ];
+        let code = compile_continuation(&instructions, Arc::new(CodeBudget::new(64 * 1024)))?;
         let mut steps = Vec::new();
         code.call(0, |pc, instruction| {
             steps.push((pc, instruction));
-            pc == 0
+            if pc == 0 {
+                StepControl::Next
+            } else {
+                StepControl::Stop
+            }
         });
         assert_eq!(steps, [(0, 111), (1, 222)]);
         code.call(2, |pc, instruction| {
             steps.push((pc, instruction));
-            false
+            if pc == 2 {
+                StepControl::Branch
+            } else {
+                StepControl::Stop
+            }
         });
-        assert_eq!(steps, [(0, 111), (1, 222), (2, 333)]);
+        assert_eq!(steps, [(0, 111), (1, 222), (2, 333), (0, 111)]);
         code.call(3, |_, _| panic!("invalid PC entered the callback"));
 
         let panic = std::panic::catch_unwind(|| code.call(0, |_, _| panic!("step failed")))

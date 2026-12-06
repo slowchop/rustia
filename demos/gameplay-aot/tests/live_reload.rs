@@ -232,3 +232,96 @@ fn edited_helper_runs_native_after_background_compilation() -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(all(
+    feature = "player-jit",
+    feature = "aot-evidence",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn edited_numeric_loops_match_interpreter_and_stop_at_the_same_fuel_boundary() -> Result<()> {
+    use rustia::{AotExecutionMode, LiveActivation, VmErrorKind};
+    use rustia_player_jit::{Dispatch, NativeCode, PlayerCompiler};
+    use std::time::{Duration, Instant};
+
+    const SOURCE: &[u8] = br#"return function(base)
+        local total = 0
+        for i = 1, base do
+            for j = 1, 3 do
+                if i > j and j ~= 2 then
+                    total = total + i * j
+                end
+            end
+        end
+        return total
+    end"#;
+
+    let bundle = &scripts::LIVE_EDIT;
+    let make_vm = || -> Result<_> {
+        let mut vm = RustiaBuilder::standard()
+            .fuel(1_000)
+            .aot_bundle(bundle)
+            .build()?;
+        vm.add_effect_fn("apply_damage", |_: i32, _: f64| {})?;
+        let mut mount = bundle.mount_live(&mut vm)?;
+        mount.stage("damage.luau", Some(SOURCE))?;
+        assert_eq!(mount.apply(&mut vm)?, LiveApply::Applied(1));
+        Ok((vm, mount))
+    };
+
+    let (mut native_vm, mut mount) = make_vm()?;
+    let (mut interp_vm, interpreted) = make_vm()?;
+    let edit = mount.accepted_edit("damage.luau").expect("published edit");
+    let mut compiler = PlayerCompiler::new(256 * 1024, 256 * 1024).unwrap();
+    let id = compiler.register().unwrap();
+    compiler.queue(id);
+    assert_eq!(
+        compiler
+            .dispatch(|_| Some((edit.clone(), edit.shared_source())))
+            .unwrap(),
+        Dispatch::Submitted(id)
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let reply = loop {
+        if let Some(reply) = compiler.try_reply().unwrap() {
+            break reply;
+        }
+        assert!(Instant::now() < deadline, "compiler did not reply");
+        std::thread::yield_now();
+    };
+    let NativeCode::Trace(code) = reply.code.unwrap() else {
+        panic!("expected a compiled loop body");
+    };
+    assert_eq!(
+        mount.activate_generated(&mut native_vm, &reply.input, move |frame, pc| {
+            code.execute(frame, pc)
+        })?,
+        LiveActivation::Activated
+    );
+
+    native_vm.start_aot_evidence(AotExecutionMode::Enabled);
+    for (input, expected) in [(0., 0.), (1., 0.), (4., 21.)] {
+        assert_eq!(interpreted.entry().call::<_, f64>(&mut interp_vm, input)?, expected);
+        assert_eq!(mount.entry().call::<_, f64>(&mut native_vm, input)?, expected);
+    }
+    let error_site = |error: rustia::Error| {
+        assert!(matches!(
+            error.as_vm_error().map(|error| error.kind()),
+            Some(VmErrorKind::FuelExhausted { .. })
+        ));
+        let site = error.source_location().expect("fuel exhaustion has a source location");
+        (site.source.to_string(), site.line)
+    };
+    let interp_site = error_site(
+        interpreted.entry().call::<_, f64>(&mut interp_vm, 10_000.).unwrap_err(),
+    );
+    let native_site = error_site(
+        mount.entry().call::<_, f64>(&mut native_vm, 10_000.).unwrap_err(),
+    );
+    assert_eq!(native_site, interp_site);
+    assert!(native_site.0.ends_with("damage.luau"));
+    let evidence = native_vm.take_aot_evidence().expect("loop evidence");
+    let body = evidence.bodies().find(|body| body.module.ends_with("damage.luau")).unwrap();
+    evidence.require_runtime_generated(body.module, Some(0))?;
+    Ok(())
+}
