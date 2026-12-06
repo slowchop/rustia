@@ -246,8 +246,9 @@ fn edited_helper_runs_native_after_background_compilation() -> Result<()> {
 ))]
 #[test]
 fn edited_numeric_loops_match_interpreter_and_stop_at_the_same_fuel_boundary() -> Result<()> {
-    const SOURCE: &[u8] = br#"return function(base)
-        local total = 0
+    const SOURCE: &[u8] = br#"local bonus = 2
+    return function(base)
+        local total = bonus
         for i = 1, base do
             for j = 1, 3 do
                 if i > j and j ~= 2 then
@@ -258,7 +259,7 @@ fn edited_numeric_loops_match_interpreter_and_stop_at_the_same_fuel_boundary() -
         return total
     end"#;
 
-    assert_loop_parity(SOURCE, &[(0., 0.), (1., 0.), (4., 21.)], false)
+    assert_loop_parity(SOURCE, &[(0., 2.), (1., 2.), (4., 23.)], false)
 }
 
 #[cfg(all(

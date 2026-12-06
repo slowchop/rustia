@@ -88,7 +88,7 @@ fn pinned_corpus_inventory() {
                     continue;
                 }
             };
-            let trace = trace_body(&program).ok();
+            let trace = trace_body(&chunk, &program).ok();
             let scalar = crate::scalar::multiplier(&source).is_ok();
             for (index, body) in bodies(&program) {
                 counts[usize::from(index.is_some())] += 1;
@@ -120,7 +120,7 @@ fn inventory_covers_admitted_and_rejected_live_module_shapes() {
         let chunk = rustia_parser::parse_source_bytes(source).unwrap();
         let program = rustia_compiler::compile(&chunk).unwrap();
         let scalar = crate::scalar::multiplier(source).is_ok();
-        let trace = trace_body(&program).ok();
+        let trace = trace_body(&chunk, &program).ok();
         let body = &program.functions[0];
         admission(Some(0), body, scalar, trace, false)
     };
@@ -141,6 +141,10 @@ fn inventory_covers_admitted_and_rejected_live_module_shapes() {
     ));
     assert_eq!(
         classify(b"local scale = 2; return function(base) return base * scale end"),
+        Admission::TraceInput
+    );
+    assert_eq!(
+        classify(b"local scale = 2; return function(base) scale += 1; return base * scale end"),
         Admission::TraceShapeUnsupported
     );
 }

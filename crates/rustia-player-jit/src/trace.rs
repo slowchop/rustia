@@ -7,6 +7,10 @@ use crate::{
     CompileError, NativeScalar,
 };
 use rustia::{GeneratedExit, GeneratedFrame, GeneratedResult};
+use rustia_compiler::{
+    compile_with_options, source_bundle::reload_initializer_shape, CompileOptions,
+};
+use rustia_parser::Chunk;
 use rustia_vm::{Function, Instruction, Opcode, Program};
 use std::sync::Arc;
 
@@ -60,8 +64,9 @@ pub(crate) fn compile(source: &[u8], budget: Arc<CodeBudget>) -> Result<NativeCo
 
 fn compile_trace(source: &[u8], budget: Arc<CodeBudget>) -> Result<NativeTrace, CompileError> {
     let chunk = rustia_parser::parse_source_bytes(source).map_err(|_| CompileError::Unsupported)?;
-    let program = rustia_compiler::compile(&chunk).map_err(|_| CompileError::Unsupported)?;
-    let function = trace_body(&program)?;
+    let options = CompileOptions::default().with_source_bytes("<player-jit>", source);
+    let program = compile_with_options(&chunk, options).map_err(|_| CompileError::Unsupported)?;
+    let function = trace_body(&chunk, &program)?;
     let instructions: Vec<_> = function
         .code
         .iter()
@@ -95,20 +100,29 @@ fn compile_trace(source: &[u8], budget: Arc<CodeBudget>) -> Result<NativeTrace, 
     compile_continuation(&instructions, budget).map(NativeTrace)
 }
 
-fn trace_body(program: &Program) -> Result<&Function, CompileError> {
-    let [function] = program.functions.as_slice() else {
+fn trace_body<'a>(chunk: &Chunk, program: &'a Program) -> Result<&'a Function, CompileError> {
+    if !reload_initializer_shape(chunk, program) {
+        return Err(CompileError::Unsupported);
+    }
+    // Live reload admits a sequence of local bindings and one final return of
+    // a function literal. Read its prototype from the emitted return pair.
+    let Some([closure, export]) = program
+        .main
+        .code
+        .windows(2)
+        .find(|pair| pair[1].op == Opcode::Return)
+    else {
         return Err(CompileError::Unsupported);
     };
-    let [closure, export, ..] = program.main.code.as_slice() else {
-        return Err(CompileError::Unsupported);
-    };
+    let prototype = usize::try_from(closure.aux).map_err(|_| CompileError::Unsupported)?;
+    let function = program
+        .functions
+        .get(prototype)
+        .ok_or(CompileError::Unsupported)?;
     if closure.op != Opcode::LoadFunction
-        || closure.aux != 0
-        || export.op != Opcode::Return
         || export.a != closure.a
         || export.b != 1
         || function.is_vararg
-        || !function.upvalues.is_empty()
         || !function.captured_registers.is_empty()
         || function.code.len() > MAX_TRACE_INSTRUCTIONS
         || !function
@@ -128,7 +142,7 @@ fn encode(ins: Instruction) -> Result<u64, CompileError> {
         | JumpIf | JumpIfNot | ForPrep | ForLoop | CoerceForNumber | Add | Sub | Mul | Div
         | FloorDiv | Mod | Pow | Equal | NotEqual | Less | LessEqual | Greater | GreaterEqual
         | IpairsPrep | IpairsLoop | PairsPrep | PairsLoop | GenericCallPrep | GenericCallLoop
-        | GeneralizedIterPrep | GeneralizedIterLoop => {}
+        | GeneralizedIterPrep | GeneralizedIterLoop | GetUpvalue => {}
         LoadConstWide if ins.aux >= 0 => {}
         Call | FastCall if u8::try_from(ins.aux).is_ok() => {}
         CallMulti if ins.a < u8::MAX => {}
@@ -173,6 +187,10 @@ fn execute_instruction(
         }
         LoadConstWide => {
             frame.load_const(a, aux as usize)?;
+            true
+        }
+        GetUpvalue => {
+            frame.get_upvalue(a, aux)?;
             true
         }
         Move => {
@@ -334,6 +352,7 @@ mod tests {
             GenericCallLoop,
             GeneralizedIterPrep,
             GeneralizedIterLoop,
+            GetUpvalue,
         ];
         assert_eq!(admitted.len(), expected.len());
         for opcode in expected {
