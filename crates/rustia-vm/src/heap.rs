@@ -1417,10 +1417,13 @@ impl VmCell {
         reclaim_transaction_allocations: bool,
     ) {
         let transaction_active = !self.transactions.is_empty();
-        let mut rollback_roots = roots.to_vec();
-        if transaction_active {
+        let rollback_roots = if transaction_active && reclaim_transaction_allocations {
+            let mut rollback_roots = roots.to_vec();
             self.extend_transaction_reclamation_roots(&mut rollback_roots);
-        }
+            Some(rollback_roots)
+        } else {
+            None
+        };
         let tables = &mut self.tables;
         let functions = &mut self.functions;
         let upvalues = &mut self.upvalues;
@@ -1443,7 +1446,7 @@ impl VmCell {
                     sweep_weak_table(table, mode, &live);
                 }
             }
-            let reclaim_live = if transaction_active && reclaim_transaction_allocations {
+            let reclaim_live = if let Some(mut rollback_roots) = rollback_roots {
                 for transaction in &self.transactions {
                     for handle in root.strings.handles() {
                         if slot_handle_parts(handle).0 < transaction.checkpoint.strings {

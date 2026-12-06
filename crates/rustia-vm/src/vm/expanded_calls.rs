@@ -381,6 +381,7 @@ impl ExpandedCallState {
         outcome
     }
 
+    #[cfg(test)]
     pub(super) fn roots(&self, roots: &mut Vec<Value>) {
         for call in &self.calls {
             match call.callee {
