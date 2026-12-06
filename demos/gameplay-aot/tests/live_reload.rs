@@ -366,8 +366,17 @@ fn assert_loop_parity(source: &[u8], cases: &[(f64, f64)], iterator_calls: bool)
         assert!(native_site.0.ends_with("damage.luau"));
     }
     let evidence = native_vm.take_aot_evidence().expect("loop evidence");
-    let body = evidence.bodies().find(|body| body.module.ends_with("damage.luau")).unwrap();
-    evidence.require_runtime_generated(body.module, Some(0))?;
+    let mut rows = evidence.bodies().filter(|body| {
+        body.module
+            .strip_prefix("@rustia/bundle/")
+            .and_then(|module| module.split_once('/'))
+            .is_some_and(|(_, path)| path == edit.path())
+    });
+    let body = rows.next().expect("edited loop body executed");
+    assert!(rows.next().is_none(), "expected one edited loop body");
+    assert!(!body.packaged);
+    assert_eq!(body.prototype, Some(0));
+    evidence.require_runtime_generated(body.module, body.prototype)?;
     let entry_count = u64::try_from(cases.len() + 1).unwrap();
     if iterator_calls {
         assert!(body.runtime_generated > entry_count);
