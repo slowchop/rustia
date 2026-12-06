@@ -3,40 +3,90 @@ use rustia_compiler::{aot_inventory::bodies, CompileOptions, ExperimentalO2Optio
 use std::collections::BTreeSet;
 use std::{fs, path::Path};
 
+#[derive(Debug, PartialEq, Eq)]
+enum Admission {
+    FrontendOnly,
+    InitializerUnsupported,
+    ScalarInput,
+    TraceInput,
+    TraceOpcodeUnsupported { pc: usize, opcode: Opcode },
+    TraceShapeUnsupported,
+}
+
+fn admission(
+    index: Option<usize>,
+    body: &Function,
+    scalar: bool,
+    trace: Option<&Function>,
+    frontend_only: bool,
+) -> Admission {
+    if frontend_only {
+        return Admission::FrontendOnly;
+    }
+    if index.is_none() {
+        return Admission::InitializerUnsupported;
+    }
+    if scalar && index == Some(0) {
+        return Admission::ScalarInput;
+    }
+    if !trace.is_some_and(|trace| std::ptr::eq(trace, body)) {
+        return Admission::TraceShapeUnsupported;
+    }
+    for (pc, instruction) in body.code.iter().copied().enumerate() {
+        if encode(instruction).is_err() {
+            return Admission::TraceOpcodeUnsupported {
+                pc,
+                opcode: instruction.op,
+            };
+        }
+    }
+    Admission::TraceInput
+}
+
 #[test]
 fn pinned_corpus_inventory() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let manifest = fs::read_to_string(repo.join("conformance/MANIFEST.tsv")).unwrap();
-    let mut inputs = [0; Opcode::ALL.len()];
-    let mut counts = [0; 2];
-    for (mode, optimizer) in [
-        ("default", ExperimentalO2Options::default()),
+    for (mode, optimizer, frontend_only) in [
+        ("default", ExperimentalO2Options::default(), false),
         (
             "reachability-exact",
             ExperimentalO2Options::reachability_exact(),
+            true,
         ),
     ] {
+        let mut inputs = [0; Opcode::ALL.len()];
+        let mut counts = [0; 2];
         for row in manifest
             .lines()
             .filter(|line| !line.is_empty() && !line.starts_with('#'))
         {
             let fields: Vec<_> = row.splitn(7, '\t').collect();
-            let [id, _, _, _, "luau-0.709", _, path] = fields.as_slice() else {
-                continue;
+            let [id, _, _, _, oracle, _, path] = fields.as_slice() else {
+                panic!("malformed conformance row: {row}");
             };
+            if *oracle != "luau-0.709" {
+                continue;
+            }
             let source = fs::read(repo.join(path)).unwrap();
             let options = CompileOptions {
                 experimental_o2: optimizer,
                 ..CompileOptions::default()
             }
             .with_source_bytes(*path, &source);
-            let Ok(chunk) = rustia_parser::parse_source_bytes(&source) else {
-                println!("fixture\t{mode}\t{id}\tparser-rejected");
-                continue;
+            let chunk = match rustia_parser::parse_source_bytes(&source) {
+                Ok(chunk) => chunk,
+                Err(error) => {
+                    println!("fixture\t{mode}\t{id}\tparser-rejected\t{error:?}");
+                    continue;
+                }
             };
-            let Ok(program) = rustia_compiler::compile_with_options(&chunk, options) else {
-                println!("fixture\t{mode}\t{id}\tfrontend-rejected");
-                continue;
+            let program = match rustia_compiler::compile_with_options(&chunk, options) {
+                Ok(program) => program,
+                Err(error) => {
+                    println!("fixture\t{mode}\t{id}\tfrontend-rejected\t{error:?}");
+                    continue;
+                }
             };
             let trace = trace_body(&program).ok();
             let scalar = crate::scalar::multiplier(&source).is_ok();
@@ -51,33 +101,46 @@ fn pinned_corpus_inventory() {
                     .into_iter()
                     .map(|tag| Opcode::from_tag(tag).unwrap())
                     .collect();
-                let verdict = match index {
-                    _ if mode != "default" => "frontend-only",
-                    None => "initializer-unsupported",
-                    Some(i) if scalar && program.aot_body_len(i, None).is_some() => "scalar-input",
-                    Some(_) if trace.is_some_and(|trace| std::ptr::eq(trace, body)) => {
-                        if let Some((pc, op)) = body
-                            .code
-                            .iter()
-                            .copied()
-                            .enumerate()
-                            .find(|&(_, instruction)| encode(instruction).is_err())
-                            .map(|(pc, instruction)| (pc, instruction.op))
-                        {
-                            println!("rejection\t{mode}\t{id}\t{index:?}\t{pc}\t{op:?}");
-                            "trace-opcode-unsupported"
-                        } else {
-                            "trace-input"
-                        }
-                    }
-                    Some(_) => "trace-shape-unsupported",
-                };
-                println!("body\t{mode}\t{id}\t{index:?}\t{verdict}\t{opcodes:?}");
+                let verdict = admission(index, body, scalar, trace, frontend_only);
+                println!("body\t{mode}\t{id}\t{index:?}\t{verdict:?}\t{opcodes:?}");
             }
         }
+        assert!(counts.iter().all(|&count| count > 0), "{mode}: {counts:?}");
+        for (opcode, count) in Opcode::ALL.into_iter().zip(inputs) {
+            println!("opcode\t{mode}\t{opcode:?}\t{count}");
+        }
     }
-    assert!(counts.iter().all(|&count| count > 0));
-    for (opcode, count) in Opcode::ALL.into_iter().zip(inputs) {
-        println!("opcode\t{opcode:?}\t{count}");
-    }
+}
+
+#[test]
+fn inventory_covers_admitted_and_rejected_live_module_shapes() {
+    // The pinned oracle corpus primarily executes whole scripts. These
+    // controls exercise the exported-function form accepted by the live JIT.
+    let classify = |source: &[u8]| {
+        let chunk = rustia_parser::parse_source_bytes(source).unwrap();
+        let program = rustia_compiler::compile(&chunk).unwrap();
+        let scalar = crate::scalar::multiplier(source).is_ok();
+        let trace = trace_body(&program).ok();
+        let body = &program.functions[0];
+        admission(Some(0), body, scalar, trace, false)
+    };
+    assert_eq!(
+        classify(b"return function(base) return base * 2 end"),
+        Admission::ScalarInput
+    );
+    assert_eq!(
+        classify(b"return function(id) apply_damage(id, 20) end"),
+        Admission::TraceInput
+    );
+    assert!(matches!(
+        classify(b"return function(base) return base + 2 end"),
+        Admission::TraceOpcodeUnsupported {
+            opcode: Opcode::Add,
+            ..
+        }
+    ));
+    assert_eq!(
+        classify(b"local scale = 2; return function(base) return base * scale end"),
+        Admission::TraceShapeUnsupported
+    );
 }
