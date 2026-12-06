@@ -15,7 +15,7 @@ fn returned(statements: &[Stmt]) -> Result<&Expr, CompileError> {
     }
 }
 
-fn multiplier(source: &[u8]) -> Result<f64, CompileError> {
+pub(crate) fn multiplier(source: &[u8]) -> Result<f64, CompileError> {
     let chunk = parse_source_bytes(source).map_err(|_| CompileError::Unsupported)?;
     let Expr::Function {
         params,
