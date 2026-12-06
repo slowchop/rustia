@@ -33,3 +33,5 @@ The [offline match](match/EGM.md) exercises two host-selected rulesets from one 
 [The portable player test](tests/portable_player.rs) runs a live loop immediately, rejects a superseded portable result and promotes the exact new revision without replacing its VM state. It checks backend-specific entries and the same host damage listener.
 
 The portable initializer test verifies one first require, rejects a late initializer and enters two promoted prototypes sharing the loaded revision's captured value.
+
+The standalone player also builds for Arm64 Android with the NDK linker. Running it from an isolated directory checks the same bundled stock rules, confined editable directory, interpreter-to-native promotion and executable retirement. Android emulator execution and physical-device qualification are recorded separately in #236.
