@@ -48,6 +48,7 @@ export async function verify(BrowserGame, denyWorkers) {
 
         await verifyContinuations(BrowserGame);
         await verifyLargeBody(BrowserGame);
+        await verifyLazyBodies(BrowserGame);
 
         if (denyWorkers) {
             const fallback = editable.edit("return function(base) return base * 4 end");
@@ -182,6 +183,56 @@ async function verifyLargeBody(BrowserGame) {
             edit.free();
         }
     } finally {
+        game.free();
+    }
+}
+
+async function verifyLazyBodies(BrowserGame) {
+    const game = BrowserGame.lazy();
+    const handles = [];
+    const retain = edit => {
+        handles.push(edit);
+        return edit;
+    };
+    const source = bonus => `local bonus = ${bonus}
+        return function(base)
+            local function add(value)
+                return value + bonus
+            end
+            return add(base)
+        end`;
+    try {
+        const first = retain(game.edit(source(1)));
+        const stale = retain(first.initializer());
+        const staleResult = await stale.compile();
+
+        const second = retain(game.edit(source(3)));
+        const initializer = retain(second.initializer());
+        const outer = retain(second.prototype(0));
+        const inner = retain(second.prototype(1));
+        const initializerResult = await initializer.compile();
+        const prototypeResults = await Promise.all([outer.compile(), inner.compile()]);
+        equal(game.promote(stale, staleResult), false);
+        rejectPromotion(game, outer, initializerResult);
+        equal(game.promote(outer, prototypeResults[0]), false);
+        equal(game.promote(initializer, initializerResult), true);
+        equal(initializer.compiled_entries(), 0);
+        equal(game.hit(10), 13);
+        equal(initializer.compiled_entries(), 1);
+        equal(outer.compiled_entries(), 0);
+        equal(inner.compiled_entries(), 0);
+
+        equal(game.promote(initializer, initializerResult), false);
+        equal(game.promote(outer, prototypeResults[0]), true);
+        equal(game.promote(inner, prototypeResults[1]), true);
+        equal(game.hit(20), 23);
+        equal(game.score(), 36);
+        equal(initializer.compiled_entries(), 1);
+        equal(stale.compiled_entries(), 0);
+        equal(outer.compiled_entries() > 0, true);
+        equal(inner.compiled_entries() > 0, true);
+    } finally {
+        for (const handle of handles) handle.free();
         game.free();
     }
 }

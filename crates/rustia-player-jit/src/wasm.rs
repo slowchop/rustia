@@ -31,10 +31,18 @@ const INVALID_PC: i32 = -1;
 /// branch, or two to return control to the VM. The export reports zero after
 /// a VM exit and one for an invalid continuation PC.
 pub fn compile_continuation(source: &[u8]) -> Result<Vec<u8>, crate::CompileError> {
-    use crate::{lowering, CompileError, CompileTarget};
+    compile_continuation_target(source, crate::CompileTarget::Export)
+}
+
+/// Emit a continuation module for a selected initializer or prototype.
+pub fn compile_continuation_target(
+    source: &[u8],
+    target: crate::CompileTarget,
+) -> Result<Vec<u8>, crate::CompileError> {
+    use crate::{lowering, CompileError};
 
     let (chunk, program) = lowering::compile_program(source)?;
-    let function = lowering::select_body(&chunk, &program, CompileTarget::Export)?;
+    let function = lowering::select_body(&chunk, &program, target)?;
     let count = function.code.len();
     if count == 0 || count >= i32::MAX as usize {
         return Err(CompileError::Unsupported);
