@@ -33,3 +33,16 @@ The [offline match](match/EGM.md) exercises two host-selected rulesets from one 
 [The portable player test](tests/portable_player.rs) runs a live loop immediately, rejects a superseded portable result and promotes the exact new revision without replacing its VM state. It checks backend-specific entries and the same host damage listener.
 
 The portable initializer test verifies one first require, rejects a late initializer and enters two promoted prototypes sharing the loaded revision's captured value.
+
+
+## iOS portable player acceptance
+
+Build the portable test executable from a clean checkout with the iOS SDK and an external Cargo target directory:
+
+```sh
+cargo test --locked --release --target aarch64-apple-ios \
+  --manifest-path demos/gameplay-aot/Cargo.toml --features player-jit \
+  --test portable_player --no-run --message-format=json
+```
+
+Select the single `portable_player` executable from Cargo's artifact output and record its SHA-256. Use the existing [mobile signing and launch procedure](../../design/96-browser-platform-acceptance.md#reproduce-native-mobile-contracts) to build and verify a source-free development app. Require the physical device's connectivity check before and during the offline launch. Run `packaged_portable_edit_preserves_two_matches_and_a_suspended_call` as an exact test. Its host reads a local edit from the app sandbox, stages it and verifies immediate execution, portable promotion and continued execution of a suspended old revision. The second VM keeps the shipped rules and its own damage log. Packaging or simulator builds do not qualify physical-device execution.
