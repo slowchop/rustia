@@ -6,7 +6,7 @@ use crate::{
     scalar::compile_with_budget,
     CompileError, NativeScalar,
 };
-use rustia::{GeneratedExit, GeneratedFrame, GeneratedResult};
+use rustia::{GeneratedBuiltin, GeneratedExit, GeneratedFrame, GeneratedResult};
 use rustia_compiler::{
     compile_with_options, source_bundle::reload_initializer_shape, CompileOptions,
 };
@@ -203,7 +203,9 @@ fn encode(ins: Instruction) -> Result<u64, CompileError> {
         | GetTableKs
         | SetTableKs
         | SetGlobal
-        | AppendCallExpand => {}
+        | AppendCallExpand
+        | TableCreate
+        | ConcatArgs => {}
         AppendCall | AppendCallVarargs | AppendVarargs if ins.aux > 0 => {}
         LoadConst | Move | ClearLocalCell | GetGlobal | GetImport | Return | Not | Jump
         | JumpIf | JumpIfNot | ForPrep | ForLoop | CoerceForNumber | Add | Sub | Mul | Div
@@ -305,6 +307,14 @@ fn execute_instruction(
         }
         CoerceForNumber => {
             frame.coerce_for_number(a, b, c)?;
+            true
+        }
+        TableCreate => {
+            frame.library_call(GeneratedBuiltin::TABLE_CREATE, a, b, c, aux)?;
+            true
+        }
+        ConcatArgs => {
+            frame.library_call(GeneratedBuiltin::CONCAT_ARGS, a, b, c, aux)?;
             true
         }
         NewArray => {
@@ -573,6 +583,8 @@ mod tests {
             SetTableKs,
             SetGlobal,
             AppendCallExpand,
+            TableCreate,
+            ConcatArgs,
         ];
         assert_eq!(admitted.len(), expected.len());
         for opcode in expected {
