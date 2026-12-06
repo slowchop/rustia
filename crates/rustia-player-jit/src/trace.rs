@@ -84,7 +84,10 @@ pub(crate) fn compile_prototype(
     budget: Arc<CodeBudget>,
     index: u32,
 ) -> Result<NativeCode, CompileError> {
-    let (_, program) = compile_program(source)?;
+    let (chunk, program) = compile_program(source)?;
+    if !reload_initializer_shape(&chunk, &program) {
+        return Err(CompileError::Unsupported);
+    }
     let function = program
         .functions
         .get(index as usize)
@@ -473,6 +476,21 @@ mod tests {
                 assert!(encode(Instruction::with_aux(opcode, 0, 0, 0, index)).is_err());
             }
         }
+    }
+
+    #[test]
+    fn explicit_prototypes_use_live_initializer_admission() {
+        let budget = Arc::new(CodeBudget::new(64 * 1024));
+        let local = b"return function(x) local score = x; local function add() score += 1; return score end; return add() end";
+        let module = b"local score = 0; return function() local function add() local function write() score += 1; return score end; return write() end; return add() end";
+        assert!(matches!(
+            compile_prototype(local, Arc::clone(&budget), 1),
+            Ok(NativeCode::Prototype { index: 1, .. })
+        ));
+        assert!(matches!(
+            compile_prototype(module, budget, 2),
+            Err(CompileError::Unsupported)
+        ));
     }
 
     #[test]
