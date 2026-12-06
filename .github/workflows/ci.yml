@@ -287,6 +287,39 @@ jobs:
       - name: Execute native player JIT contracts
         run: cargo test --locked -p rustia-player-jit --target x86_64-pc-windows-msvc
 
+      - name: Execute the installed Windows two-VM player
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $target = 'x86_64-pc-windows-msvc'
+          $manifest = 'demos/gameplay-aot/Cargo.toml'
+          $build = Join-Path $env:RUNNER_TEMP 'rustia-player-target'
+          $features = 'player-jit,aot-evidence'
+          cargo build --locked --release --manifest-path $manifest --target-dir $build --target $target --features $features --bin rustia-player-live
+          if ($LASTEXITCODE -ne 0) { throw 'Player build failed' }
+          cargo test --locked --release --manifest-path $manifest --target-dir $build --target $target --features $features --test live_edit_effects
+          if ($LASTEXITCODE -ne 0) { throw 'Player effect tests failed' }
+          $install = Join-Path $env:RUNNER_TEMP ("rustia-player-" + [Guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $install | Out-Null
+          try {
+            $game = Join-Path $install 'game.exe'
+            Copy-Item -LiteralPath (Join-Path $build "$target/release/rustia-player-live.exe") -Destination $game
+            Get-FileHash -LiteralPath $game -Algorithm SHA256
+            Push-Location -LiteralPath $install
+            try {
+              $output = & $game (Join-Path $install 'mods')
+              $expected = 'windows x86_64: interpreted=20 sleeping=10 compiled=20 edited_score=80 stock_score=50 listeners=1,1 stale=rejected retired_bytes=0'
+              if ($LASTEXITCODE -ne 0 -or ($output -join "`n") -ne $expected) {
+                throw "Installed player produced an unexpected receipt: $output"
+              }
+              $output
+            } finally {
+              Pop-Location
+            }
+          } finally {
+            Remove-Item -LiteralPath $install -Recurse -Force
+          }
+
   webkit-runtime:
     name: Browser runtime (headless WebKit)
     if: github.event.repository.private == false

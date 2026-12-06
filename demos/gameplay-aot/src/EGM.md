@@ -13,3 +13,5 @@ The `aot-evidence` controls in [tests.rs](tests.rs) check engine entries for bot
 [offline_main.rs](offline_main.rs) interleaves two matches in separate VMs, registers host damage, retains the advance closure and checks compiled execution on each tick.
 
 [player_main.rs](player_main.rs) runs [the installed player-edit example](player.rs). It changes only one mount's filesystem overrides, checks the original suspended swing and stock AOT VM, and observes native promotion, stale reply rejection and code-budget release.
+
+The Windows x86-64 installed player stages the exact bytes from its trusted edit producer with `LiveAotMount::stage`. The producer writes the edited file in a fresh test directory. macOS and Linux stage from the confined directory scan. Both routes use the same revision and promotion checks.
