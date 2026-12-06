@@ -346,22 +346,36 @@ fn assert_loop_parity(source: &[u8], cases: &[(f64, f64)], iterator_calls: bool)
 
     native_vm.start_aot_evidence(AotExecutionMode::Enabled);
     for &(input, expected) in cases {
-        assert_eq!(interpreted.entry().call::<_, f64>(&mut interp_vm, input)?, expected);
-        assert_eq!(mount.entry().call::<_, f64>(&mut native_vm, input)?, expected);
+        assert_eq!(
+            interpreted.entry().call::<_, f64>(&mut interp_vm, input)?,
+            expected
+        );
+        assert_eq!(
+            mount.entry().call::<_, f64>(&mut native_vm, input)?,
+            expected
+        );
     }
     let error_site = |error: rustia::Error| {
         assert!(matches!(
             error.as_vm_error().map(|error| error.kind()),
             Some(VmErrorKind::FuelExhausted { .. })
         ));
-        let site = error.source_location().expect("fuel exhaustion has a source location");
+        let site = error
+            .source_location()
+            .expect("fuel exhaustion has a source location");
         (site.source.to_string(), site.line, error.source_span())
     };
     let interp_site = error_site(
-        interpreted.entry().call::<_, f64>(&mut interp_vm, 10_000.).unwrap_err(),
+        interpreted
+            .entry()
+            .call::<_, f64>(&mut interp_vm, 10_000.)
+            .unwrap_err(),
     );
     let native_site = error_site(
-        mount.entry().call::<_, f64>(&mut native_vm, 10_000.).unwrap_err(),
+        mount
+            .entry()
+            .call::<_, f64>(&mut native_vm, 10_000.)
+            .unwrap_err(),
     );
     assert_eq!(native_site, interp_site);
     if !iterator_calls {
