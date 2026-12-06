@@ -14,6 +14,9 @@ use wasm_bindgen::{closure::ScopedClosure, prelude::*};
 
 rustia::bundles!(scripts);
 
+#[cfg(feature = "corpus")]
+mod corpus;
+
 #[wasm_bindgen(inline_js = "
 const edits = new WeakMap();
 const results = new WeakMap();
@@ -59,9 +62,16 @@ export async function compileRequest(request) {
     const input = edits.get(request);
     if (!input?.bytes.length) throw new WebAssembly.CompileError('unsupported edit');
     const module = await compileInWorker(input.bytes);
+    const invoke = buildEntry(module, input.continuation);
+    const result = Object.freeze({});
+    results.set(result, { request, call: invoke });
+    return result;
+}
+
+function buildEntry(module, continuation) {
     const exports = WebAssembly.Module.exports(module);
     const imports = WebAssembly.Module.imports(module);
-    const expectedImport = input.continuation
+    const expectedImport = continuation
         ? imports.length === 1 && imports[0].module === 'vm'
           && imports[0].name === 'step' && imports[0].kind === 'function'
         : imports.length === 0;
@@ -75,16 +85,20 @@ export async function compileRequest(request) {
     } };
     const call = new WebAssembly.Instance(module, { vm }).exports.call;
     if (call.length !== 1) throw new WebAssembly.CompileError('invalid generated export');
-    const invoke = input.continuation ? (pc, step) => {
+    return continuation ? (pc, step) => {
         // A VM step can synchronously call a metamethod that re-enters here.
         const previousStep = activeStep;
         activeStep = step;
         try { return call(pc); }
         finally { activeStep = previousStep; }
     } : call;
-    const result = Object.freeze({});
-    results.set(result, { request, call: invoke });
-    return result;
+}
+
+export function bindCorpusBody(bytes) {
+    if (next >= 0xffffffff) throw new Error('compiled body handle limit');
+    const call = buildEntry(new WebAssembly.Module(bytes), true);
+    callbacks.set(++next, call);
+    return next;
 }
 
 export function bindCompiled(request, result) {
@@ -114,6 +128,9 @@ extern "C" {
         pc: u32,
         step: &ScopedClosure<'_, dyn FnMut(u32, u32, u32) -> u32>,
     ) -> Result<u32, JsValue>;
+    #[cfg(feature = "corpus")]
+    #[wasm_bindgen(catch, js_name = bindCorpusBody)]
+    fn bind_corpus_body(bytes: Vec<u8>) -> Result<u32, JsValue>;
     #[wasm_bindgen(js_name = dropCompiled)]
     fn drop_compiled(id: u32);
 }
@@ -130,15 +147,32 @@ impl CompiledBody {
         frame: &mut GeneratedFrame<'_, '_, '_>,
         pc: usize,
     ) -> GeneratedResult<GeneratedExit> {
-        let start = u32::try_from(pc).map_err(|_| frame.invalid_pc(pc))?;
+        self.drive(pc, |pc, operands| {
+            frame
+                .execute_runtime_instruction(pc, operands)
+                .map(|step| match step {
+                    RuntimeStep::Next => Step::Next,
+                    RuntimeStep::Branch => Step::Branch,
+                    RuntimeStep::Exit(value) => Step::Exit(value),
+                })
+        })
+        .unwrap_or_else(|| Err(frame.invalid_pc(pc)))
+    }
+
+    fn drive<T, E>(
+        &self,
+        pc: usize,
+        mut execute: impl FnMut(usize, u64) -> Result<Step<T>, E>,
+    ) -> Option<Result<T, E>> {
+        let start = u32::try_from(pc).ok()?;
         let mut exit = None;
         let result = {
             let mut step = |pc: u32, low: u32, high: u32| {
                 let operands = u64::from(low) | (u64::from(high) << 32);
-                match frame.execute_runtime_instruction(pc as usize, operands) {
-                    Ok(RuntimeStep::Next) => 0,
-                    Ok(RuntimeStep::Branch) => 1,
-                    Ok(RuntimeStep::Exit(value)) => {
+                match execute(pc as usize, operands) {
+                    Ok(Step::Next) => 0,
+                    Ok(Step::Branch) => 1,
+                    Ok(Step::Exit(value)) => {
                         exit = Some(Ok(value));
                         2
                     }
@@ -151,11 +185,18 @@ impl CompiledBody {
             let callback = ScopedClosure::borrow_mut_aborting(&mut step);
             call_continuation(self.0, start, &callback)
         };
-        match result {
-            Ok(0) => exit.unwrap_or_else(|| Err(frame.invalid_pc(pc))),
-            _ => Err(frame.invalid_pc(pc)),
+        if matches!(result, Ok(0)) {
+            exit
+        } else {
+            None
         }
     }
+}
+
+enum Step<T> {
+    Next,
+    Branch,
+    Exit(T),
 }
 
 impl Drop for CompiledBody {

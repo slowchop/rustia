@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Rustia strict browser JIT corpus</title>
+<pre id="status">Running</pre>
+<script type="module">
+import { runCorpus } from "./corpus.mjs";
+
+const query = new URLSearchParams(location.search);
+const status = document.querySelector("#status");
+try {
+    const receipt = await runCorpus(query.get("mode") ?? "default", query.get("case"));
+    status.textContent = JSON.stringify(receipt);
+} catch (error) {
+    status.textContent = JSON.stringify({ failure: String(error) });
+}
+</script>
