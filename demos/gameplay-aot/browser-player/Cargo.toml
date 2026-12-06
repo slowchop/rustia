@@ -23,3 +23,10 @@ rustia-build = { path = "../../../crates/rustia-build" }
 root = "scripts"
 entry = "combat.luau"
 moddable = ["damage.luau"]
+
+[package.metadata.rustia.bundles.lazy]
+root = "scripts"
+entry = "lazy.luau"
+mode = "chunk"
+modules = ["damage.luau"]
+moddable = ["damage.luau"]
