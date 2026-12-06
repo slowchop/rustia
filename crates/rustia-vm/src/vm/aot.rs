@@ -128,10 +128,43 @@ impl Vm {
             returns: returns != 0,
             calls: std::cell::Cell::new(0),
         };
-        self.dynamic_programs
+        let mut loaded = self
+            .dynamic_programs
             .get_mut(program_id)
-            .expect("retained program exists")
-            .aot = Some(attached);
+            .expect("retained program exists");
+        if loaded.runtime_generated.is_some() {
+            return Ok(false);
+        }
+        loaded.aot = Some(attached);
+        Ok(true)
+    }
+
+    /// Install an owned body emitted for this frozen bytecode prototype.
+    #[doc(hidden)]
+    pub fn attach_runtime_generated(
+        &mut self,
+        root: &RetainedValue,
+        body: generated::RuntimeGeneratedBody,
+    ) -> Result<bool> {
+        self.ensure_idle_capture_edit()?;
+        let Some((program_id, prototype)) = self.aot_location(root)? else {
+            return Ok(false);
+        };
+        if self
+            .dynamic_program(program_id)?
+            .generated_body(Some(prototype))
+            .is_some()
+        {
+            return Ok(false);
+        }
+        let mut loaded = self
+            .dynamic_programs
+            .get_mut(program_id)
+            .expect("retained program exists");
+        if loaded.aot.is_some() || loaded.runtime_generated.is_some() {
+            return Ok(false);
+        }
+        loaded.runtime_generated = Some((prototype, body));
         Ok(true)
     }
 

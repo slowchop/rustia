@@ -135,6 +135,19 @@ fn call<B: AotGeneratedCode>(
         .map_err(|error| error.0)
 }
 
+pub(crate) fn runtime_body(
+    body: impl Fn(&mut GeneratedFrame<'_, '_, '_>, usize) -> GeneratedResult<GeneratedExit>
+        + Send
+        + Sync
+        + 'static,
+) -> rustia_vm::vm::generated::RuntimeGeneratedBody {
+    std::sync::Arc::new(move |frame, pc| {
+        body(&mut GeneratedFrame(frame), pc)
+            .map(GeneratedExit::into_engine)
+            .map_err(|error| error.0)
+    })
+}
+
 #[doc(hidden)]
 pub struct GeneratedFrame<'frame, 'vm, 'host>(&'frame mut rustia_vm::GeneratedFrame<'vm, 'host>);
 

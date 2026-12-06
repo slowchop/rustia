@@ -6,6 +6,8 @@ This private module directory separates specialized VM call paths and host integ
 
 ## Interface
 
+- An owned runtime-generated body can use the same frame operations and continuations as a build-generated body. The loaded prototype holds the callable and dispatch clones its owner for the duration of execution. The interpreter-only evidence mode suppresses both kinds of generated body.
+
 - The optional AOT evidence window observes generated entries after VM guards and interpreter entries on fresh frames, resumes and specialized leaf calls. Host observation survives guest rollback. `Program::aot_body_len` shares the V1 bytecode admission rule across bundle inventory, attached callbacks and the idle numeric backend. [Evidence](../aot_evidence.rs) · [Execution](../vm.rs)
 
 - [generated.rs](./generated.rs) binds build-generated chunk and prototype entries to the original VM registers. A generated checkpoint uses the scalar dispatcher's fuel, logical clock, coverage, collection and source site. Generated closures share the VM’s capture cells and environments. Method calls, vararg calls and expanded call chains select VM function values at runtime and preserve their argument and result continuations across yields. [generated_tests.rs](./generated_tests.rs) compares coroutine results, exact fuel and coverage, collection schedules and roots across a reentrant host call against interpreter-only runs. A validated stateless entry borrows its program and checkpoints its generated body without installing a program ID.

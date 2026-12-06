@@ -10,6 +10,26 @@ mod data;
 pub type GeneratedBody =
     for<'a, 'h> fn(&mut GeneratedFrame<'a, 'h>, usize) -> Result<GeneratedExit>;
 
+/// Owns a generated continuation emitted for a runtime-loaded prototype.
+#[doc(hidden)]
+pub type RuntimeGeneratedBody = Arc<
+    dyn for<'a, 'h> Fn(&mut GeneratedFrame<'a, 'h>, usize) -> Result<GeneratedExit> + Send + Sync,
+>;
+
+pub(super) enum GeneratedEntry {
+    Static(GeneratedBody),
+    Runtime(RuntimeGeneratedBody),
+}
+
+impl GeneratedEntry {
+    fn execute(&self, frame: &mut GeneratedFrame<'_, '_>, pc: usize) -> Result<GeneratedExit> {
+        match self {
+            Self::Static(body) => body(frame, pc),
+            Self::Runtime(body) => body(frame, pc),
+        }
+    }
+}
+
 pub enum GeneratedExit {
     Return {
         first: u8,
@@ -477,8 +497,9 @@ impl Vm {
     pub(super) fn enabled_generated_body(
         &self,
         program: &Program,
+        program_id: Option<u32>,
         prototype: Option<u32>,
-    ) -> Option<GeneratedBody> {
+    ) -> Option<GeneratedEntry> {
         #[cfg(feature = "aot-evidence")]
         if self
             .aot_evidence
@@ -487,12 +508,17 @@ impl Vm {
         {
             return None;
         }
-        program.generated_body(prototype)
+        if let Some(body) = program.generated_body(prototype) {
+            return Some(GeneratedEntry::Static(body));
+        }
+        let loaded = self.dynamic_programs.get(program_id?)?;
+        let (attached_prototype, body) = loaded.runtime_generated.as_ref()?;
+        (Some(*attached_prototype) == prototype).then(|| GeneratedEntry::Runtime(Arc::clone(body)))
     }
 
     pub(super) fn run_generated_frame(
         &mut self,
-        body: GeneratedBody,
+        body: &GeneratedEntry,
         program: &Program,
         program_id: Option<u32>,
         function: &Function,
@@ -523,7 +549,8 @@ impl Vm {
             if let Some(evidence) = &mut frame.vm.aot_evidence {
                 evidence.record(program, context.prototype, Executor::Generated);
             }
-            let exit = body(&mut frame, pc)
+            let exit = body
+                .execute(&mut frame, pc)
                 .map_err(|e| attach_instruction_source(program, function, frame.pc, e))?;
             let site = frame.pc;
             let stopped = |e| attach_instruction_source(program, function, site, e);

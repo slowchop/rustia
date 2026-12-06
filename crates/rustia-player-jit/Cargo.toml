@@ -18,7 +18,10 @@ cranelift-frontend = "=0.135.10"
 cranelift-jit = "=0.135.10"
 cranelift-module = "=0.135.10"
 region = "3"
+rustia = { version = "0.0.1", path = "../rustia", default-features = false, features = ["aot"] }
+rustia-compiler.workspace = true
 rustia-parser.workspace = true
+rustia-vm.workspace = true
 
 [lints.rust]
 unsafe_code = "deny"
