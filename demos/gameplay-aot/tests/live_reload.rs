@@ -226,7 +226,9 @@ fn edited_helper_runs_native_after_background_compilation() -> Result<()> {
         assert_eq!(mount.entry().call::<_, f64>(&mut vm, 10.)?, 20.);
         assert_eq!(*score.lock().unwrap(), 60.);
         assert_eq!(native_calls.load(Ordering::Relaxed), 1);
-        let fallback = vm.take_aot_evidence().expect("interpreter control evidence");
+        let fallback = vm
+            .take_aot_evidence()
+            .expect("interpreter control evidence");
         let diagnostic = fallback
             .require_runtime_generated(body.module, body.prototype)
             .unwrap_err()
@@ -363,16 +365,26 @@ fn assert_loop_parity(source: &[u8], cases: &[(f64, f64)], iterator_calls: bool)
             error.as_vm_error().map(|error| error.kind()),
             Some(VmErrorKind::FuelExhausted { .. })
         ));
-        let site = error.source_location().expect("fuel exhaustion has a source location");
-        let pc = error.as_vm_error().and_then(|error| error.bytecode_pc())
+        let site = error
+            .source_location()
+            .expect("fuel exhaustion has a source location");
+        let pc = error
+            .as_vm_error()
+            .and_then(|error| error.bytecode_pc())
             .expect("fuel exhaustion has a bytecode PC");
         (site.source.to_string(), site.line, error.source_span(), pc)
     };
     let interp_site = error_site(
-        interpreted.entry().call::<_, f64>(&mut interp_vm, 10_000.).unwrap_err(),
+        interpreted
+            .entry()
+            .call::<_, f64>(&mut interp_vm, 10_000.)
+            .unwrap_err(),
     );
     let native_site = error_site(
-        mount.entry().call::<_, f64>(&mut native_vm, 10_000.).unwrap_err(),
+        mount
+            .entry()
+            .call::<_, f64>(&mut native_vm, 10_000.)
+            .unwrap_err(),
     );
     assert_eq!(native_site, interp_site);
     if !iterator_calls {
@@ -401,19 +413,37 @@ fn assert_loop_parity(source: &[u8], cases: &[(f64, f64)], iterator_calls: bool)
     for fuel in 0..last_fuel {
         let interpreter_error = call(&mut interp_vm, interpreted.entry(), input, fuel).unwrap_err();
         let native_error = call(&mut native_vm, mount.entry(), input, fuel).unwrap_err();
-        assert!(matches!(
-            native_error.as_vm_error().map(|error| error.kind()),
-            Some(VmErrorKind::FuelExhausted { .. })
-        ), "{native_error}");
-        assert_eq!(native_error.to_string(), interpreter_error.to_string(), "fuel {fuel}");
-        assert_eq!(native_error.source_span(), interpreter_error.source_span(), "fuel {fuel}");
+        assert!(
+            matches!(
+                native_error.as_vm_error().map(|error| error.kind()),
+                Some(VmErrorKind::FuelExhausted { .. })
+            ),
+            "{native_error}"
+        );
         assert_eq!(
-            native_error.as_vm_error().and_then(|error| error.bytecode_pc()),
-            interpreter_error.as_vm_error().and_then(|error| error.bytecode_pc()),
+            native_error.to_string(),
+            interpreter_error.to_string(),
+            "fuel {fuel}"
+        );
+        assert_eq!(
+            native_error.source_span(),
+            interpreter_error.source_span(),
+            "fuel {fuel}"
+        );
+        assert_eq!(
+            native_error
+                .as_vm_error()
+                .and_then(|error| error.bytecode_pc()),
+            interpreter_error
+                .as_vm_error()
+                .and_then(|error| error.bytecode_pc()),
             "fuel {fuel}"
         );
     }
-    assert_eq!(call(&mut native_vm, mount.entry(), input, last_fuel)?, (expected, last_fuel));
+    assert_eq!(
+        call(&mut native_vm, mount.entry(), input, last_fuel)?,
+        (expected, last_fuel)
+    );
     Ok(())
 }
 
@@ -444,7 +474,11 @@ fn native_initializer_runs_only_for_the_first_require_of_its_revision() -> Resul
     assert_eq!(
         compiler
             .dispatch_target(|_| {
-                Some((edit.clone(), edit.shared_source(), CompileTarget::Initializer))
+                Some((
+                    edit.clone(),
+                    edit.shared_source(),
+                    CompileTarget::Initializer,
+                ))
             })
             .unwrap(),
         Dispatch::Submitted(id)
@@ -464,7 +498,9 @@ fn native_initializer_runs_only_for_the_first_require_of_its_revision() -> Resul
     let baseline = mount.retained_override_bytes();
     mount.set_retention_limit(baseline);
     assert_eq!(
-        mount.activate_generated_initializer(&mut vm, &edit, |_, _| panic!("exceeded the retention cap"))?,
+        mount.activate_generated_initializer(&mut vm, &edit, |_, _| panic!(
+            "exceeded the retention cap"
+        ))?,
         LiveActivation::Ineligible
     );
     assert_eq!(mount.retained_override_bytes(), baseline);
@@ -483,7 +519,9 @@ fn native_initializer_runs_only_for_the_first_require_of_its_revision() -> Resul
     assert!(charged <= baseline + 1024);
     mount.set_retention_limit(8 * 1024 * 1024);
     assert_eq!(
-        mount.activate_generated_initializer(&mut vm, &edit, |_, _| panic!("replaced initializer"))?,
+        mount.activate_generated_initializer(&mut vm, &edit, |_, _| panic!(
+            "replaced initializer"
+        ))?,
         LiveActivation::Ineligible
     );
     vm.start_aot_evidence(AotExecutionMode::Enabled);
@@ -511,13 +549,16 @@ fn native_initializer_runs_only_for_the_first_require_of_its_revision() -> Resul
     )?;
     assert_eq!(mount.apply(&mut vm)?, LiveApply::Applied(2));
     assert_eq!(
-        mount.activate_generated_initializer(&mut vm, &edit, |_, _| panic!("accepted stale edit"))?,
+        mount
+            .activate_generated_initializer(&mut vm, &edit, |_, _| panic!("accepted stale edit"))?,
         LiveActivation::Stale
     );
     assert_eq!(mount.entry().call::<_, f64>(&mut vm, 10.)?, 13.);
     let edit = mount.accepted_edit("damage.luau").unwrap();
     assert_eq!(
-        mount.activate_generated_initializer(&mut vm, &edit, |_, _| panic!("replayed an initializer"))?,
+        mount.activate_generated_initializer(&mut vm, &edit, |_, _| panic!(
+            "replayed an initializer"
+        ))?,
         LiveActivation::Ineligible
     );
     assert_eq!(mount.entry().call::<_, f64>(&mut vm, 20.)?, 23.);
@@ -542,13 +583,15 @@ fn one_edit_promotes_two_prototypes_in_the_same_loaded_module() -> Result<()> {
     let mut mount = bundle.mount_live(&mut vm)?;
     mount.stage(
         "damage.luau",
-        Some(br#"return function(base)
+        Some(
+            br#"return function(base)
             local function twice(x)
                 coroutine.yield(x)
                 return x * 2
             end
             return twice(base) + 1
-        end"#),
+        end"#,
+        ),
     )?;
     assert_eq!(mount.apply(&mut vm)?, LiveApply::Applied(1));
     let globals = vm.globals()?;
@@ -567,7 +610,11 @@ fn one_edit_promotes_two_prototypes_in_the_same_loaded_module() -> Result<()> {
         assert_eq!(
             compiler
                 .dispatch_target(|_| {
-                    Some((edit.clone(), edit.shared_source(), CompileTarget::Prototype(index)))
+                    Some((
+                        edit.clone(),
+                        edit.shared_source(),
+                        CompileTarget::Prototype(index),
+                    ))
                 })
                 .unwrap(),
             Dispatch::Submitted(id)
@@ -581,14 +628,21 @@ fn one_edit_promotes_two_prototypes_in_the_same_loaded_module() -> Result<()> {
             std::thread::yield_now();
         };
         assert_eq!(reply.mount, id);
-        let NativeCode::Prototype { index: compiled_index, body } = reply.code.unwrap() else {
+        let NativeCode::Prototype {
+            index: compiled_index,
+            body,
+        } = reply.code.unwrap()
+        else {
             panic!("expected the requested compiled prototype");
         };
         assert_eq!(compiled_index, index);
         assert_eq!(
-            mount.activate_generated_prototype(&mut vm, &reply.input, compiled_index, move |frame, pc| {
-                body.execute(frame, pc)
-            })?,
+            mount.activate_generated_prototype(
+                &mut vm,
+                &reply.input,
+                compiled_index,
+                move |frame, pc| { body.execute(frame, pc) }
+            )?,
             LiveActivation::Activated
         );
     }
@@ -604,7 +658,9 @@ fn one_edit_promotes_two_prototypes_in_the_same_loaded_module() -> Result<()> {
     let resumed = "local ok, value = coroutine.resume(parked); assert(ok, value); return value";
     vm.start_aot_evidence(AotExecutionMode::Enabled);
     assert_eq!(vm.eval::<f64>(resumed)?, 13.);
-    let old = vm.take_aot_evidence().expect("suspended prototype evidence");
+    let old = vm
+        .take_aot_evidence()
+        .expect("suspended prototype evidence");
     let mut old_indices = Vec::new();
     for body in old.bodies().filter(|body| {
         body.module
