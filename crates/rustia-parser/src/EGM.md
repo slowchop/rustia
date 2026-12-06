@@ -31,7 +31,7 @@
 
 - Value-function return annotations distinguish a single type from a return pack. Suffixes require exactly one fixed entry; the pinned Luau 0.709 one-fixed-plus-tail suffix quirk is retained. Bare tails cannot take suffixes and nested bare packs reject. Suffixes consume the already-parsed node without backtracking; a test-only visit counter enforces one primary visit per nested type node. Leading union/intersection operators are supported; mixed unparenthesized operators reject.
 
-- The block parser tracks nested `do`, `while`, and `if` statement blocks in a local stack. It still charges the statement and body depth and restores locals at each closing delimiter.
+- The block parser tracks nested `do`, `while`, and `if` blocks and named function declarations in a local stack. It still charges the statement and body depth and restores locals at each closing delimiter.
 - Recursive parser paths share a 512-frame budget across statements, types, expressions and function signatures, alongside local depth checks. Erased `typeof` expressions and type function declarations validate function-body loop/vararg context before erasure; signatures keep the enclosing context and ordinary invalid functions retain their compiler error phase.
 - Explicit type instantiation uses the same type-or-pack argument grammar as named types,
   including empty lists. An `Expr::TypeInstantiation` retains its operand and source extent and yields one
