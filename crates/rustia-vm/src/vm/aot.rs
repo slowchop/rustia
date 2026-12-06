@@ -153,7 +153,7 @@ impl Vm {
             .dynamic_programs
             .get_mut(program_id)
             .expect("retained program exists");
-        if loaded.runtime_generated.is_some() {
+        if loaded.runtime_generated_slot(prototype).is_ok() {
             return Ok(false);
         }
         loaded.aot = Some(attached);
@@ -171,21 +171,63 @@ impl Vm {
         let Some((program_id, prototype)) = self.aot_location(root)? else {
             return Ok(false);
         };
-        if self
-            .dynamic_program(program_id)?
-            .generated_body(Some(prototype))
-            .is_some()
+        self.attach_runtime_program_body(program_id, prototype, body)
+    }
+
+    /// Install an owned body for another prototype in the retained function's program.
+    #[doc(hidden)]
+    pub fn attach_runtime_generated_prototype(
+        &mut self,
+        root: &RetainedValue,
+        prototype: u32,
+        body: generated::RuntimeGeneratedBody,
+    ) -> Result<bool> {
+        self.ensure_idle_capture_edit()?;
+        let Some((program_id, _)) = self.aot_location(root)? else {
+            return Ok(false);
+        };
+        self.attach_runtime_program_body(program_id, prototype, body)
+    }
+
+    fn attach_runtime_program_body(
+        &mut self,
+        program_id: u32,
+        prototype: u32,
+        body: generated::RuntimeGeneratedBody,
+    ) -> Result<bool> {
+        let program = self.dynamic_program(program_id)?;
+        if program.functions.get(prototype as usize).is_none()
+            || program.generated_body(Some(prototype)).is_some()
         {
             return Ok(false);
         }
+        let loaded = self
+            .dynamic_programs
+            .get(program_id)
+            .expect("retained program exists");
+        if loaded
+            .aot
+            .as_ref()
+            .is_some_and(|call| call.prototype == prototype)
+        {
+            return Ok(false);
+        }
+        let Err(slot) = loaded.runtime_generated_slot(prototype) else {
+            return Ok(false);
+        };
+        self.ensure_memory_growth(
+            std::mem::size_of::<(u32, generated::RuntimeGeneratedBody)>(),
+            &[],
+        )?;
         let mut loaded = self
             .dynamic_programs
             .get_mut(program_id)
             .expect("retained program exists");
-        if loaded.aot.is_some() || loaded.runtime_generated.is_some() {
-            return Ok(false);
-        }
-        loaded.runtime_generated = Some((prototype, body));
+        loaded
+            .runtime_generated
+            .try_reserve_exact(1)
+            .map_err(|_| Error::new(ErrorKind::OutOfMemory).without_source_location())?;
+        loaded.runtime_generated.insert(slot, (prototype, body));
         Ok(true)
     }
 

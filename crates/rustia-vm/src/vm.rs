@@ -831,7 +831,7 @@ struct LoadedProgram {
     #[cfg(feature = "aot")]
     aot: Option<aot::AttachedCall>,
     #[cfg(feature = "aot")]
-    runtime_generated: Option<(u32, generated::RuntimeGeneratedBody)>,
+    runtime_generated: Vec<(u32, generated::RuntimeGeneratedBody)>,
     program: Arc<Program>,
     constant_atoms: Vec<u32>,
     main_inline_caches: FunctionInlineCaches,
@@ -1174,7 +1174,7 @@ impl LoadedProgram {
             #[cfg(feature = "aot")]
             aot: None,
             #[cfg(feature = "aot")]
-            runtime_generated: None,
+            runtime_generated: Vec::new(),
             program: Arc::new(program),
             constant_atoms,
             main_inline_caches,
@@ -1406,12 +1406,20 @@ impl LoadedProgram {
             shared_constants.insert(self.program.constant_storage_identity());
         let (program_live, program_reserved) = self.program.memory_usage(include_shared_constants);
         usage.add(program_live, program_reserved);
+        #[cfg(feature = "aot")]
+        usage.add_vec(&self.runtime_generated);
         usage.add_vec(&self.constant_atoms);
         self.main_inline_caches.add_memory_usage(usage);
         usage.add_vec(&self.function_inline_caches);
         for caches in &self.function_inline_caches {
             caches.add_memory_usage(usage);
         }
+    }
+
+    #[cfg(feature = "aot")]
+    fn runtime_generated_slot(&self, prototype: u32) -> std::result::Result<usize, usize> {
+        self.runtime_generated
+            .binary_search_by_key(&prototype, |(index, _)| *index)
     }
 
     fn individual_live_bytes(&self) -> usize {

@@ -4,6 +4,6 @@
 
 [ModDirectory](mod_dir.rs) implements Linux and macOS whole-path directory-handle lookup for explicitly granted packaged module paths. The mount checks roots in priority order and stages the exact bytes it reads. Lookup rejects redirected entries and bounds reads on the opened file.
 
-The scalar callback and generated-body adapters share the active-revision and completed-import checks. A generated initializer can be attached to the active resolver program before its next uncached load. The mount rejects cached modules, in-progress loads and stale replies. Retention is reserved before allocating the generated entry table. The generated-body adapter uses the same [frame ABI](../generated_frame.rs) as build-generated code, including VM-owned errors and continuations.
+The scalar callback and generated-body adapters share the active-revision and completed-import checks. A generated initializer can be attached to the active resolver program before its next uncached load. The mount rejects cached modules, in-progress loads and stale replies. Retention is reserved before allocating the generated entry table. Several prototype entries can share the loaded module and independently reject duplicates. The generated-body adapter uses the same [frame ABI](../generated_frame.rs) as build-generated code, including VM-owned errors and continuations.
 
 Run `cargo test --locked -p rustia --features aot --lib live_mount_` to verify a helper-only edit, VM ownership, and rejection of an effectful importer.
