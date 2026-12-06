@@ -149,7 +149,11 @@ fn edited_helper_runs_native_after_background_compilation() -> Result<()> {
     };
 
     let bundle = &scripts::LIVE_EDIT;
-    let mut vm = RustiaBuilder::standard().aot_bundle(bundle).build()?;
+    let mut vm = RustiaBuilder::standard()
+        .fuel(10_000_000)
+        .memory_limit_bytes(64 * 1024 * 1024)
+        .aot_bundle(bundle)
+        .build()?;
     let score = Arc::new(Mutex::new(0.));
     let host_score = Arc::clone(&score);
     vm.add_effect_fn("apply_damage", move |_: i32, amount: f64| {
