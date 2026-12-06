@@ -113,7 +113,11 @@ def verify(system, label, copies, scratch):
             output = run(system, package, "game", [mods, f"{address[0]}:{address[1]}"])
             assert output.splitlines() == ["network probe blocked", f"{label}: {RECEIPT}"]
 
-        for test in ("interpreted_partial_failure", "compiled_partial_failure"):
+        for test in (
+            "interpreted_partial_failure",
+            "compiled_partial_failure",
+            "compiled_suspended_attack_finishes_its_original_revision",
+        ):
             output = run(system, package, "attack-tests", [test, "--exact"])
             assert f"test {test} ... ok" in output
             assert "test result: ok. 1 passed; 0 failed" in output
