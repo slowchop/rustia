@@ -295,7 +295,7 @@ fn edited_generic_loops_match_interpreter_across_iterator_calls() -> Result<()> 
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 fn assert_loop_parity(source: &[u8], cases: &[(f64, f64)], iterator_calls: bool) -> Result<()> {
-    use rustia::{AotExecutionMode, LiveActivation, VmErrorKind};
+    use rustia::{AotExecutionMode, Function, InvocationLimits, LiveActivation, VmErrorKind};
     use rustia_player_jit::{Dispatch, NativeCode, PlayerCompiler};
     use std::time::{Duration, Instant};
 
@@ -343,10 +343,20 @@ fn assert_loop_parity(source: &[u8], cases: &[(f64, f64)], iterator_calls: bool)
         LiveActivation::Activated
     );
 
+    let call = |vm: &mut Rustia, entry: &Function, input: f64, fuel| -> Result<(f64, u64)> {
+        let result = vm.invoke(&mut (), InvocationLimits::new(fuel), |invocation| {
+            entry.call_in::<_, _, f64>(invocation, input)
+        })?;
+        Ok((*result.value(), result.fuel_used()))
+    };
     native_vm.start_aot_evidence(AotExecutionMode::Enabled);
+    let mut last_fuel = 0;
     for &(input, expected) in cases {
-        assert_eq!(interpreted.entry().call::<_, f64>(&mut interp_vm, input)?, expected);
-        assert_eq!(mount.entry().call::<_, f64>(&mut native_vm, input)?, expected);
+        let interpreted_result = call(&mut interp_vm, interpreted.entry(), input, 1_000)?;
+        let native_result = call(&mut native_vm, mount.entry(), input, 1_000)?;
+        assert_eq!(interpreted_result.0, expected);
+        assert_eq!(native_result, interpreted_result);
+        last_fuel = interpreted_result.1;
     }
     let error_site = |error: rustia::Error| {
         assert!(matches!(
@@ -384,6 +394,19 @@ fn assert_loop_parity(source: &[u8], cases: &[(f64, f64)], iterator_calls: bool)
     } else {
         assert_eq!(body.runtime_generated, entry_count);
     }
+    let &(input, expected) = cases.last().expect("at least one loop case");
+    assert!(last_fuel > 0);
+    for fuel in 0..last_fuel {
+        let interpreter_error = call(&mut interp_vm, interpreted.entry(), input, fuel).unwrap_err();
+        let native_error = call(&mut native_vm, mount.entry(), input, fuel).unwrap_err();
+        assert!(matches!(
+            native_error.as_vm_error().map(|error| error.kind()),
+            Some(VmErrorKind::FuelExhausted { .. })
+        ), "{native_error}");
+        assert_eq!(native_error.to_string(), interpreter_error.to_string(), "fuel {fuel}");
+        assert_eq!(native_error.source_span(), interpreter_error.source_span(), "fuel {fuel}");
+    }
+    assert_eq!(call(&mut native_vm, mount.entry(), input, last_fuel)?, (expected, last_fuel));
     Ok(())
 }
 
