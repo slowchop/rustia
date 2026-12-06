@@ -144,7 +144,7 @@ pub fn emit(repo: &Path, out: &Path, mode: &str, shard: usize, count: usize) -> 
     } else {
         "None".into()
     };
-    writeln!(src,"fn main(){{ std::thread::Builder::new().stack_size(128*1024*1024).spawn(|| corpus::main(&[{}],{edge},{:?},{mode:?},{shard},{count})).unwrap().join().unwrap(); }}",artifacts.join(",\n"),ContentDigest::of_bytes(manifest.as_bytes()).to_string()).unwrap();
+    writeln!(src,"fn main(){{ std::thread::Builder::new().stack_size(rustia_conformance::CONFORMANCE_STACK_SIZE).spawn(|| corpus::main(&[{}],{edge},{:?},{mode:?},{shard},{count})).unwrap().join().unwrap(); }}",artifacts.join(",\n"),ContentDigest::of_bytes(manifest.as_bytes()).to_string()).unwrap();
     fs::write(out.join("shard.rs"), src).map_err(|e| Error::io(out, e))
 }
 

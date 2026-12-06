@@ -238,6 +238,15 @@ fn whole_program_cranelift_execution_covers_initializer_and_nested_library_bodie
 #[test]
 #[ignore = "runs the strict pinned Luau corpus on a native host"]
 fn strict_runtime_corpus() {
+    std::thread::Builder::new()
+        .stack_size(rustia_conformance::CONFORMANCE_STACK_SIZE)
+        .spawn(run_strict_runtime_corpus)
+        .unwrap()
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+}
+
+fn run_strict_runtime_corpus() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mode = std::env::var("RUSTIA_JIT_CORPUS_MODE").unwrap_or_else(|_| "default".into());
     let selection = std::env::var("RUSTIA_JIT_CORPUS_CASE").ok();
