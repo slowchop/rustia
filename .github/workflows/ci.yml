@@ -300,21 +300,43 @@ jobs:
           cargo test --locked --release --manifest-path $manifest --target-dir $build --target $target --features $features --test live_edit_effects
           if ($LASTEXITCODE -ne 0) { throw 'Player effect tests failed' }
           $install = Join-Path $env:RUNNER_TEMP ("rustia-player-" + [Guid]::NewGuid().ToString('N'))
+          $firewallRule = Split-Path -Leaf $install
           New-Item -ItemType Directory -Path $install | Out-Null
           try {
             $game = Join-Path $install 'game.exe'
             Copy-Item -LiteralPath (Join-Path $build "$target/release/rustia-player-live.exe") -Destination $game
             Get-FileHash -LiteralPath $game -Algorithm SHA256
-            Push-Location -LiteralPath $install
+            $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
             try {
-              $output = & $game (Join-Path $install 'mods')
-              $expected = 'windows x86_64: interpreted=20 sleeping=10 compiled=20 edited_score=80 stock_score=50 listeners=1,1 stale=rejected retired_bytes=0'
-              if ($LASTEXITCODE -ne 0 -or ($output -join "`n") -ne $expected) {
-                throw "Installed player produced an unexpected receipt: $output"
+              $listener.Start()
+              $port = $listener.LocalEndpoint.Port
+              $control = [System.Net.Sockets.TcpClient]::new('127.0.0.1', $port)
+              try {
+                $listener.AcceptTcpClient().Dispose()
+              } finally {
+                $control.Dispose()
               }
-              $output
+              New-NetFirewallRule -Name $firewallRule -DisplayName $firewallRule -Direction Outbound -Action Block -Program $game -Profile Any | Out-Null
+              try {
+                Push-Location -LiteralPath $install
+                try {
+                  $output = & $game (Join-Path $install 'mods') "127.0.0.1:${port}"
+                  $expected = @(
+                    'network probe blocked'
+                    'windows x86_64: interpreted=20 sleeping=10 compiled=20 edited_score=80 stock_score=50 listeners=1,1 stale=rejected retired_bytes=0'
+                  )
+                  if ($LASTEXITCODE -ne 0 -or ($output -join "`n") -ne ($expected -join "`n")) {
+                    throw "Installed player produced an unexpected receipt: $output"
+                  }
+                  $output
+                } finally {
+                  Pop-Location
+                }
+              } finally {
+                Remove-NetFirewallRule -Name $firewallRule
+              }
             } finally {
-              Pop-Location
+              $listener.Stop()
             }
           } finally {
             Remove-Item -LiteralPath $install -Recurse -Force
