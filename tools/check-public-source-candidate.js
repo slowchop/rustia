@@ -76,7 +76,7 @@ function checkCandidate(name, actual, original = null) {
   }
   assert(!actual.includes("github.event.pull_request.head.repo.full_name"), "public fork PRs must execute correctness jobs");
   assert(!actual.includes("safari-runtime:"), "private desktop Safari remains explicitly deferred");
-  if (name === "ci.yml") privateProfile.checkCi(actual, "public");
+  if (name === "ci.yml") privateProfile.checkCi(actual, "public", { dormantProposal: original !== null });
   else privateProfile.checkErrorFuzz(actual, "public");
   return { jobs: expected };
 }
@@ -159,12 +159,16 @@ function selfTest(root) {
     cases += 1;
   }
   if (hosted) {
+    const dormant = canonical.replace(/\n  macos-intel-runtime:\n[\s\S]*?(?=\n  portable-engine-build:)/, "");
+    assert.notEqual(dormant, canonical);
+    privateProfile.checkCi(dormant, "public", { dormantProposal: true });
+    assert.throws(() => privateProfile.checkCi(dormant, "public"));
     assert.throws(() => checkCandidate("ci.yml", canonical.replace("runs-on: macos-15-intel", "runs-on: macos-15")));
     const intelHeader = "name: Native runtime (macOS Intel)";
     const manualGuard = `${intelHeader}\n    if: ${PUBLIC_MANUAL}`;
     assert(canonical.includes(manualGuard));
     assert.throws(() => checkCandidate("ci.yml", canonical.replace(manualGuard, `${intelHeader}\n    if: ${PUBLIC}`)));
-    cases += 2;
+    cases += 4;
   }
   const fuzzSource = fs.readFileSync(path.join(root, ".github/workflows/error-fuzz.yml"), "utf8");
   const fuzz = hosted ? fuzzSource : proposedWorkflow("error-fuzz.yml", fuzzSource);

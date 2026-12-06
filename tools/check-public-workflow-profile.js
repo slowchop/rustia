@@ -549,7 +549,7 @@ function hostedJobs(expected) {
     [name, `runs-on: ${name === "macos-arm64-runtime" ? "macos-15" : name === "windows-runtime" ? "windows-2025" : "ubuntu-24.04"}`]));
 }
 
-function checkCi(text, mode = "private") {
+function checkCi(text, mode = "private", { dormantProposal = false } = {}) {
   if (!["private", "public", "rehearsal"].includes(mode)) reject("unknown correctness CI mode");
   const label = ".github/workflows/ci.yml";
   const triggers = mode === "rehearsal" ? REHEARSAL_TRIGGERS : mode === "public"
@@ -558,7 +558,7 @@ function checkCi(text, mode = "private") {
   checkTriggers(text, triggers, label);
   checkPermissions(text, label);
   const runners = mode === "private" ? CI_JOBS : hostedJobs(CI_JOBS);
-  if (mode === "public") runners["macos-intel-runtime"] = "runs-on: macos-15-intel";
+  if (mode === "public" && !dormantProposal) runners["macos-intel-runtime"] = "runs-on: macos-15-intel";
   checkJobRunners(text, runners, label, mode);
   checkActionPins(text, label);
   checkNoForbidden(text, label);
