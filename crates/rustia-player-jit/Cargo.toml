@@ -10,7 +10,7 @@ categories.workspace = true
 repository.workspace = true
 homepage.workspace = true
 publish.workspace = true
-description = "Optional desktop native code generation for Rustia live edits"
+description = "Optional native and WebAssembly code generation for Rustia live edits"
 
 [dependencies]
 rustia = { version = "0.0.1", path = "../rustia", default-features = false, features = ["aot"] }
