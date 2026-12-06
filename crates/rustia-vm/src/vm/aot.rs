@@ -7,6 +7,7 @@ use super::*;
 #[derive(Clone)]
 pub enum AotCallback {
     Scalar(Arc<dyn Fn(f64) -> f64 + Send + Sync>),
+    LiveScalar(Arc<dyn Fn(f64) -> f64 + Send + Sync>),
     Numeric {
         capture: &'static str,
         call: fn(f64, f64) -> (f64, f64),
@@ -112,7 +113,7 @@ impl Vm {
         };
         let program = self.dynamic_program(program_id)?;
         let capture = match &callback {
-            AotCallback::Scalar(_) => None,
+            AotCallback::Scalar(_) | AotCallback::LiveScalar(_) => None,
             AotCallback::Numeric { capture, .. } => Some(*capture),
         };
         let Some(instructions) = program.aot_body_len(prototype as usize, capture) else {
@@ -238,13 +239,18 @@ impl Vm {
             return Ok(None);
         };
         let returns = slot.returns;
+        #[cfg(feature = "aot-evidence")]
+        let scalar_executor = match slot.callback {
+            AotCallback::LiveScalar(_) => Executor::RuntimeGenerated,
+            _ => Executor::Generated,
+        };
         let value = match slot.callback.clone() {
-            AotCallback::Scalar(call) => {
+            AotCallback::Scalar(call) | AotCallback::LiveScalar(call) => {
                 #[cfg(feature = "aot-evidence")]
                 self.record_loaded_body(
                     program_id.expect("attached program"),
                     context.prototype,
-                    Executor::Generated,
+                    scalar_executor,
                 );
                 self.catch_host_callback("aot::scalar", || call(arg))?
             }

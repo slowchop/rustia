@@ -172,8 +172,9 @@ fn compiled_partial_failure() -> Result<()> {
             .collect();
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert!(!rows[0].packaged);
-        assert!(rows[0].prototype.is_some());
-        assert_eq!((rows[0].interpreted, rows[0].generated), (0, 2));
+        assert_eq!(rows[0].prototype, Some(0));
+        assert_eq!(rows[0].runtime_generated, 2);
+        evidence.require_runtime_generated(rows[0].module, Some(0))?;
     }
     game.assert_recovery()
 }

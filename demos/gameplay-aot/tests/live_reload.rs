@@ -197,8 +197,34 @@ fn edited_helper_runs_native_after_background_compilation() -> Result<()> {
         })?,
         LiveActivation::Activated
     );
+    #[cfg(feature = "aot-evidence")]
+    vm.start_aot_evidence(rustia::AotExecutionMode::Enabled);
     assert_eq!(mount.entry().call::<_, f64>(&mut vm, 10.)?, 20.);
     assert_eq!(*score.lock().unwrap(), 40.);
     assert_eq!(native_calls.load(Ordering::Relaxed), 1);
+    #[cfg(feature = "aot-evidence")]
+    {
+        let evidence = vm.take_aot_evidence().expect("edited helper evidence");
+        let body = evidence
+            .bodies()
+            .find(|body| body.module.ends_with("damage.luau") && body.prototype == Some(0))
+            .expect("edited helper body executed");
+        assert_eq!(body.runtime_generated, 1);
+        evidence.require_runtime_generated(body.module, body.prototype)?;
+
+        vm.start_aot_evidence(rustia::AotExecutionMode::InterpreterOnly);
+        assert_eq!(mount.entry().call::<_, f64>(&mut vm, 10.)?, 20.);
+        assert_eq!(*score.lock().unwrap(), 60.);
+        assert_eq!(native_calls.load(Ordering::Relaxed), 1);
+        let fallback = vm.take_aot_evidence().expect("interpreter control evidence");
+        let diagnostic = fallback
+            .require_runtime_generated(body.module, body.prototype)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            diagnostic.contains("damage.luau prototype 0 fell back to the interpreter"),
+            "{diagnostic}"
+        );
+    }
     Ok(())
 }
