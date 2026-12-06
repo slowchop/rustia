@@ -1,0 +1,45 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Rustia browser player JIT verification</title>
+<pre id="status">Running</pre>
+<script type="module">
+import init, { BrowserGame } from "./player.js";
+import { verify } from "./verify.mjs";
+
+const status = document.querySelector("#status");
+const workerSource = new Blob([`
+    onmessage = async ({data}) => {
+        try {
+            postMessage({ module: await WebAssembly.compile(data) });
+        } catch (error) {
+            postMessage({ error: String(error) });
+        }
+    };
+`], { type: "text/javascript" });
+
+async function compile(bytes) {
+    const url = URL.createObjectURL(workerSource);
+    const worker = new Worker(url);
+    try {
+        return await new Promise((resolve, reject) => {
+            worker.onmessage = ({data}) => {
+                if (data.error) reject(new Error(data.error));
+                else resolve(data.module);
+            };
+            worker.onerror = reject;
+            worker.postMessage(bytes);
+        });
+    } finally {
+        worker.terminate();
+        URL.revokeObjectURL(url);
+    }
+}
+
+try {
+    await init();
+    await verify(BrowserGame, compile);
+    status.textContent = "PASS: edited game called the generated Wasm";
+} catch (error) {
+    status.textContent = `FAIL: ${error.stack ?? error}`;
+}
+</script>
