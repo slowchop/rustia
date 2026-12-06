@@ -1,5 +1,12 @@
-//! Bounded native lowering for desktop player edits.
+//! Bounded runtime lowering for desktop player edits.
 #![deny(unsafe_code)]
+
+mod compile_error;
+mod lowering;
+mod portable;
+
+pub use compile_error::CompileError;
+pub use portable::{PortableEdit, PortableEntries};
 
 #[cfg(all(
     any(target_arch = "aarch64", target_arch = "x86_64"),
@@ -12,7 +19,7 @@ mod native;
     any(target_arch = "aarch64", target_arch = "x86_64"),
     any(target_os = "linux", target_os = "macos")
 ))]
-pub use native::{CompileError, NativeScalar};
+pub use native::NativeScalar;
 
 #[cfg(all(
     any(target_arch = "aarch64", target_arch = "x86_64"),
