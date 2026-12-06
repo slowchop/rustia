@@ -128,6 +128,8 @@ Use the same game fixture on each target. Two VMs start from the shipped bundle 
 
 Run the browser integration independently of the native backend. Keep browser emission behind a target-specific feature with no desktop executable-memory dependency. Delay completion of an older browser request across successful Apply and prove that it never installs. Record browser name and version with each result. Publish the scalar result separately from the later host-effect milestone: an enemy at 100 HP must end at 80 after the compiled attack deals 20 and raises an error. That test requires one damage event, one guest error and zero automatic retries.
 
+The [desktop package check](../tools/check-player-package.py) builds for native macOS Arm64 or Linux x86-64, then copies the game and attack tests into a clean installation. The game cannot contact a listening loopback socket. macOS blocks other process execution and source reads. Linux exposes only the executables and their shared libraries in a chroot with a fresh network namespace. The game records the interpreted 20 damage, the sleeping swing's original 10, and a compiled 20 without resetting the edited VM's score. It independently observes stock AOT execution, rejection of a stale native reply and reclamation of the retired allocation after the last reference is released.
+
 ### Reproducing the checkpoints
 
 Run the existing baselines from the repository root with a suitable Cargo target directory. The first command exercises real module loading across suspension. The second exercises the shipped bundle and the developer-toolchain reload path. The third runs the repository’s existing installed-game check.
