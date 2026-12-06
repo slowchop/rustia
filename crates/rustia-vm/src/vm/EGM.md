@@ -6,7 +6,7 @@ This private module directory separates specialized VM call paths and host integ
 
 ## Interface
 
-- An owned runtime-generated body can use the same frame operations and continuations as a build-generated body. The loaded prototype holds the callable and dispatch clones its owner for the duration of execution. The interpreter-only evidence mode suppresses both kinds of generated body.
+- An owned runtime-generated body can use the same frame operations and continuations as a build-generated body. The loaded prototype holds the callable and dispatch clones its owner for the duration of execution. A saved caller records whether it entered runtime-generated code so promotion affects only future calls. The interpreter-only evidence mode suppresses both kinds of generated body.
 
 - The optional AOT evidence window observes generated entries after VM guards and interpreter entries on fresh frames, resumes and specialized leaf calls. Host observation survives guest rollback. `Program::aot_body_len` shares the V1 bytecode admission rule across bundle inventory, attached callbacks and the idle numeric backend. [Evidence](../aot_evidence.rs) · [Execution](../vm.rs)
 

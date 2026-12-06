@@ -196,6 +196,14 @@ impl VmError {
         })
     }
 
+    /// Returns the failed instruction index within its bytecode body.
+    ///
+    /// Compare indices only for the same compiled body and compiler options.
+    #[cfg(feature = "aot-evidence")]
+    pub fn bytecode_pc(&self) -> Option<usize> {
+        self.core.pc
+    }
+
     /// Returns the source byte range, when available.
     pub fn source_span(&self) -> Option<SourceSpan> {
         self.span.map(|(start, end)| SourceSpan {

@@ -364,7 +364,9 @@ fn assert_loop_parity(source: &[u8], cases: &[(f64, f64)], iterator_calls: bool)
             Some(VmErrorKind::FuelExhausted { .. })
         ));
         let site = error.source_location().expect("fuel exhaustion has a source location");
-        (site.source.to_string(), site.line, error.source_span())
+        let pc = error.as_vm_error().and_then(|error| error.bytecode_pc())
+            .expect("fuel exhaustion has a bytecode PC");
+        (site.source.to_string(), site.line, error.source_span(), pc)
     };
     let interp_site = error_site(
         interpreted.entry().call::<_, f64>(&mut interp_vm, 10_000.).unwrap_err(),
@@ -405,6 +407,11 @@ fn assert_loop_parity(source: &[u8], cases: &[(f64, f64)], iterator_calls: bool)
         ), "{native_error}");
         assert_eq!(native_error.to_string(), interpreter_error.to_string(), "fuel {fuel}");
         assert_eq!(native_error.source_span(), interpreter_error.source_span(), "fuel {fuel}");
+        assert_eq!(
+            native_error.as_vm_error().and_then(|error| error.bytecode_pc()),
+            interpreter_error.as_vm_error().and_then(|error| error.bytecode_pc()),
+            "fuel {fuel}"
+        );
     }
     assert_eq!(call(&mut native_vm, mount.entry(), input, last_fuel)?, (expected, last_fuel));
     Ok(())
@@ -537,13 +544,20 @@ fn one_edit_promotes_two_prototypes_in_the_same_loaded_module() -> Result<()> {
         "damage.luau",
         Some(br#"return function(base)
             local function twice(x)
+                coroutine.yield(x)
                 return x * 2
             end
             return twice(base) + 1
         end"#),
     )?;
     assert_eq!(mount.apply(&mut vm)?, LiveApply::Applied(1));
-    assert_eq!(mount.entry().call::<_, f64>(&mut vm, 6.)?, 13.);
+    let globals = vm.globals()?;
+    globals.set_live(&mut vm, "current_hit", &mount.entry().as_value())?;
+    vm.exec(
+        "parked = coroutine.create(function() return current_hit(6) end)
+         local ok, value = coroutine.resume(parked)
+         assert(ok and value == 6)",
+    )?;
 
     let edit = mount.accepted_edit("damage.luau").unwrap();
     let mut compiler = PlayerCompiler::new(256 * 1024, 256 * 1024).unwrap();
@@ -587,8 +601,30 @@ fn one_edit_promotes_two_prototypes_in_the_same_loaded_module() -> Result<()> {
         );
     }
 
+    let resumed = "local ok, value = coroutine.resume(parked); assert(ok, value); return value";
     vm.start_aot_evidence(AotExecutionMode::Enabled);
-    assert_eq!(mount.entry().call::<_, f64>(&mut vm, 6.)?, 13.);
+    assert_eq!(vm.eval::<f64>(resumed)?, 13.);
+    let old = vm.take_aot_evidence().expect("suspended prototype evidence");
+    let mut old_indices = Vec::new();
+    for body in old.bodies().filter(|body| {
+        body.module
+            .strip_prefix("@rustia/bundle/")
+            .and_then(|module| module.split_once('/'))
+            .is_some_and(|(_, path)| path == edit.path())
+    }) {
+        assert_eq!(body.generated, 0);
+        assert!(body.interpreted > 0);
+        old_indices.push(body.prototype.expect("resumed prototype"));
+    }
+    assert_eq!(old_indices, [0, 1]);
+
+    vm.start_aot_evidence(AotExecutionMode::Enabled);
+    vm.exec(
+        "parked = coroutine.create(function() return current_hit(6) end)
+         local ok, value = coroutine.resume(parked)
+         assert(ok and value == 6)",
+    )?;
+    assert_eq!(vm.eval::<f64>(resumed)?, 13.);
     let report = vm.take_aot_evidence().expect("nested prototype evidence");
     let mut observed = Vec::new();
     for body in report.bodies().filter(|body| {

@@ -2187,6 +2187,8 @@ struct FunctionCallContext<'a> {
     module_cohort: u32,
     call_site: Option<ErrorLocation>,
     prototype: Option<u32>,
+    #[cfg(feature = "aot")]
+    runtime_generated: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -2475,6 +2477,8 @@ struct SuspendedBytecodeFrame {
     thread_stack_top: usize,
     program_id: u32,
     prototype: Option<u32>,
+    #[cfg(feature = "aot")]
+    runtime_generated: bool,
     current_function: Option<Value>,
     captures: Vec<FunctionCapture>,
     depth: usize,
@@ -4377,6 +4381,8 @@ impl Vm {
                     module_cohort: 0,
                     call_site: None,
                     prototype: None,
+                    #[cfg(feature = "aot")]
+                    runtime_generated: false,
                 },
                 None,
                 execution,
@@ -4443,6 +4449,8 @@ impl Vm {
                     module_cohort,
                     call_site: None,
                     prototype: None,
+                    #[cfg(feature = "aot")]
+                    runtime_generated: false,
                 },
                 None,
                 execution,
@@ -4674,6 +4682,10 @@ impl Vm {
             let frame_logical_units: Option<&[u32]> =
                 program.logical_units_for(context.prototype.map(|index| index as usize));
 
+            // Idle promotion affects future calls. A saved caller can only
+            // re-enter runtime-generated code it selected before suspension.
+            #[cfg(feature = "aot")]
+            let allow_runtime_generated = resumed.is_none() || context.runtime_generated;
             let allow_stackless_self_calls = resumed.is_none();
             let mut resumed = resumed;
             let mut resumed_error = resumed.as_mut().and_then(|state| state.resume_error.take());
@@ -4731,7 +4743,16 @@ impl Vm {
             // to unwind there if the observation mode changes while it is suspended.
             let generated = self
                 .enabled_generated_body(program, program_id, context.prototype)
-                .filter(|_| stackless_self_calls.is_empty());
+                .filter(|body| {
+                    stackless_self_calls.is_empty()
+                        && (allow_runtime_generated
+                            || !matches!(body, generated::GeneratedEntry::Runtime(_)))
+                });
+            #[cfg(feature = "aot")]
+            {
+                context.runtime_generated =
+                    matches!(generated, Some(generated::GeneratedEntry::Runtime(_)));
+            }
             #[cfg(feature = "aot-evidence")]
             if generated.is_none() {
                 self.record_interpreter_entry(program, context.prototype);
@@ -8025,6 +8046,8 @@ impl Vm {
                 thread_stack_top: self.current_thread_stack_top(),
                 program_id,
                 prototype: context.prototype,
+                #[cfg(feature = "aot")]
+                runtime_generated: context.runtime_generated,
                 current_function: context.current_function,
                 captures: try_copy_vec(context.captures)?,
                 depth: context.depth,
@@ -23146,6 +23169,8 @@ fn try_clone_suspended_bytecode_frame(
         thread_stack_top: frame.thread_stack_top,
         program_id: frame.program_id,
         prototype: frame.prototype,
+        #[cfg(feature = "aot")]
+        runtime_generated: frame.runtime_generated,
         current_function: frame.current_function,
         captures: try_copy_vec(&frame.captures)?,
         depth: frame.depth,
@@ -27519,6 +27544,8 @@ mod unpack_stack_tests {
                 thread_stack_top: caller_top,
                 program_id,
                 prototype: None,
+                #[cfg(feature = "aot")]
+                runtime_generated: false,
                 current_function: None,
                 captures: vec![],
                 depth: 1,
