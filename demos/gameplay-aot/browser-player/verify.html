@@ -7,37 +7,21 @@ import init, { BrowserGame } from "./player.js";
 import { verify } from "./verify.mjs";
 
 const status = document.querySelector("#status");
-const workerSource = new Blob([`
-    onmessage = async ({data}) => {
-        try {
-            postMessage({ module: await WebAssembly.compile(data) });
-        } catch (error) {
-            postMessage({ error: String(error) });
-        }
-    };
-`], { type: "text/javascript" });
-
-async function compile(bytes) {
-    const url = URL.createObjectURL(workerSource);
-    const worker = new Worker(url);
-    try {
-        return await new Promise((resolve, reject) => {
-            worker.onmessage = ({data}) => {
-                if (data.error) reject(new Error(data.error));
-                else resolve(data.module);
-            };
-            worker.onerror = reject;
-            worker.postMessage(bytes);
-        });
-    } finally {
-        worker.terminate();
-        URL.revokeObjectURL(url);
-    }
+function denyWorkers() {
+    const violation = new Promise(resolve => {
+        document.addEventListener("securitypolicyviolation", event => {
+            if (event.effectiveDirective === "worker-src") resolve();
+        }, {once: true});
+    });
+    const policy = document.createElement("meta");
+    policy.httpEquiv = "Content-Security-Policy";
+    policy.content = "worker-src 'none'";
+    document.head.append(policy);
+    return violation;
 }
-
 try {
     await init();
-    await verify(BrowserGame, compile);
+    await verify(BrowserGame, denyWorkers);
     status.textContent = "PASS: edited game called the generated Wasm";
 } catch (error) {
     status.textContent = `FAIL: ${error.stack ?? error}`;
