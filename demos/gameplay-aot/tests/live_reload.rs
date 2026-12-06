@@ -226,7 +226,9 @@ fn edited_helper_runs_native_after_background_compilation() -> Result<()> {
         assert_eq!(mount.entry().call::<_, f64>(&mut vm, 10.)?, 20.);
         assert_eq!(*score.lock().unwrap(), 60.);
         assert_eq!(native_calls.load(Ordering::Relaxed), 1);
-        let fallback = vm.take_aot_evidence().expect("interpreter control evidence");
+        let fallback = vm
+            .take_aot_evidence()
+            .expect("interpreter control evidence");
         let diagnostic = fallback
             .require_runtime_generated(body.module, body.prototype)
             .unwrap_err()
