@@ -21,7 +21,7 @@ const SEGMENT_INSTRUCTIONS: usize = 512;
 /// Native code selected for one edited module's exported function.
 pub enum NativeCode {
     /// A single numeric operation with no calls into the VM.
-    Scalar(NativeScalar),
+    Scalar(Box<NativeScalar>),
     /// A function with VM-managed calls and continuation boundaries.
     Trace(NativeTrace),
     /// A module chunk to install before the first require.
@@ -155,7 +155,7 @@ pub(crate) fn compile_program_bodies(
 
 pub(crate) fn compile(source: &[u8], budget: Arc<CodeBudget>) -> Result<NativeCode, CompileError> {
     match compile_with_budget(source, Arc::clone(&budget)) {
-        Ok(scalar) => Ok(NativeCode::Scalar(scalar)),
+        Ok(scalar) => Ok(NativeCode::Scalar(Box::new(scalar))),
         Err(CompileError::Unsupported) => compile_trace(source, budget).map(NativeCode::Trace),
         Err(error) => Err(error),
     }
