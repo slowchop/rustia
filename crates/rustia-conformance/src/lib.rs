@@ -877,6 +877,10 @@ enum LoadStringSourceNameMode {
 fn load_ref_catalog(repo: &Path) -> Result<BTreeMap<String, CatalogStatus>> {
     let path = repo.join("conformance/REFS.tsv");
     let text = fs::read_to_string(&path).map_err(|error| Error::io(&path, error))?;
+    parse_ref_catalog(&text)
+}
+
+fn parse_ref_catalog(text: &str) -> Result<BTreeMap<String, CatalogStatus>> {
     let mut refs = BTreeMap::new();
     for (line_number, raw_line) in text.lines().enumerate() {
         if raw_line.is_empty() || raw_line.starts_with('#') {

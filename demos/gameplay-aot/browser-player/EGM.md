@@ -16,3 +16,21 @@ cp verify.html verify.mjs "$BROWSER_OUTPUT/"
 Serve the staged directory with a local static server and open `verify.html`. Wait for the page to report a pass. [Gameplay demo map](../EGM.md)
 
 [The lazy bundle](scripts/lazy.luau) loads the edited helper on its first hit. An accepted edit can prepare a separate initializer or selected prototype request. Each request keeps its target, its exact revision and its own entry count. The fixture checks first-load execution, early and late rejection, crossed requests and two compiled bodies sharing the same captured value.
+
+## Pinned browser corpus
+
+From the repository root, build the opt-in `corpus` feature with a Wasm data stack sized for the deep Luau call fixtures. Use an external staging directory.
+
+```sh
+RUSTFLAGS="-C link-arg=-zstack-size=134217728" \
+  cargo build --locked --release --features corpus --target wasm32-unknown-unknown \
+  --manifest-path demos/gameplay-aot/browser-player/Cargo.toml
+wasm-bindgen --target web --out-name player --out-dir "$BROWSER_OUTPUT" \
+  "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/rustia_browser_player_example.wasm"
+cp demos/gameplay-aot/browser-player/{corpus.html,corpus.mjs,corpus-worker.mjs} "$BROWSER_OUTPUT/"
+cp -R conformance "$BROWSER_OUTPUT/"
+```
+
+Serve the staged directory and open `corpus.html`. The worker loads one pinned fixture at a time and installs browser-generated Wasm for its initializer, prototypes and prelude. The shared oracle compares frozen bytecode, observable results, error locations, instruction counts, collection counts and runtime entry across tiers. The receipt lists passes, expected frontend rejections and individual failures. A worker exception or timeout counts as a failure and the next case gets a fresh worker.
+
+Use `?mode=reachability-exact` for the second frontend mode or `?case=upstream.luau-0-709.basic` for one fixture. The optional driver compiles fixture bodies synchronously inside its test worker. The gameplay demo uses its separate asynchronous edit worker.

@@ -29,3 +29,5 @@ The runner reads corpus manifests/reference and fixture files and executes guest
 ## Verification
 
 From the repository root, run `cargo test --locked -p rustia-conformance`.
+
+Browser conformance embeds the same manifest, reference catalog and error-phase table and supplies the fixture bytes through a host callback. It runs the shared runtime corpus comparison in a test worker without requiring filesystem access inside the Wasm VM. [Browser driver](../../demos/gameplay-aot/browser-player/EGM.md)
