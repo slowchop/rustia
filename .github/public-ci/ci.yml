@@ -75,6 +75,13 @@ jobs:
           cargo test --locked --manifest-path demos/gameplay-aot/Cargo.toml --target x86_64-unknown-linux-gnu --features player-jit,aot-evidence --test live_reload --test live_edit_effects
           python3 tools/check-player-package.py --target x86_64-unknown-linux-gnu
 
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            for mode in default reachability-exact; do
+              RUSTIA_JIT_CORPUS_MODE="$mode" cargo test --locked --release -p rustia-player-jit \
+                --target x86_64-unknown-linux-gnu strict_runtime_corpus -- --ignored --nocapture
+            done
+          fi
+
       - name: Check feature-gated executor accounting paths
         if: matrix.stage == 'workspace'
         run: |

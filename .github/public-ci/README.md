@@ -13,7 +13,7 @@ repository visibility changes outside the authority of this file.
 | Repository becomes public (`public`) | Both workflows run the required inventory against the default-branch commit. |
 | Pull request | Both workflows check the proposed change. External fork runs require maintainer approval. |
 | Push to `main` | CI runs the preflight, platform and browser checks. |
-| Manual dispatch | CI can also exercise Windows native and real Firefox. The fuzz workflow can run a longer campaign. |
+| Manual dispatch | CI also runs the strict Linux x86-64 JIT corpus and can exercise native Windows and real Firefox. The fuzz workflow can run a longer campaign. |
 
 The separate [Quick](../workflows/quick.yml) and
 [Bulk](../workflows/bulk.yml) workflows are dispatch-only. Both bind the
