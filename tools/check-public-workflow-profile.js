@@ -123,7 +123,7 @@ function checkJobRunners(text, expected, label, mode = "private") {
     if (declarations.length !== 1 || declarations[0] !== runner) {
       reject(`${label} job ${name} must run on ${runner}`);
     }
-    const manual = ["campaign", "windows-runtime", "firefox-runtime"].includes(name);
+    const manual = ["campaign", "windows-runtime", "windows-arm64-runtime", "firefox-runtime"].includes(name);
     const base = mode === "rehearsal" ? REHEARSAL : mode === "public" ? PUBLIC_PR : PRIVATE_PR;
     const manualGuard = mode === "rehearsal" ? `${REHEARSAL} && inputs.extended` : mode === "public" ? PUBLIC_MANUAL : PRIVATE_MANUAL;
     const guard = name === "safari-runtime" ? PRIVATE_SAFARI : manual ? manualGuard
@@ -549,7 +549,7 @@ function hostedJobs(expected) {
     [name, `runs-on: ${name === "macos-arm64-runtime" ? "macos-15" : name === "windows-runtime" ? "windows-2025" : "ubuntu-24.04"}`]));
 }
 
-function checkCi(text, mode = "private") {
+function checkCi(text, mode = "private", dormant = false) {
   if (!["private", "public", "rehearsal"].includes(mode)) reject("unknown correctness CI mode");
   const label = ".github/workflows/ci.yml";
   const triggers = mode === "rehearsal" ? REHEARSAL_TRIGGERS : mode === "public"
@@ -557,7 +557,9 @@ function checkCi(text, mode = "private") {
     : '"on":\n  pull_request:\n  push:\n    branches:\n      - main\n  workflow_dispatch:\n    inputs:\n      safari:\n        description: Run visible Safari tests on an existing logged-in runner desktop\n        type: boolean\n        default: false\n      safari_version:\n        description: Exact installed Safari version required by the explicit Safari run\n        type: string\n        default: "26.6.2"\n';
   checkTriggers(text, triggers, label);
   checkPermissions(text, label);
-  checkJobRunners(text, mode === "private" ? CI_JOBS : hostedJobs(CI_JOBS), label, mode);
+  const expectedRunners = mode === "private" ? CI_JOBS : hostedJobs(CI_JOBS);
+  if (mode === "public" && !dormant) expectedRunners["windows-arm64-runtime"] = "runs-on: windows-11-arm";
+  checkJobRunners(text, expectedRunners, label, mode);
   checkActionPins(text, label);
   checkNoForbidden(text, label);
   requireText(text, 'node tools/run-release-preflight.js --stage "${{ matrix.stage }}"', label);
@@ -681,6 +683,16 @@ function checkCi(text, mode = "private") {
   }
   const windows = jobs.get("windows-runtime");
   requireText(windows, `if: ${mode === "private" ? PRIVATE_MANUAL : mode === "public" ? PUBLIC_MANUAL : `${REHEARSAL} && inputs.extended`}`, `${label} windows-runtime`);
+  if (mode === "public" && !dormant) {
+    const windowsArm = jobs.get("windows-arm64-runtime");
+    for (const fragment of [
+      "$env:RUNNER_ARCH -ne 'ARM64'",
+      "host: aarch64-pc-windows-msvc",
+      "check-windows-player-package.ps1 -Target aarch64-pc-windows-msvc",
+      "cargo test --locked -p rustia-player-jit --target aarch64-pc-windows-msvc",
+      "cargo test --locked --release -p rustia-player-jit --target aarch64-pc-windows-msvc strict_runtime_corpus",
+    ]) requireText(windowsArm, fragment, `${label} windows-arm64-runtime`);
+  }
   const macos = jobs.get("macos-arm64-runtime");
   if (mode === "private") {
     requireText(macos, [

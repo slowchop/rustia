@@ -115,7 +115,10 @@ fn interpreted_partial_failure() -> Result<()> {
             any(target_os = "linux", target_os = "macos"),
             any(target_arch = "aarch64", target_arch = "x86_64")
         ),
-        all(target_os = "windows", target_arch = "x86_64")
+        all(
+            target_os = "windows",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        )
     )
 ))]
 #[test]
