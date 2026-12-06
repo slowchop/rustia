@@ -1,20 +1,20 @@
 //! Lower edited functions with native control flow and VM-managed operations.
 use crate::{
-    lowering::{compile_program, lower_instruction, trace_body},
+    lowering::{compile_program, lower_instruction, select_body},
     native::{
         compile_continuation, CodeBudget, ContinuationInstruction, NativeContinuation, StepControl,
     },
     scalar::compile_with_budget,
-    CompileError, NativeScalar,
+    CompileError, CompileTarget, NativeScalar,
 };
 use rustia::{GeneratedExit, GeneratedFrame, GeneratedResult};
-use rustia_compiler::source_bundle::reload_initializer_shape;
-use rustia_parser::Chunk;
 #[cfg(test)]
 use rustia_vm::vm::generated::RuntimeStep as EngineStep;
 #[cfg(test)]
 use rustia_vm::Opcode;
-use rustia_vm::{Function, Instruction, Program};
+#[cfg(test)]
+use rustia_vm::Program;
+use rustia_vm::{Function, Instruction};
 use std::{collections::BTreeMap, sync::Arc};
 
 const SEGMENT_INSTRUCTIONS: usize = 512;
@@ -164,7 +164,10 @@ pub(crate) fn compile(source: &[u8], budget: Arc<CodeBudget>) -> Result<NativeCo
 
 fn compile_trace(source: &[u8], budget: Arc<CodeBudget>) -> Result<NativeTrace, CompileError> {
     let (chunk, program) = compile_program(source)?;
-    compile_body(trace_body(&chunk, &program)?, budget)
+    compile_body(
+        select_body(&chunk, &program, CompileTarget::Export)?,
+        budget,
+    )
 }
 
 pub(crate) fn compile_initializer(
@@ -172,7 +175,11 @@ pub(crate) fn compile_initializer(
     budget: Arc<CodeBudget>,
 ) -> Result<NativeCode, CompileError> {
     let (chunk, program) = compile_program(source)?;
-    compile_body(initializer_body(&chunk, &program)?, budget).map(NativeCode::Initializer)
+    compile_body(
+        select_body(&chunk, &program, CompileTarget::Initializer)?,
+        budget,
+    )
+    .map(NativeCode::Initializer)
 }
 
 pub(crate) fn compile_prototype(
@@ -181,22 +188,9 @@ pub(crate) fn compile_prototype(
     index: u32,
 ) -> Result<NativeCode, CompileError> {
     let (chunk, program) = compile_program(source)?;
-    if !reload_initializer_shape(&chunk, &program) {
-        return Err(CompileError::Unsupported);
-    }
-    let function = program
-        .functions
-        .get(index as usize)
-        .ok_or(CompileError::Unsupported)?;
+    let function = select_body(&chunk, &program, CompileTarget::Prototype(index))?;
     let body = compile_body(function, budget)?;
     Ok(NativeCode::Prototype { index, body })
-}
-
-fn initializer_body<'a>(chunk: &Chunk, program: &'a Program) -> Result<&'a Function, CompileError> {
-    if !reload_initializer_shape(chunk, program) {
-        return Err(CompileError::Unsupported);
-    }
-    Ok(&program.main)
 }
 
 fn compile_body(function: &Function, budget: Arc<CodeBudget>) -> Result<NativeTrace, CompileError> {

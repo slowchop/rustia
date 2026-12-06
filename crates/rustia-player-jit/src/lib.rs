@@ -55,4 +55,15 @@ mod worker;
     any(target_arch = "aarch64", target_arch = "x86_64"),
     any(target_os = "linux", target_os = "macos")
 ))]
-pub use worker::{CompileReply, CompileTarget, Dispatch, MountId, PlayerCompiler};
+pub use worker::{CompileReply, Dispatch, MountId, PlayerCompiler};
+
+/// Select the part of the edited module to compile.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CompileTarget {
+    /// The exported function, for promotion after the module loads.
+    Export,
+    /// The initializer, for promotion before the first require.
+    Initializer,
+    /// One bytecode prototype within the module.
+    Prototype(u32),
+}
