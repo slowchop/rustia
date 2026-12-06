@@ -6,6 +6,32 @@ use super::*;
 enum DriverExit {
     Complete(VmFlow<ReturnValues>),
     Host(DeferredBytecodeCall),
+    Coroutine(CoroutineRequest),
+}
+
+enum TransferredCall {
+    Flow(VmFlow<ReturnValues>),
+    Coroutine(CoroutineRequest),
+}
+
+struct CoroutineRequest {
+    index: usize,
+    style: CoroutineCallStyle,
+    program: Arc<Program>,
+    args: Vec<Value>,
+    depth: usize,
+}
+
+enum CoroutineTransfer {
+    Immediate(VmFlowResult<ReturnValues>),
+    Pending(RunningCoroutine, VmFlowResult<ReturnValues>),
+}
+
+struct CoroutineCaller {
+    stack_base: usize,
+    saved: SavedNativeCalls,
+    running: RunningCoroutine,
+    style: CoroutineCallStyle,
 }
 
 impl Vm {
@@ -37,8 +63,17 @@ impl Vm {
         if !matches!(initial, Ok(VmFlow::Call(_))) {
             return initial;
         }
+        self.add_transfer_frame(&initial, stack_base)?;
+        self.drive_pending_frames(initial, stack_base, fuel)
+    }
+
+    fn add_transfer_frame(
+        &mut self,
+        initial: &VmFlowResult<ReturnValues>,
+        stack_base: usize,
+    ) -> Result<()> {
         if self.active_coroutine_frames.try_reserve(1).is_err() {
-            if let Ok(VmFlow::Call(request)) = &initial {
+            if let Ok(VmFlow::Call(request)) = initial {
                 self.release_require_frames(&request.callers);
             }
             self.call_stack.truncate(stack_base);
@@ -46,7 +81,7 @@ impl Vm {
             return Err(Error::new(ErrorKind::OutOfMemory).without_source_location());
         }
         self.active_coroutine_frames.push(Vec::new());
-        self.drive_pending_frames(initial, stack_base, fuel)
+        Ok(())
     }
 
     // Both a new transfer and a resumed coroutine run their VM-owned callers
@@ -57,26 +92,129 @@ impl Vm {
         stack_base: usize,
         fuel: &mut Execution<'_>,
     ) -> VmFlowResult<ReturnValues> {
-        let pending_slot = self.active_coroutine_frames.len() - 1;
-        self.mark_control_memory_dirty();
+        let mut stack_base = stack_base;
         let mut flow = initial;
         let mut saved = SavedNativeCalls::default();
-        let result = loop {
-            let step = self.drive_bytecode_calls(flow, pending_slot, &mut saved, fuel);
-            match step {
-                Ok(DriverExit::Complete(completed)) => break Ok(completed),
-                Err(error) => break Err(error),
+        let mut callers: Vec<CoroutineCaller> = Vec::new();
+        self.mark_control_memory_dirty();
+        loop {
+            let pending_slot = self.active_coroutine_frames.len() - 1;
+            let result = match self.drive_bytecode_calls(flow, pending_slot, &mut saved, fuel) {
+                Ok(DriverExit::Complete(completed)) => Ok(completed),
+                Err(error) => Err(error),
                 Ok(DriverExit::Host(request)) => {
                     flow = saved.run(self, |vm| vm.dispatch_transferred_host(request, fuel));
+                    continue;
                 }
-            }
-        };
-        self.call_stack.truncate(stack_base);
-        let pending = self.active_coroutine_frames.pop();
-        if let Some(pending) = &pending {
-            self.release_require_frames(pending);
+                Ok(DriverExit::Coroutine(request)) => {
+                    if callers.try_reserve(1).is_err() {
+                        flow = Err(Error::new(ErrorKind::OutOfMemory).without_source_location());
+                        continue;
+                    }
+                    // A parent's saved native boundaries stay active until the
+                    // child returns, just as during ordinary native dispatch.
+                    saved.enter(self);
+                    let child_base = self.call_stack.len();
+                    let style = request.style;
+                    match self.prepare_transferred_coroutine(request, child_base, fuel) {
+                        CoroutineTransfer::Immediate(result) => flow = saved.leave(self, result),
+                        CoroutineTransfer::Pending(running, initial) => {
+                            callers.push(CoroutineCaller {
+                                stack_base,
+                                saved: std::mem::take(&mut saved),
+                                running,
+                                style,
+                            });
+                            stack_base = child_base;
+                            flow = initial;
+                        }
+                    }
+                    continue;
+                }
+            };
+            self.close_transfer_frame(stack_base, pending_slot);
+            let Some(caller) = callers.pop() else {
+                return result;
+            };
+            stack_base = caller.stack_base;
+            saved = caller.saved;
+            flow = self.finish_transferred_coroutine(
+                caller.running,
+                caller.style,
+                &saved,
+                result,
+                fuel,
+            );
         }
-        debug_assert!(pending.is_some());
+    }
+
+    fn prepare_transferred_coroutine(
+        &mut self,
+        request: CoroutineRequest,
+        stack_base: usize,
+        fuel: &mut Execution<'_>,
+    ) -> CoroutineTransfer {
+        let index = request.index;
+        let args = &request.args[1..];
+        let result = if self.coroutines[index].initialized {
+            let frames = std::mem::take(&mut self.coroutines[index].frames);
+            match self.prepare_coroutine_resume(index, frames, Ok(args.to_vec())) {
+                Ok((running, initial)) => return CoroutineTransfer::Pending(running, initial),
+                Err(error) => Err(error),
+            }
+        } else {
+            let running = self.enter_running_coroutine(index, stack_base);
+            let callee = self.coroutines[index].callee;
+            let initial = self.call_value_with_site_resumable(
+                &request.program,
+                callee,
+                args,
+                request.depth.saturating_add(1),
+                None,
+                fuel,
+            );
+            let result = if matches!(initial, Ok(VmFlow::Call(_))) {
+                match self.add_transfer_frame(&initial, stack_base) {
+                    Ok(()) => return CoroutineTransfer::Pending(running, initial),
+                    Err(error) => Err(error),
+                }
+            } else {
+                initial
+            };
+            self.leave_running_coroutine(running);
+            result
+        };
+        CoroutineTransfer::Immediate(
+            self.finish_coroutine_call(index, request.style, result.map(into_vec_flow), fuel)
+                .map(ReturnValues::from_vec)
+                .map(VmFlow::Return),
+        )
+    }
+
+    fn finish_transferred_coroutine(
+        &mut self,
+        running: RunningCoroutine,
+        style: CoroutineCallStyle,
+        saved: &SavedNativeCalls,
+        result: VmFlowResult<ReturnValues>,
+        fuel: &mut Execution<'_>,
+    ) -> VmFlowResult<ReturnValues> {
+        let index = running.index;
+        self.leave_running_coroutine(running);
+        let result = self.finish_coroutine_call(index, style, result.map(into_vec_flow), fuel);
+        saved
+            .leave(self, result)
+            .map(ReturnValues::from_vec)
+            .map(VmFlow::Return)
+    }
+
+    fn close_transfer_frame(&mut self, stack_base: usize, pending_slot: usize) {
+        self.call_stack.truncate(stack_base);
+        let pending = self
+            .active_coroutine_frames
+            .pop()
+            .expect("active transfer frame");
+        self.release_require_frames(&pending);
         debug_assert_eq!(self.active_coroutine_frames.len(), pending_slot);
         self.mark_control_memory_dirty();
         // A collection inside the driver kept coroutine indices stable. Once
@@ -84,7 +222,6 @@ impl Vm {
         if self.guest_transactions.is_empty() {
             self.prune_unreachable_coroutines_if_idle();
         }
-        result
     }
 
     fn drive_bytecode_calls(
@@ -132,7 +269,7 @@ impl Vm {
                             callers: Vec::new(),
                         }));
                     }
-                    flow = saved.run(self, |vm| {
+                    let dispatch = saved.run(self, |vm| {
                         vm.enter_deferred_bytecode_call(
                             fallback_program,
                             callee,
@@ -142,6 +279,13 @@ impl Vm {
                             fuel,
                         )
                     });
+                    flow = match dispatch {
+                        Ok(TransferredCall::Flow(flow)) => Ok(flow),
+                        Ok(TransferredCall::Coroutine(request)) => {
+                            return Ok(DriverExit::Coroutine(request));
+                        }
+                        Err(error) => Err(error),
+                    };
                 }
                 Ok(VmFlow::Return(results)) => {
                     let Some(frame) = self.active_coroutine_frames[pending_slot].pop() else {
@@ -479,7 +623,7 @@ impl Vm {
         mut depth: usize,
         mut call_site: Option<ErrorLocation>,
         fuel: &mut Execution<'_>,
-    ) -> VmFlowResult<ReturnValues> {
+    ) -> Result<TransferredCall> {
         // Resolve one callable receiver without re-entering the native stack.
         // Like Luau 0.709 luaV_tryfuncTM, __call itself must be a function.
         self.check_recursion_depth(depth)?;
@@ -495,9 +639,9 @@ impl Vm {
                 method.and_then(|value| value.as_function().map(|handle| (value, handle)))
             else {
                 let program = self.dynamic_program(fallback_program)?;
-                return self.call_value_with_site_resumable(
-                    &program, callee, &args, depth, call_site, fuel,
-                );
+                return self
+                    .call_value_with_site_resumable(&program, callee, &args, depth, call_site, fuel)
+                    .map(TransferredCall::Flow);
             };
             args.try_reserve(1)
                 .map_err(|_| Error::new(ErrorKind::OutOfMemory).without_source_location())?;
@@ -521,22 +665,37 @@ impl Vm {
             }
             FunctionKind::DynamicMain { program } => (program, None),
             FunctionKind::Host => {
-                return Ok(VmFlow::Call(DeferredBytecodeCall {
+                return Ok(TransferredCall::Flow(VmFlow::Call(DeferredBytecodeCall {
                     callee,
                     args,
                     depth,
                     call_site,
                     fallback_program,
                     callers: Vec::new(),
-                }));
+                })));
             }
             _ => {
                 self.check_recursion_depth(depth)?;
                 self.admit_transferred_target(fallback_program, callee, &args)?;
                 let program = self.dynamic_program(fallback_program)?;
-                return self.dispatch_function_kind_with_site_resumable(
-                    &program, callee, handle, kind, data, &args, depth, call_site, fuel,
-                );
+                if let FunctionKind::Native(native) = kind {
+                    if let Some((index, style)) = self.deferred_coroutine_call(native, &args) {
+                        let extra_fuel = self.native_extra_fuel_cost(handle, native, &args);
+                        charge_fuel(&mut fuel.state.fuel, fuel.state.fuel_limit, extra_fuel)?;
+                        return Ok(TransferredCall::Coroutine(CoroutineRequest {
+                            index,
+                            style,
+                            program,
+                            args,
+                            depth,
+                        }));
+                    }
+                }
+                return self
+                    .dispatch_function_kind_with_site_resumable(
+                        &program, callee, handle, kind, data, &args, depth, call_site, fuel,
+                    )
+                    .map(TransferredCall::Flow);
             }
         };
         let program = self.dynamic_program(program_id)?;
@@ -575,7 +734,33 @@ impl Vm {
             None,
             fuel,
         )
+        .map(TransferredCall::Flow)
         .map_err(|error| attach_existing_instruction_source(&program, function, error))
+    }
+
+    fn deferred_coroutine_call(
+        &self,
+        native: NativeFunction,
+        args: &[Value],
+    ) -> Option<(usize, CoroutineCallStyle)> {
+        let style = match native {
+            NativeFunction::CoroutineResume => CoroutineCallStyle::Resume,
+            NativeFunction::CoroutineWrappedCall => CoroutineCallStyle::Wrap,
+            _ => return None,
+        };
+        let index = self.coroutine_for_handle(args.first()?.as_userdata()?)?;
+        let state = &self.coroutines[index];
+        if (state.initialized && state.frames.is_empty())
+            || state.dead
+            || (matches!(style, CoroutineCallStyle::Resume)
+                && self.running_coroutines.contains(&index))
+            || self.conformance_native_call_depth() >= LUAU_NATIVE_CALL_LIMIT
+        {
+            // Immediate return/error conditions preserve their existing path.
+            // A coroutine with executable work enters the iterative driver.
+            return None;
+        }
+        Some((index, style))
     }
 
     fn resume_deferred_bytecode_frame(
