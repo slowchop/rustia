@@ -47,6 +47,7 @@ export async function verify(BrowserGame, denyWorkers) {
         twiceAgain.free();
 
         await verifyContinuations(BrowserGame);
+        await verifyLargeBody(BrowserGame);
 
         if (denyWorkers) {
             const fallback = editable.edit("return function(base) return base * 4 end");
@@ -146,6 +147,39 @@ async function verifyContinuations(BrowserGame) {
             equal(game.compiled_entries() > before, true);
         } finally {
             unbounded.free();
+        }
+    } finally {
+        game.free();
+    }
+}
+
+async function verifyLargeBody(BrowserGame) {
+    const game = new BrowserGame();
+    try {
+        const increments = "total += base\n".repeat(700);
+        const edit = game.edit(`return function(base)
+            local total = 0
+            if base > 0 then
+                for i = 1, 2 do
+                    ${increments}
+                end
+            end
+            local ok, value = pcall(function(n) return n + 1 end, total)
+            assert(ok)
+            return value
+        end`);
+        try {
+            equal(game.hit(0), 1);
+            equal(game.hit(2), 2801);
+            equal(game.score(), 2802);
+            equal(game.compiled_entries(), 0);
+            equal(game.promote(edit, await edit.compile()), true);
+            equal(game.hit(0), 1);
+            equal(game.hit(2), 2801);
+            equal(game.score(), 5604);
+            equal(game.compiled_entries() > 2, true);
+        } finally {
+            edit.free();
         }
     } finally {
         game.free();
