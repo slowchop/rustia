@@ -18,6 +18,11 @@ pub fn compile_scalar(source: &[u8]) -> Option<Vec<u8>> {
     Some(module)
 }
 
+const SEGMENT_INSTRUCTIONS: usize = 512;
+const WASM_BYTE_LIMIT: usize = 8 * 1024 * 1024;
+const STOP: i32 = -2;
+const INVALID_PC: i32 = -1;
+
 /// Emit Wasm control flow for a live exported function using the VM step import.
 ///
 /// The module exports `call(pc: i32) -> i32` and imports
@@ -31,11 +36,12 @@ pub fn compile_continuation(source: &[u8]) -> Result<Vec<u8>, crate::CompileErro
     let (chunk, program) = lowering::compile_program(source)?;
     let function = lowering::select_body(&chunk, &program, CompileTarget::Export)?;
     let count = function.code.len();
-    if count == 0 || count > 512 {
+    if count == 0 || count >= i32::MAX as usize {
         return Err(CompileError::Unsupported);
     }
 
-    // Two function types, a fixed VM import, one defined function, and one export.
+    let segments = count.div_ceil(SEGMENT_INSTRUCTIONS);
+    // The dispatcher and its private segments share the (i32) -> i32 type.
     let mut module = b"\0asm\x01\0\0\0".to_vec();
     section(
         &mut module,
@@ -49,47 +55,109 @@ pub fn compile_continuation(source: &[u8]) -> Result<Vec<u8>, crate::CompileErro
         2,
         &[1, 2, b'v', b'm', 4, b's', b't', b'e', b'p', 0, 0],
     );
-    section(&mut module, 3, &[1, 1]);
-    section(&mut module, 7, &[1, 4, b'c', b'a', b'l', b'l', 0, 1]);
 
+    let mut functions = Vec::new();
+    unsigned(&mut functions, (segments + 1) as u32);
+    functions.extend(std::iter::repeat_n(1, segments + 1));
+    section(&mut module, 3, &functions);
+
+    let mut table = vec![1, 0x70, 0]; // One private funcref table.
+    unsigned(&mut table, segments as u32);
+    section(&mut module, 4, &table);
+    section(&mut module, 7, &[1, 4, b'c', b'a', b'l', b'l', 0, 1]);
+    let mut elements = vec![1, 0, 0x41, 0, 0x0b]; // Active segment at table offset zero.
+    unsigned(&mut elements, segments as u32);
+    for index in 0..segments {
+        unsigned(&mut elements, (index + 2) as u32);
+    }
+    section(&mut module, 9, &elements);
+
+    let mut code = Vec::new();
+    unsigned(&mut code, (segments + 1) as u32);
+    let dispatcher = dispatcher(count);
+    unsigned(&mut code, dispatcher.len() as u32);
+    code.extend(dispatcher);
+    for (index, instructions) in function.code.chunks(SEGMENT_INSTRUCTIONS).enumerate() {
+        let body = segment(instructions, index * SEGMENT_INSTRUCTIONS, count)?;
+        unsigned(&mut code, body.len() as u32);
+        code.extend(body);
+        if module.len() + code.len() + 5 > WASM_BYTE_LIMIT {
+            return Err(CompileError::Backend(
+                "generated Wasm exceeds the body byte limit".into(),
+            ));
+        }
+    }
+    section(&mut module, 10, &code);
+    Ok(module)
+}
+
+fn dispatcher(count: usize) -> Vec<u8> {
+    let mut body = vec![0, 0x03, 0x40]; // No locals; an iterative segment dispatch loop.
+    body.extend_from_slice(&[0x20, 0]);
+    i32_const(&mut body, count as i32);
+    body.extend_from_slice(&[0x4f, 0x04, 0x40]); // Reject an unsigned PC at or past the end.
+    i32_const(&mut body, 1);
+    body.extend_from_slice(&[0x0f, 0x0b]);
+
+    body.extend_from_slice(&[0x20, 0, 0x20, 0]); // Argument PC and segment table index.
+    i32_const(&mut body, SEGMENT_INSTRUCTIONS as i32);
+    body.extend_from_slice(&[0x6e, 0x11, 1, 0, 0x22, 0]); // div_u; call_indirect; tee PC.
+    i32_const(&mut body, STOP);
+    body.extend_from_slice(&[0x46, 0x04, 0x40]);
+    i32_const(&mut body, 0);
+    body.extend_from_slice(&[0x0f, 0x0b, 0x0c, 0, 0x0b, 0, 0x0b]); // Return or loop.
+    body
+}
+
+fn segment(
+    instructions: &[rustia_vm::Instruction],
+    start: usize,
+    total: usize,
+) -> Result<Vec<u8>, crate::CompileError> {
+    let count = instructions.len();
     let mut body = vec![1, 1, 0x7f, 0x03, 0x40]; // One i32 scratch local; dispatch loop.
     for _ in 0..=count {
         body.extend_from_slice(&[0x02, 0x40]); // A block for each case and the invalid PC.
     }
-    body.extend_from_slice(&[0x20, 0, 0x0e]); // local.get pc; br_table.
+    body.extend_from_slice(&[0x20, 0]);
+    i32_const(&mut body, start as i32);
+    body.extend_from_slice(&[0x6b, 0x0e]); // Convert the global PC to a local br_table index.
     unsigned(&mut body, count as u32);
     for depth in 0..=count {
         unsigned(&mut body, depth as u32);
     }
 
-    for (pc, instruction) in function.code.iter().copied().enumerate() {
-        let lowered = lowering::lower_instruction(instruction, pc, count)?;
+    for (local_pc, instruction) in instructions.iter().copied().enumerate() {
+        let pc = start + local_pc;
+        let lowered = crate::lowering::lower_instruction(instruction, pc, total)?;
         body.push(0x0b); // Enter this case by leaving its selection block.
         i32_const(&mut body, pc as i32);
         i32_const(&mut body, lowered.encoded as i32);
         i32_const(&mut body, (lowered.encoded >> 32) as i32);
         body.extend_from_slice(&[0x10, 0, 0x22, 1]); // Call step; tee its outcome.
         i32_const(&mut body, 2);
-        body.extend_from_slice(&[0x46, 0x04, 0x40]); // If the step stopped, return 0.
-        i32_const(&mut body, 0);
+        body.extend_from_slice(&[0x46, 0x04, 0x40]); // Return the VM exit sentinel.
+        i32_const(&mut body, STOP);
         body.extend_from_slice(&[0x0f, 0x0b]);
         i32_const(
             &mut body,
-            lowered.branch_target.map_or(-1, |target| target as i32),
+            lowered
+                .branch_target
+                .map_or(INVALID_PC, |target| target as i32),
         );
         i32_const(&mut body, (pc + 1) as i32);
-        body.extend_from_slice(&[0x20, 1, 0x1b, 0x21, 0, 0x0c]); // select successor; set PC; loop.
-        unsigned(&mut body, (count - pc) as u32);
+        body.extend_from_slice(&[0x20, 1, 0x1b, 0x22, 0]); // Select successor; tee PC.
+        i32_const(&mut body, start as i32);
+        body.push(0x6b); // Subtract the segment's base PC.
+        i32_const(&mut body, count as i32);
+        body.extend_from_slice(&[0x4f, 0x04, 0x40, 0x20, 0, 0x0f, 0x0b]); // Return if outside.
+        body.push(0x0c);
+        unsigned(&mut body, (count - local_pc) as u32);
     }
     body.extend_from_slice(&[0x0b, 0x0b]); // Invalid PC block and dispatch loop.
-    i32_const(&mut body, 1);
+    i32_const(&mut body, INVALID_PC);
     body.push(0x0b);
-
-    let mut code = vec![1];
-    unsigned(&mut code, body.len() as u32);
-    code.extend(body);
-    section(&mut module, 10, &code);
-    Ok(module)
+    Ok(body)
 }
 
 fn section(module: &mut Vec<u8>, id: u8, body: &[u8]) {
