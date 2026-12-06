@@ -175,6 +175,8 @@ The [live mount facade](../crates/rustia/src/aot/live.rs) accepts frozen bytes f
 
 The desktop worker stores only mount IDs in its ready queue. A dispatch asks the host for one compilation input from the current revision. It keeps one active input or unread result and bounds frozen input and mapped code separately. The downstream scalar test sees an interpreted hit while work is pending, then observes a native entry without resetting score.
 
+The allocation-free scalar path checks that its full bytecode fuel cost fits the current invocation and that its rooted frame fits the memory cap. It advances the original logical clock after the callback succeeds. Calls at a fuel, memory, or scheduled collection boundary return to the ordinary dispatcher before entering generated code. Guest transactions still use their existing interpreter behavior for this scalar path.
+
 The [attack regression](../demos/gameplay-aot/tests/live_edit_effects.rs) verifies the guest error and the exact 100 → 80 → 60 HP sequence across Apply in both execution tiers. The new Cranelift body encodes a straight-line prototype's operations and native resume dispatch. It passes instruction operands and the original PC to a fixed Rust adapter through an indirect call. The adapter uses the same checkpoints, VM call exits and guest error propagation as Cargo-generated code. A VM call leaves machine code and resumes the active body at the next PC only on successful completion. The VM test checks interpreter-only selection and collection of the attached owner. Package acceptance remains separate.
 
 ## Detailed implementation
