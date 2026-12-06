@@ -30,14 +30,23 @@ impl SavedNativeCalls {
         self.non_yieldable -= non_yieldable;
     }
 
-    pub(super) fn run<T>(&self, vm: &mut Vm, call: impl FnOnce(&mut Vm) -> Result<T>) -> Result<T> {
+    pub(super) fn enter(&self, vm: &mut Vm) {
         vm.active_native_calls += self.native;
         vm.non_yieldable_depth += self.non_yieldable;
-        let outcome =
-            call(vm).map_err(|error| error.at_native_depth(vm.conformance_native_call_depth()));
+    }
+
+    pub(super) fn leave<T>(&self, vm: &mut Vm, result: Result<T>) -> Result<T> {
+        let result =
+            result.map_err(|error| error.at_native_depth(vm.conformance_native_call_depth()));
         vm.active_native_calls -= self.native;
         vm.non_yieldable_depth -= self.non_yieldable;
-        outcome
+        result
+    }
+
+    pub(super) fn run<T>(&self, vm: &mut Vm, call: impl FnOnce(&mut Vm) -> Result<T>) -> Result<T> {
+        self.enter(vm);
+        let result = call(vm);
+        self.leave(vm, result)
     }
 }
 

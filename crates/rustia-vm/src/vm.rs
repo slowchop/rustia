@@ -647,6 +647,7 @@ pub struct Vm {
     running_coroutines: Vec<usize>,
     running_coroutine_stack_bases: Vec<usize>,
     running_coroutine_active_frame_bases: Vec<usize>,
+    coroutine_callers: Vec<Option<bytecode_calls::CoroutineCaller>>,
     active_coroutine_frames: Vec<Vec<CoroutineFrame>>,
     yield_collectors: Vec<Vec<Vec<Value>>>,
     last_error_traceback: Option<TracebackSnapshot>,
@@ -2463,6 +2464,17 @@ struct DeferredBytecodeCall {
     callers: Vec<CoroutineFrame>,
 }
 
+struct RunningCoroutine {
+    index: usize,
+    enclosing_non_yieldable_depth: usize,
+}
+
+#[derive(Clone, Copy)]
+enum CoroutineCallStyle {
+    Resume,
+    Wrap,
+}
+
 #[derive(Clone)]
 enum CoroutineFrame {
     Bytecode(SuspendedBytecodeFrameStorage),
@@ -2719,6 +2731,7 @@ impl Vm {
             running_coroutines: Vec::new(),
             running_coroutine_stack_bases: Vec::new(),
             running_coroutine_active_frame_bases: Vec::new(),
+            coroutine_callers: Vec::new(),
             active_coroutine_frames: Vec::new(),
             yield_collectors: Vec::new(),
             last_error_traceback: None,
@@ -2991,6 +3004,7 @@ impl Vm {
             || !self.running_coroutines.is_empty()
             || !self.running_coroutine_stack_bases.is_empty()
             || !self.running_coroutine_active_frame_bases.is_empty()
+            || !self.coroutine_callers.is_empty()
             || !self.active_coroutine_frames.is_empty()
             || !self.yield_collectors.is_empty()
             || !self.guest_transactions.is_empty()
@@ -13569,14 +13583,8 @@ impl Vm {
         depth: usize,
         fuel: &mut Execution<'_>,
     ) -> VmFlowResult<Vec<Value>> {
-        let parent_non_yieldable_depth = std::mem::take(&mut self.non_yieldable_depth);
-        self.running_coroutines.push(coroutine);
-        self.running_coroutine_stack_bases
-            .push(self.call_stack.len());
-        self.running_coroutine_active_frame_bases
-            .push(self.active_coroutine_frames.len());
-        self.mark_control_memory_dirty();
         let driver_stack_base = self.call_stack.len();
+        let running = self.enter_running_coroutine(coroutine, driver_stack_base);
         let flow = self.call_value_with_site_resumable(
             program,
             callee,
@@ -13586,25 +13594,55 @@ impl Vm {
             fuel,
         );
         let flow = self.drive_deferred_bytecode_flow(flow, driver_stack_base, fuel);
+        self.leave_running_coroutine(running);
+        flow.map(into_vec_flow)
+    }
+
+    fn enter_running_coroutine(&mut self, index: usize, stack_base: usize) -> RunningCoroutine {
+        let enclosing_non_yieldable_depth = std::mem::take(&mut self.non_yieldable_depth);
+        self.running_coroutines.push(index);
+        self.running_coroutine_stack_bases.push(stack_base);
+        self.running_coroutine_active_frame_bases
+            .push(self.active_coroutine_frames.len());
+        self.mark_control_memory_dirty();
+        RunningCoroutine {
+            index,
+            enclosing_non_yieldable_depth,
+        }
+    }
+
+    fn leave_running_coroutine(&mut self, running: RunningCoroutine) {
         let stack_base = self.running_coroutine_stack_bases.pop();
         debug_assert_eq!(stack_base, Some(self.call_stack.len()));
         let active_base = self.running_coroutine_active_frame_bases.pop();
         debug_assert_eq!(active_base, Some(self.active_coroutine_frames.len()));
-        let running = self.running_coroutines.pop();
-        debug_assert_eq!(running, Some(coroutine));
+        let index = self.running_coroutines.pop();
+        debug_assert_eq!(index, Some(running.index));
         debug_assert_eq!(self.non_yieldable_depth, 0);
-        self.non_yieldable_depth = parent_non_yieldable_depth;
+        self.non_yieldable_depth = running.enclosing_non_yieldable_depth;
         self.mark_control_memory_dirty();
-        flow.map(into_vec_flow)
     }
 
     fn resume_coroutine_frames(
         &mut self,
         coroutine: usize,
-        mut frames: Vec<CoroutineFrame>,
+        frames: Vec<CoroutineFrame>,
         resumed: Result<Vec<Value>>,
         fuel: &mut Execution<'_>,
     ) -> VmFlowResult<Vec<Value>> {
+        let base = self.call_stack.len();
+        let (running, initial) = self.prepare_coroutine_resume(coroutine, frames, resumed)?;
+        let flow = self.drive_pending_frames(initial, base, fuel);
+        self.leave_running_coroutine(running);
+        flow.map(into_vec_flow)
+    }
+
+    fn prepare_coroutine_resume(
+        &mut self,
+        coroutine: usize,
+        mut frames: Vec<CoroutineFrame>,
+        resumed: Result<Vec<Value>>,
+    ) -> Result<(RunningCoroutine, VmFlowResult<ReturnValues>)> {
         let base = self.call_stack.len();
         if let Err(error) = self.restore_coroutine_headers(&mut frames) {
             self.call_stack.truncate(base);
@@ -13612,11 +13650,9 @@ impl Vm {
             self.mark_control_memory_dirty();
             return Err(error);
         }
-        let parent_boundary = std::mem::take(&mut self.non_yieldable_depth);
-        self.running_coroutines.push(coroutine);
-        self.running_coroutine_stack_bases.push(base);
-        self.running_coroutine_active_frame_bases
-            .push(self.active_coroutine_frames.len());
+        // Restore the headers first, but record the original stack base for
+        // traceback ownership and when this coroutine ultimately leaves.
+        let running = self.enter_running_coroutine(coroutine, base);
         frames.reverse();
         self.active_coroutine_frames.push(frames);
         self.mark_control_memory_dirty();
@@ -13631,31 +13667,17 @@ impl Vm {
             }) => std::slice::from_ref(value),
             Err(_) => &[],
         };
-        let admitted = self.ensure_memory_growth(0, roots);
-        let flow = match admitted {
-            Ok(()) => {
-                self.drive_pending_frames(resumed.map(|v| VmFlow::Return(v.into())), base, fuel)
-            }
-            Err(error) => {
-                let pending = self
-                    .active_coroutine_frames
-                    .pop()
-                    .expect("running coroutine frame stack");
-                self.release_require_frames(&pending);
-                self.call_stack.truncate(base);
-                Err(error)
-            }
-        };
-        let stack_base = self.running_coroutine_stack_bases.pop();
-        debug_assert_eq!(stack_base, Some(self.call_stack.len()));
-        let active_base = self.running_coroutine_active_frame_bases.pop();
-        debug_assert_eq!(active_base, Some(self.active_coroutine_frames.len()));
-        let running = self.running_coroutines.pop();
-        debug_assert_eq!(running, Some(coroutine));
-        debug_assert_eq!(self.non_yieldable_depth, 0);
-        self.non_yieldable_depth = parent_boundary;
-        self.mark_control_memory_dirty();
-        flow.map(into_vec_flow)
+        if let Err(error) = self.ensure_memory_growth(0, roots) {
+            let pending = self
+                .active_coroutine_frames
+                .pop()
+                .expect("running coroutine frame stack");
+            self.release_require_frames(&pending);
+            self.call_stack.truncate(base);
+            self.leave_running_coroutine(running);
+            return Err(error);
+        }
+        Ok((running, resumed.map(|values| VmFlow::Return(values.into()))))
     }
 
     fn restore_coroutine_headers(&mut self, frames: &mut [CoroutineFrame]) -> Result<()> {
@@ -13771,6 +13793,16 @@ impl Vm {
             let frames = std::mem::take(&mut self.coroutines[coroutine].frames);
             self.resume_coroutine_frames(coroutine, frames, Ok(args[1..].to_vec()), fuel)
         };
+        self.finish_coroutine_call(coroutine, CoroutineCallStyle::Resume, flow, fuel)
+    }
+
+    fn finish_coroutine_call(
+        &mut self,
+        coroutine: usize,
+        style: CoroutineCallStyle,
+        flow: VmFlowResult<Vec<Value>>,
+        fuel: &mut Execution<'_>,
+    ) -> Result<Vec<Value>> {
         let result = match flow {
             Ok(VmFlow::Call(_)) => return Err(escaped_deferred_call()),
             Ok(VmFlow::Return(results)) => {
@@ -13778,35 +13810,55 @@ impl Vm {
                 state.initialized = true;
                 state.dead = true;
                 state.frames.clear();
-                let mut values = vec![Value::boolean(true)];
-                values.extend(results);
-                Ok(values)
+                Ok(results)
             }
             Ok(VmFlow::Yield(suspension)) => {
                 let state = &mut self.coroutines[coroutine];
                 state.initialized = true;
                 state.frames = suspension.frames;
-                let mut values = vec![Value::boolean(true)];
-                values.extend(suspension.yielded);
-                Ok(values)
-            }
-            Err(error) if error_is_uncatchable(&error, fuel) => {
-                self.release_module_owner(self.coroutines[coroutine].handle);
-                self.coroutines[coroutine].dead = true;
-                self.coroutines[coroutine].frames.clear();
-                Err(error)
+                Ok(suspension.yielded)
             }
             Err(error) => {
                 self.release_module_owner(self.coroutines[coroutine].handle);
-                self.coroutines[coroutine].dead = true;
-                self.coroutines[coroutine].frames.clear();
-                let error_value = self.error_object(error);
-                self.coroutines[coroutine].error = Some(error_value);
-                Ok(vec![Value::boolean(false), error_value])
+                let state = &mut self.coroutines[coroutine];
+                state.dead = true;
+                state.frames.clear();
+                if error_is_uncatchable(&error, fuel) {
+                    Err(error)
+                } else {
+                    let diagnostic = match style {
+                        CoroutineCallStyle::Resume => None,
+                        CoroutineCallStyle::Wrap => error.diagnostic.clone(),
+                    };
+                    let value = self.error_object(error);
+                    self.coroutines[coroutine].error = Some(value);
+                    match style {
+                        CoroutineCallStyle::Resume => {
+                            self.mark_control_memory_dirty();
+                            return Ok(vec![Value::boolean(false), value]);
+                        }
+                        CoroutineCallStyle::Wrap => {
+                            // Wrapping rethrows the same guest value and diagnostics.
+                            let mut error = Error::new(ErrorKind::GuestError {
+                                value,
+                                message: self.error_value_message(value),
+                            });
+                            error.diagnostic = diagnostic;
+                            Err(error)
+                        }
+                    }
+                }
             }
         };
         self.mark_control_memory_dirty();
-        result
+        result.map(|results| match style {
+            CoroutineCallStyle::Wrap => results,
+            CoroutineCallStyle::Resume => {
+                let mut values = vec![Value::boolean(true)];
+                values.extend(results);
+                values
+            }
+        })
     }
 
     fn native_conformance_resume_error(
@@ -13911,46 +13963,7 @@ impl Vm {
                 fuel,
             )
         };
-        let result = match flow {
-            Ok(VmFlow::Call(_)) => return Err(escaped_deferred_call()),
-            Ok(VmFlow::Return(results)) => {
-                let state = &mut self.coroutines[coroutine];
-                state.initialized = true;
-                state.dead = true;
-                state.frames.clear();
-                Ok(results)
-            }
-            Ok(VmFlow::Yield(suspension)) => {
-                let state = &mut self.coroutines[coroutine];
-                state.initialized = true;
-                state.frames = suspension.frames;
-                Ok(suspension.yielded)
-            }
-            Err(error) if error_is_uncatchable(&error, fuel) => {
-                self.release_module_owner(self.coroutines[coroutine].handle);
-                self.coroutines[coroutine].dead = true;
-                self.coroutines[coroutine].frames.clear();
-                Err(error)
-            }
-            Err(error) => {
-                self.release_module_owner(self.coroutines[coroutine].handle);
-                self.coroutines[coroutine].dead = true;
-                self.coroutines[coroutine].frames.clear();
-                // Wrapping rethrows the original guest value. Keep its host
-                // report as well, without changing guest propagation.
-                let diagnostic = error.diagnostic.clone();
-                let error_value = self.error_object(error);
-                self.coroutines[coroutine].error = Some(error_value);
-                let mut error = Error::new(ErrorKind::GuestError {
-                    value: error_value,
-                    message: self.error_value_message(error_value),
-                });
-                error.diagnostic = diagnostic;
-                Err(error)
-            }
-        };
-        self.mark_control_memory_dirty();
-        result
+        self.finish_coroutine_call(coroutine, CoroutineCallStyle::Wrap, flow, fuel)
     }
 
     fn alloc_coroutine(&mut self, callee: Value, callable: bool) -> Result<u32> {
@@ -14869,6 +14882,7 @@ impl Vm {
         self.running_coroutines.shrink_to_fit();
         self.running_coroutine_stack_bases.shrink_to_fit();
         self.running_coroutine_active_frame_bases.shrink_to_fit();
+        self.coroutine_callers.shrink_to_fit();
         for frames in &mut self.active_coroutine_frames {
             frames.shrink_to_fit();
         }
@@ -14911,6 +14925,7 @@ impl Vm {
         debug_assert!(self.running_coroutines.is_empty());
         debug_assert!(self.running_coroutine_stack_bases.is_empty());
         debug_assert!(self.running_coroutine_active_frame_bases.is_empty());
+        debug_assert!(self.coroutine_callers.is_empty());
         debug_assert!(self.active_coroutine_frames.is_empty());
         let before = self.coroutines.len();
         let heap = &mut self.heap;
@@ -14925,6 +14940,7 @@ impl Vm {
         if self.running_coroutines.is_empty()
             && self.running_coroutine_stack_bases.is_empty()
             && self.running_coroutine_active_frame_bases.is_empty()
+            && self.coroutine_callers.is_empty()
             && self.active_coroutine_frames.is_empty()
         {
             self.prune_unreachable_coroutines();
@@ -22860,6 +22876,7 @@ fn add_vm_cached_control_memory(vm: &Vm, usage: &mut MemoryUsage) {
     usage.add_vec(&vm.running_coroutines);
     usage.add_vec(&vm.running_coroutine_stack_bases);
     usage.add_vec(&vm.running_coroutine_active_frame_bases);
+    usage.add_vec(&vm.coroutine_callers);
     usage.add_vec(&vm.active_coroutine_frames);
     for frames in &vm.active_coroutine_frames {
         usage.add_vec(frames);
@@ -31292,6 +31309,7 @@ mod inline_cache_tests {
         vm.running_coroutines.reserve(4_096);
         vm.running_coroutine_stack_bases.reserve(4_096);
         vm.running_coroutine_active_frame_bases.reserve(4_096);
+        vm.coroutine_callers.reserve(4_096);
         vm.active_coroutine_frames.reserve(4_096);
         vm.yield_collectors.reserve(4_096);
         assert!(vm.call_stack.capacity() >= 4_096);
@@ -31302,8 +31320,24 @@ mod inline_cache_tests {
         assert_eq!(vm.running_coroutines.capacity(), 0);
         assert_eq!(vm.running_coroutine_stack_bases.capacity(), 0);
         assert_eq!(vm.running_coroutine_active_frame_bases.capacity(), 0);
+        assert_eq!(vm.coroutine_callers.capacity(), 0);
         assert_eq!(vm.active_coroutine_frames.capacity(), 0);
         assert_eq!(vm.yield_collectors.capacity(), 0);
+    }
+
+    #[test]
+    fn coroutine_caller_slots_contribute_to_live_control_memory() {
+        let mut vm = Vm::new(Profile::ReproducibleStandard);
+        let baseline = vm.current_live_bytes();
+        vm.coroutine_callers.push(None);
+        vm.mark_control_memory_dirty();
+        assert_eq!(
+            vm.current_live_bytes(),
+            baseline + size_of::<Option<bytecode_calls::CoroutineCaller>>()
+        );
+        vm.coroutine_callers.pop();
+        vm.mark_control_memory_dirty();
+        assert_eq!(vm.current_live_bytes(), baseline);
     }
 
     #[test]
