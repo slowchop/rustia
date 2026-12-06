@@ -113,6 +113,25 @@ async function verifyContinuations(BrowserGame) {
             failing.free();
         }
 
+        const reentrant = game.edit(`return function(base)
+            if base == 0 then return 3 end
+            local again = debug.info(1, "f")
+            local value = setmetatable({}, {__tostring = function()
+                return tostring(again(0))
+            end})
+            return tonumber(\`{value}\`)
+        end`);
+        try {
+            equal(game.hit(1), 3);
+            equal(game.promote(reentrant, await reentrant.compile()), true);
+            const before = game.compiled_entries();
+            equal(game.hit(1), 3);
+            equal(game.compiled_entries() > before + 1, true);
+            equal(game.score(), 55);
+        } finally {
+            reentrant.free();
+        }
+
         const unbounded = game.edit("return function() while true do end end");
         try {
             equal(game.promote(unbounded, await unbounded.compile()), true);
@@ -123,7 +142,7 @@ async function verifyContinuations(BrowserGame) {
             } catch (error) {
                 if (!/fuel/i.test(String(error))) throw error;
             }
-            equal(game.score(), 49);
+            equal(game.score(), 55);
             equal(game.compiled_entries() > before, true);
         } finally {
             unbounded.free();

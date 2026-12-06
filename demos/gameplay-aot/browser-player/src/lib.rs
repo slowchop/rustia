@@ -75,10 +75,11 @@ export async function compileRequest(request) {
     const call = new WebAssembly.Instance(module, { vm }).exports.call;
     if (call.length !== 1) throw new WebAssembly.CompileError('invalid generated export');
     const invoke = input.continuation ? (pc, step) => {
-        if (activeStep) throw new Error('generated continuation is already active');
+        // A VM step can synchronously call a metamethod that re-enters here.
+        const previousStep = activeStep;
         activeStep = step;
         try { return call(pc); }
-        finally { activeStep = undefined; }
+        finally { activeStep = previousStep; }
     } : call;
     const result = Object.freeze({});
     results.set(result, { request, call: invoke });
