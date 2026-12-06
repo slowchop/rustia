@@ -14946,13 +14946,13 @@ impl Vm {
                         roots.push(value);
                     }
                 }
-                roots.extend_from_slice(&frame.registers);
+                extend_heap_backed_roots(roots, &frame.registers);
                 extend_capture_cell_roots(roots, &frame.register_cells);
-                roots.extend_from_slice(&frame.varargs);
-                roots.extend_from_slice(&frame.pending_return_prefixes);
-                extend_bytecode_continuation_roots(roots, &frame.continuation);
+                extend_heap_backed_roots(roots, &frame.varargs);
+                extend_heap_backed_roots(roots, &frame.pending_return_prefixes);
+                extend_bytecode_continuation_heap_roots(roots, &frame.continuation);
                 for stackless_frame in &frame.stackless_self_calls {
-                    extend_stackless_self_call_frame_roots(roots, stackless_frame);
+                    extend_stackless_self_call_frame_heap_roots(roots, stackless_frame);
                 }
             }
             CoroutineFrame::PCall { .. } | CoroutineFrame::Require(_) => {}
@@ -22724,7 +22724,13 @@ fn collect_call_stack_frame_roots(roots: &mut Vec<Value>, frame: &CallStackFrame
     if let Some(function) = frame.function {
         roots.push(function);
     }
-    roots.extend_from_slice(&frame.roots);
+    roots.extend(
+        frame
+            .roots
+            .iter()
+            .copied()
+            .filter(|value| value_is_heap_backed_root(*value) || value.as_capture_cell().is_some()),
+    );
     roots.extend_from_slice(&frame.stackless_roots);
     for stackless_run in &frame.stackless_debug_frames {
         collect_stackless_debug_frame_roots(roots, &stackless_run.frame);
@@ -24751,6 +24757,7 @@ fn extend_capture_cell_roots(roots: &mut Vec<Value>, cells: &[Option<u32>]) {
     roots.extend(cells.iter().copied().flatten().map(Value::capture_cell));
 }
 
+#[cfg(test)]
 fn extend_bytecode_continuation_roots(roots: &mut Vec<Value>, continuation: &BytecodeContinuation) {
     match continuation {
         BytecodeContinuation::ExpandedCalls(state) => state.roots(roots),
@@ -24792,15 +24799,6 @@ fn extend_bytecode_continuation_heap_roots(
         | BytecodeContinuation::AppendToTable { .. }
         | BytecodeContinuation::IteratorStep { .. } => {}
     }
-}
-
-fn extend_stackless_self_call_frame_roots(roots: &mut Vec<Value>, frame: &StacklessSelfCallFrame) {
-    collect_stackless_debug_frame_roots(roots, &frame.debug_frame);
-    roots.extend_from_slice(&frame.registers);
-    extend_capture_cell_roots(roots, &frame.register_cells);
-    roots.extend_from_slice(&frame.varargs);
-    roots.extend_from_slice(&frame.pending_return_prefixes);
-    extend_bytecode_continuation_roots(roots, &frame.continuation);
 }
 
 fn extend_stackless_self_call_frame_heap_roots(
