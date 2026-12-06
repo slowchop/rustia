@@ -4713,7 +4713,7 @@ impl Vm {
                 };
                 self.validate_conformance_native_parameter_types(function, &registers)?;
                 #[cfg(feature = "aot")]
-                if let Some(result) = self.try_aot_frame(program_id, &context, args, fuel)? {
+                if let Some(result) = self.try_aot_frame(program_id, &context, &registers, fuel)? {
                     return Ok(VmFlow::Return(result));
                 }
                 (registers, register_cells, varargs, 0usize, Vec::new(), None)

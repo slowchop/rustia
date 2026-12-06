@@ -7,6 +7,7 @@ use super::*;
 #[derive(Clone)]
 pub enum AotCallback {
     Scalar(Arc<dyn Fn(f64) -> f64 + Send + Sync>),
+    LiveScalar(Arc<dyn Fn(f64) -> f64 + Send + Sync>),
     Numeric {
         capture: &'static str,
         call: fn(f64, f64) -> (f64, f64),
@@ -17,6 +18,7 @@ pub(super) struct AttachedCall {
     prototype: u32,
     callback: AotCallback,
     instructions: u64,
+    fuel_cost: u64,
     parameters: usize,
     returns: bool,
     calls: std::cell::Cell<u64>,
@@ -102,7 +104,7 @@ impl Vm {
         Ok(())
     }
 
-    /// Bind only the bounded straight-line trace. Ordinary calls keep all
+    /// Bind only the bounded straight-line body. Ordinary calls keep all
     /// interpreter admission and fallback behavior, including on a reset VM.
     #[doc(hidden)]
     pub fn attach_aot_call(&mut self, root: &RetainedValue, callback: AotCallback) -> Result<bool> {
@@ -112,7 +114,7 @@ impl Vm {
         };
         let program = self.dynamic_program(program_id)?;
         let capture = match &callback {
-            AotCallback::Scalar(_) => None,
+            AotCallback::Scalar(_) | AotCallback::LiveScalar(_) => None,
             AotCallback::Numeric { capture, .. } => Some(*capture),
         };
         let Some(instructions) = program.aot_body_len(prototype as usize, capture) else {
@@ -120,10 +122,17 @@ impl Vm {
         };
         let f = &program.functions[prototype as usize];
         let returns = f.code[instructions - 1].b;
+        let fuel_cost = f.code[..instructions]
+            .iter()
+            .try_fold(0_u64, |cost, &step| {
+                self.instruction_fuel_cost(step)
+                    .map(|step_cost| cost + step_cost)
+            })?;
         let attached = AttachedCall {
             callback,
             prototype,
             instructions: instructions as u64,
+            fuel_cost,
             parameters: f.parameter_count,
             returns: returns != 0,
             calls: std::cell::Cell::new(0),
@@ -189,8 +198,8 @@ impl Vm {
         &mut self,
         program_id: Option<u32>,
         context: &FunctionCallContext<'_>,
-        args: &[Value],
-        fuel: &Execution<'_>,
+        registers: &[Value],
+        fuel: &mut Execution<'_>,
     ) -> Result<Option<ReturnValues>> {
         #[cfg(feature = "aot-evidence")]
         if self
@@ -207,8 +216,8 @@ impl Vm {
             return Ok(None);
         };
         if Some(slot.prototype) != context.prototype
-            || self.settings.memory_limit_bytes.is_some()
-            || fuel.state.fuel.is_some()
+            || (!matches!(slot.callback, AotCallback::LiveScalar(_))
+                && (self.settings.memory_limit_bytes.is_some() || fuel.state.fuel.is_some()))
             || self.settings.enable_memory_tracking
             || self.scalar_instrumentation_forced()
             || self.settings.enable_conformance_native_type_checks
@@ -232,14 +241,32 @@ impl Vm {
         };
         let arg = if slot.parameters == 0 {
             0.0
-        } else if let Some(arg) = args.first().copied().and_then(valid_number) {
+        } else if let Some(arg) = registers.first().copied().and_then(valid_number) {
             arg
         } else {
             return Ok(None);
         };
         let returns = slot.returns;
+        let remaining_fuel = match fuel.state.fuel {
+            Some(remaining) => {
+                let Some(remaining) = remaining.checked_sub(slot.fuel_cost) else {
+                    return Ok(None);
+                };
+                Some(remaining)
+            }
+            None => None,
+        };
         let value = match slot.callback.clone() {
-            AotCallback::Scalar(call) => {
+            AotCallback::Scalar(call) | AotCallback::LiveScalar(call) => {
+                if let Some(limit) = self.settings.memory_limit_bytes {
+                    // Check the roots of the real frame, just as the first
+                    // interpreter checkpoint does. This body cannot allocate
+                    // guest objects, grow the frame, or invoke VM code.
+                    self.update_current_gc_roots(registers, &[], &[], &[]);
+                    if self.current_live_bytes() > limit {
+                        return Ok(None);
+                    }
+                }
                 #[cfg(feature = "aot-evidence")]
                 self.record_loaded_body(
                     program_id.expect("attached program"),
@@ -283,6 +310,7 @@ impl Vm {
                 value
             }
         };
+        fuel.state.fuel = remaining_fuel;
         self.executed_instructions = next_clock;
         // The current frame roots this program for the whole call. A successful
         // callback receives only numbers and cannot change the live VM.
@@ -297,5 +325,69 @@ impl Vm {
         } else {
             ReturnValues::new()
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scalar_at_memory_boundary_uses_the_interpreter_error() {
+        let program = Program::with_functions(
+            Function::new(
+                vec![
+                    Instruction::with_aux(Opcode::LoadFunction, 0, 0, 0, 0),
+                    Instruction::new(Opcode::Return, 0, 1, 0),
+                ],
+                1,
+            ),
+            vec![],
+            vec![Function::with_params(
+                vec![
+                    Instruction::new(Opcode::Add, 0, 0, 0),
+                    Instruction::new(Opcode::Return, 0, 1, 0),
+                ],
+                1,
+                1,
+            )],
+        )
+        .with_source_name(Some("limited-damage.luau".into()));
+        let run = |attach| {
+            let mut vm = Vm::new(Profile::LuauCompat);
+            let value = vm.run(&program).unwrap();
+            let root = vm.retain_value(value).unwrap();
+            if attach {
+                assert!(vm
+                    .attach_aot_call(
+                        &root,
+                        AotCallback::LiveScalar(Arc::new(|_| {
+                            panic!("collection must be handled by the ordinary frame");
+                        })),
+                    )
+                    .unwrap());
+            }
+            vm.collect_garbage();
+            vm.settings.memory_limit_bytes = Some(vm.current_live_bytes());
+            let clock = vm.executed_instructions();
+            let mut execution = vm.begin_transactional_execution_with_fuel(Some(100));
+            let error = vm
+                .call_retained_function_in(
+                    value,
+                    &[Value::number(7.0)],
+                    &mut execution,
+                    &mut RejectHostDispatcher,
+                )
+                .unwrap_err();
+            assert!(matches!(error.kind, ErrorKind::OutOfMemory));
+            (
+                error.to_string(),
+                error.pc,
+                error.location,
+                execution.fuel_used(),
+                vm.executed_instructions() - clock,
+            )
+        };
+        assert_eq!(run(true), run(false));
     }
 }
