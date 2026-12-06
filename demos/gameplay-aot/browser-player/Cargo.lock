@@ -597,6 +597,7 @@ dependencies = [
  "rustia-compiler",
  "rustia-parser",
  "rustia-vm",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -18,14 +18,17 @@ rustia-compiler.workspace = true
 rustia-parser.workspace = true
 rustia-vm.workspace = true
 
-[target.'cfg(all(any(target_arch = "aarch64", target_arch = "x86_64"), any(target_os = "linux", target_os = "macos")))'.dependencies]
+[target.'cfg(any(all(any(target_arch = "aarch64", target_arch = "x86_64"), any(target_os = "linux", target_os = "macos")), all(target_arch = "x86_64", target_os = "windows")))'.dependencies]
 cranelift-codegen = "=0.135.10"
 cranelift-frontend = "=0.135.10"
 cranelift-jit = "=0.135.10"
 cranelift-module = "=0.135.10"
 region = "3"
 
-[target.'cfg(all(any(target_arch = "aarch64", target_arch = "x86_64"), any(target_os = "linux", target_os = "macos")))'.dev-dependencies]
+[target.'cfg(all(target_arch = "x86_64", target_os = "windows"))'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Diagnostics_Debug", "Win32_System_Threading"] }
+
+[target.'cfg(any(all(any(target_arch = "aarch64", target_arch = "x86_64"), any(target_os = "linux", target_os = "macos")), all(target_arch = "x86_64", target_os = "windows")))'.dev-dependencies]
 rustia-vm = { workspace = true, features = ["aot-evidence"] }
 rustia-conformance = { version = "0.0.1", path = "../rustia-conformance", features = ["compiled-corpus"] }
 

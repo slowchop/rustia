@@ -131,11 +131,115 @@ pub(crate) fn compile_scalar(
     })
 }
 
+#[cfg(target_os = "windows")]
+#[derive(Default)]
+struct WindowsCodeMemory {
+    allocation: std::mem::ManuallyDrop<Option<region::Allocation>>,
+    finalized: bool,
+}
+
+#[cfg(target_os = "windows")]
+// SAFETY: the allocation owns process-wide pages with no thread affinity.
+// The provider alone changes their permissions and hands out no Rust references.
+unsafe impl Send for WindowsCodeMemory {}
+
+#[cfg(target_os = "windows")]
+impl cranelift_jit::JITMemoryProvider for WindowsCodeMemory {
+    fn allocate(
+        &mut self,
+        size: usize,
+        align: u64,
+        kind: cranelift_jit::JITMemoryKind,
+    ) -> std::io::Result<*mut u8> {
+        if self.finalized
+            || self.allocation.is_some()
+            || !matches!(kind, cranelift_jit::JITMemoryKind::Executable)
+            || size == 0
+            || !align.is_power_of_two()
+            || align > region::page::size() as u64
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "expected one page-aligned JIT code allocation",
+            ));
+        }
+        let mut allocation =
+            region::alloc(size, region::Protection::READ_WRITE).map_err(std::io::Error::other)?;
+        let address = allocation.as_mut_ptr();
+        *self.allocation = Some(allocation);
+        Ok(address)
+    }
+
+    unsafe fn free_memory(&mut self) {
+        // The caller owns all entries and has retired them before freeing.
+        self.allocation.take();
+    }
+
+    fn finalize(
+        &mut self,
+        branch_protection: cranelift_jit::BranchProtection,
+    ) -> cranelift_module::ModuleResult<()> {
+        use cranelift_module::ModuleError;
+        use std::io;
+        use windows_sys::Win32::System::{
+            Diagnostics::Debug::FlushInstructionCache, Threading::GetCurrentProcess,
+        };
+
+        let allocation = self
+            .allocation
+            .as_ref()
+            .filter(|_| {
+                !self.finalized && branch_protection == cranelift_jit::BranchProtection::None
+            })
+            .ok_or_else(|| ModuleError::Allocation {
+                err: io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "expected unpublished x86-64 JIT code",
+                ),
+            })?;
+        let address = allocation.as_ptr::<std::ffi::c_void>();
+        let size = allocation.len();
+        // SAFETY: Cranelift has finished writing the single owned mapping.
+        // No entry has been published and no mutation follows this transition.
+        unsafe { region::protect(address, size, region::Protection::READ_EXECUTE) }.map_err(
+            |error| ModuleError::Allocation {
+                err: io::Error::other(error),
+            },
+        )?;
+        // SAFETY: the mapping is still owned and readable for its full length.
+        // GetCurrentProcess supplies a valid pseudo-handle without ownership.
+        if unsafe { FlushInstructionCache(GetCurrentProcess(), address, size) } == 0 {
+            return Err(ModuleError::Allocation {
+                err: io::Error::last_os_error(),
+            });
+        }
+        self.finalized = true;
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for WindowsCodeMemory {
+    fn drop(&mut self) {
+        // Match Cranelift's provider contract. Only explicit retirement can
+        // free finalized code, since an entry may outlive the module metadata.
+        if !self.finalized {
+            self.allocation.take();
+        }
+    }
+}
+
 fn finalize(
     budget: Arc<CodeBudget>,
     emit: impl FnOnce(&mut cranelift_codegen::Context, &JITModule),
 ) -> Result<(CodeOwner, *const u8), CompileError> {
     let builder = JITBuilder::new(default_libcall_names()).map_err(backend)?;
+    #[cfg(target_os = "windows")]
+    let builder = {
+        let mut builder = builder;
+        builder.memory_provider(Box::new(WindowsCodeMemory::default()));
+        builder
+    };
     let mut owner = CodeOwner {
         module: std::sync::Mutex::new(Some(JITModule::new(builder))),
         charge: None,
@@ -150,7 +254,7 @@ fn finalize(
         .map_err(backend)?;
     // Compile to ordinary bytes first. These closed bodies have no external
     // relocations and define_function_bytes allocates one executable blob in
-    // the pinned system provider, rounded up to the platform page size.
+    // the selected provider, rounded up to the platform page size.
     let code = ctx
         .compile(module.isa(), &mut Default::default())
         .map_err(|error| backend(format!("{error:?}")))?;
@@ -300,6 +404,41 @@ pub(crate) fn compile_continuation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_code_pages_transition_from_rw_to_rx() {
+        use cranelift_jit::{BranchProtection, JITMemoryKind, JITMemoryProvider};
+        use region::Protection;
+
+        let mut memory = WindowsCodeMemory::default();
+        assert!(memory.allocate(1, 1, JITMemoryKind::Writable).is_err());
+        let address = memory.allocate(1, 1, JITMemoryKind::Executable).unwrap();
+        assert_eq!(
+            region::query(address).unwrap().protection(),
+            Protection::READ_WRITE
+        );
+        assert!(memory.allocate(1, 1, JITMemoryKind::Executable).is_err());
+        memory.finalize(BranchProtection::None).unwrap();
+        assert_eq!(
+            region::query(address).unwrap().protection(),
+            Protection::READ_EXECUTE
+        );
+        assert!(memory.finalize(BranchProtection::None).is_err());
+
+        // SAFETY: this test never installed code or handed out an entry.
+        unsafe { memory.free_memory() };
+        assert!(memory.allocation.is_none());
+
+        let scalar = compile_scalar(3.0, Arc::new(CodeBudget::new(region::page::size()))).unwrap();
+        assert_eq!(
+            region::query(scalar.entry as *const u8)
+                .unwrap()
+                .protection(),
+            Protection::READ_EXECUTE
+        );
+        assert_eq!(scalar.call(7.0), 21.0);
+    }
     use crate::compile;
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
