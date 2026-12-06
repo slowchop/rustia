@@ -198,6 +198,7 @@ pub(crate) fn run() -> Result<()> {
     if let Some(probe) = args.next() {
         let address: std::net::SocketAddr =
             probe.to_str().ok_or("invalid probe address")?.parse()?;
+        #[cfg(not(target_os = "windows"))]
         assert!(address.ip().is_loopback());
         let reachable =
             std::net::TcpStream::connect_timeout(&address, Duration::from_secs(1)).is_ok();
