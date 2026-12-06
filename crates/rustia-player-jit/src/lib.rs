@@ -1,5 +1,23 @@
-//! Bounded native lowering for desktop player edits.
+//! Bounded native and WebAssembly lowering for player edits.
 #![deny(unsafe_code)]
+
+#[cfg(any(
+    all(
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        any(target_os = "linux", target_os = "macos")
+    ),
+    all(target_arch = "wasm32", target_os = "unknown")
+))]
+mod scalar_shape;
+
+#[cfg(any(
+    all(
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        any(target_os = "linux", target_os = "macos")
+    ),
+    all(target_arch = "wasm32", target_os = "unknown")
+))]
+pub mod wasm;
 
 #[cfg(all(
     any(target_arch = "aarch64", target_arch = "x86_64"),

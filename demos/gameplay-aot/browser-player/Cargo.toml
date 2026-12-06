@@ -1,0 +1,25 @@
+[package]
+name = "rustia-browser-player-example"
+version = "0.0.1"
+edition = "2021"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+rustia = { path = "../../../crates/rustia", default-features = false, features = ["aot-evidence"] }
+rustia-player-jit = { path = "../../../crates/rustia-player-jit" }
+wasm-bindgen = "=0.2.125"
+
+[build-dependencies]
+rustia-build = { path = "../../../crates/rustia-build" }
+
+[package.metadata.rustia.bundles.game]
+root = "scripts"
+entry = "combat.luau"
+moddable = ["damage.luau"]
