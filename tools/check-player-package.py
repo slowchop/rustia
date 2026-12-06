@@ -18,6 +18,7 @@ MANIFEST = ROOT / "demos/gameplay-aot/Cargo.toml"
 FEATURES = "player-jit,aot-evidence"
 HOSTS = {
     "aarch64-apple-darwin": ("Darwin", "arm64", "macos aarch64"),
+    "x86_64-apple-darwin": ("Darwin", "x86_64", "macos x86_64"),
     "x86_64-unknown-linux-gnu": ("Linux", "x86_64", "linux x86_64"),
 }
 RECEIPT = (

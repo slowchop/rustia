@@ -135,6 +135,41 @@ jobs:
           cargo test --locked --manifest-path demos/gameplay-aot/Cargo.toml --target aarch64-apple-darwin --features player-jit,aot-evidence --test live_reload --test live_edit_effects
           python3 tools/check-player-package.py --target aarch64-apple-darwin
 
+  macos-intel-runtime:
+    name: Native runtime (macOS Intel)
+    if: github.event.repository.private == false && github.event_name == 'workflow_dispatch'
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    env:
+      RUSTUP_TOOLCHAIN: 1.95.0
+      RUSTFLAGS: -D warnings
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
+        with:
+          toolchain: 1.95.0
+          target: x86_64-apple-darwin
+          cache: false
+
+      - name: Verify native Intel JIT execution and offline package
+        run: |
+          set -euo pipefail
+          test "$(uname -s)" = Darwin
+          test "$(uname -m)" = x86_64
+          test "$(rustc -vV | sed -n 's/^host: //p')" = x86_64-apple-darwin
+          git rev-parse HEAD
+          python3 tools/check-player-package.py --target x86_64-apple-darwin
+          for mode in default reachability-exact; do
+            RUSTIA_JIT_CORPUS_MODE="$mode" cargo test --locked --release -p rustia-player-jit \
+              --target x86_64-apple-darwin strict_runtime_corpus -- --ignored --nocapture
+          done
+
   portable-engine-build:
     name: Engine build (${{ matrix.target }})
     if: github.event.repository.private == false

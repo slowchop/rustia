@@ -123,7 +123,7 @@ function checkJobRunners(text, expected, label, mode = "private") {
     if (declarations.length !== 1 || declarations[0] !== runner) {
       reject(`${label} job ${name} must run on ${runner}`);
     }
-    const manual = ["campaign", "windows-runtime", "firefox-runtime"].includes(name);
+    const manual = ["campaign", "windows-runtime", "firefox-runtime", "macos-intel-runtime"].includes(name);
     const base = mode === "rehearsal" ? REHEARSAL : mode === "public" ? PUBLIC_PR : PRIVATE_PR;
     const manualGuard = mode === "rehearsal" ? `${REHEARSAL} && inputs.extended` : mode === "public" ? PUBLIC_MANUAL : PRIVATE_MANUAL;
     const guard = name === "safari-runtime" ? PRIVATE_SAFARI : manual ? manualGuard
@@ -557,7 +557,9 @@ function checkCi(text, mode = "private") {
     : '"on":\n  pull_request:\n  push:\n    branches:\n      - main\n  workflow_dispatch:\n    inputs:\n      safari:\n        description: Run visible Safari tests on an existing logged-in runner desktop\n        type: boolean\n        default: false\n      safari_version:\n        description: Exact installed Safari version required by the explicit Safari run\n        type: string\n        default: "26.6.2"\n';
   checkTriggers(text, triggers, label);
   checkPermissions(text, label);
-  checkJobRunners(text, mode === "private" ? CI_JOBS : hostedJobs(CI_JOBS), label, mode);
+  const runners = mode === "private" ? CI_JOBS : hostedJobs(CI_JOBS);
+  if (mode === "public") runners["macos-intel-runtime"] = "runs-on: macos-15-intel";
+  checkJobRunners(text, runners, label, mode);
   checkActionPins(text, label);
   checkNoForbidden(text, label);
   requireText(text, 'node tools/run-release-preflight.js --stage "${{ matrix.stage }}"', label);

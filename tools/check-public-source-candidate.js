@@ -63,9 +63,12 @@ function checkCandidate(name, actual, original = null) {
   assert(actual.includes(`\nconcurrency:\n  group: ${launchGroup}\n  cancel-in-progress: true\n`),
     "the visibility run must have its own concurrency group");
   const runnerLines = [...actual.matchAll(/^    runs-on: (.+)$/gm)].map((m) => m[1]);
-  const expected = name === "ci.yml" ? 8 : 2;
+  const publicIntel = name === "ci.yml" && original === null;
+  const expected = name === "ci.yml" ? (publicIntel ? 9 : 8) : 2;
   assert.equal(runnerLines.length, expected, `${name}: unexpected public job inventory`);
-  assert(runnerLines.every((runner) => ["ubuntu-24.04", "macos-15", "windows-2025"].includes(runner)), "only standard fixed hosted labels are permitted");
+  const allowedRunners = ["ubuntu-24.04", "macos-15", "windows-2025"];
+  if (publicIntel) allowedRunners.push("macos-15-intel");
+  assert(runnerLines.every((runner) => allowedRunners.includes(runner)), "only standard fixed hosted labels are permitted");
   for (const forbidden of ["self-hosted", "group: general-", "group: bench", "secrets.", "secrets:",
     "pull_request_target", "workflow_run", "repository_dispatch", "contents: write", "id-token:",
     "actions/cache@", "cache: true", "persist-credentials: true", "continue-on-error: true"]) {
@@ -115,7 +118,7 @@ function readCheckout(root, write = false) {
     else privateProfile.checkErrorFuzz(expected, "rehearsal");
   }
   assert.deepEqual(fs.readdirSync(directory).filter((name) => /\.ya?ml$/.test(name)).sort(), FILES.slice().sort(), "dormant workflow inventory must be exact");
-  return { workflows: 2, jobs: 10, active: hosted };
+  return { workflows: 2, jobs: hosted ? 11 : 10, active: hosted };
 }
 
 function selfTest(root) {
@@ -154,6 +157,14 @@ function selfTest(root) {
     assert.notEqual(changed, canonical);
     assert.throws(() => checkCandidate("ci.yml", changed));
     cases += 1;
+  }
+  if (hosted) {
+    assert.throws(() => checkCandidate("ci.yml", canonical.replace("runs-on: macos-15-intel", "runs-on: macos-15")));
+    const intelHeader = "name: Native runtime (macOS Intel)";
+    const manualGuard = `${intelHeader}\n    if: ${PUBLIC_MANUAL}`;
+    assert(canonical.includes(manualGuard));
+    assert.throws(() => checkCandidate("ci.yml", canonical.replace(manualGuard, `${intelHeader}\n    if: ${PUBLIC}`)));
+    cases += 2;
   }
   const fuzzSource = fs.readFileSync(path.join(root, ".github/workflows/error-fuzz.yml"), "utf8");
   const fuzz = hosted ? fuzzSource : proposedWorkflow("error-fuzz.yml", fuzzSource);
