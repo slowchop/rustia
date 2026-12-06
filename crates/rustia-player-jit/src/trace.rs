@@ -84,7 +84,10 @@ pub(crate) fn compile_prototype(
     budget: Arc<CodeBudget>,
     index: u32,
 ) -> Result<NativeCode, CompileError> {
-    let (_, program) = compile_program(source)?;
+    let (chunk, program) = compile_program(source)?;
+    if !reload_initializer_shape(&chunk, &program) {
+        return Err(CompileError::Unsupported);
+    }
     let function = program
         .functions
         .get(index as usize)
@@ -164,17 +167,7 @@ fn trace_body<'a>(chunk: &Chunk, program: &'a Program) -> Result<&'a Function, C
         .functions
         .get(prototype)
         .ok_or(CompileError::Unsupported)?;
-    if closure.op != Opcode::LoadFunction
-        || export.a != closure.a
-        || export.b != 1
-        || function.is_vararg
-        || !function.captured_registers.is_empty()
-        || function.code.len() > MAX_TRACE_INSTRUCTIONS
-        || !function
-            .code
-            .last()
-            .is_some_and(|ins| ins.op == Opcode::Return)
-    {
+    if closure.op != Opcode::LoadFunction || export.a != closure.a || export.b != 1 {
         return Err(CompileError::Unsupported);
     }
     Ok(function)
@@ -184,15 +177,32 @@ fn encode(ins: Instruction) -> Result<u64, CompileError> {
     use Opcode::*;
     match ins.op {
         LoadFunction if ins.aux >= 0 => {}
-        Halt | GetLocalCell | SetLocalCell => {}
+        Halt
+        | GetLocalCell
+        | SetLocalCell
+        | LoadCurrentFunction
+        | LoadVarargs
+        | ReturnVarargs
+        | CallVarargs
+        | CallExpand
+        | CallExpand2
+        | CallExpand3
+        | CallExpandVarargs
+        | ReturnCallExpand
+        | ReturnCallExpand2
+        | ReturnCallExpandVarargs
+        | ReturnCallExpand2Varargs
+        | CheckMethod
+        | NameCall => {}
         LoadConst | Move | ClearLocalCell | GetGlobal | GetImport | Return | Not | Jump
         | JumpIf | JumpIfNot | ForPrep | ForLoop | CoerceForNumber | Add | Sub | Mul | Div
         | FloorDiv | Mod | Pow | Equal | NotEqual | Less | LessEqual | Greater | GreaterEqual
         | IpairsPrep | IpairsLoop | PairsPrep | PairsLoop | GenericCallPrep | GenericCallLoop
-        | GeneralizedIterPrep | GeneralizedIterLoop | GetUpvalue => {}
+        | GeneralizedIterPrep | GeneralizedIterLoop | GetUpvalue | SetUpvalue => {}
         LoadConstWide if ins.aux >= 0 => {}
         Call | FastCall if u8::try_from(ins.aux).is_ok() => {}
-        CallMulti if ins.a < u8::MAX => {}
+        CallMulti if ins.a < u8::MAX || ins.b == 0 => {}
+        ReturnCall | ReturnCallVarargs if u16::try_from(ins.aux).is_ok() => {}
         _ => return Err(CompileError::Unsupported),
     }
     let [x, y, z, w] = ins.aux.to_le_bytes();
@@ -240,6 +250,19 @@ fn execute_instruction(
             frame.load_function(a, aux)?;
             true
         }
+        LoadCurrentFunction => {
+            frame.load_current_function(a)?;
+            true
+        }
+        LoadVarargs => {
+            frame.load_varargs(a, b)?;
+            true
+        }
+        CheckMethod => {
+            frame.check_method(a, b, c)?;
+            true
+        }
+        NameCall => frame.name_call(a, b, c == 1, aux)?,
         GetLocalCell => {
             frame.get_local_cell(a, b)?;
             true
@@ -249,6 +272,10 @@ fn execute_instruction(
             true
         }
         Halt => return Ok(Step::Exit(GeneratedExit::Halt)),
+        SetUpvalue => {
+            frame.set_upvalue(a, aux)?;
+            true
+        }
         GetUpvalue => {
             frame.get_upvalue(a, aux)?;
             true
@@ -318,6 +345,43 @@ fn execute_instruction(
                 None => Step::Exit(GeneratedExit::Pending { next_pc }),
             });
         }
+        ReturnVarargs => {
+            return Ok(Step::Exit(GeneratedExit::ReturnVarargs {
+                first: a,
+                count: b,
+            }))
+        }
+        ReturnCall | ReturnCallVarargs => {
+            let window = u16::try_from(aux).map_err(|_| frame.invalid_pc(pc))?;
+            let [args_start, args_len] = window.to_be_bytes();
+            return Ok(Step::Exit(GeneratedExit::ReturnCall {
+                next_pc,
+                first: a,
+                count: b,
+                callee: c,
+                args_start,
+                args_len,
+                append_varargs: *opcode == ReturnCallVarargs,
+            }));
+        }
+        CallVarargs => {
+            return Ok(Step::Exit(GeneratedExit::CallVarargs {
+                next_pc,
+                base: a,
+                fixed_args: b,
+                count: c,
+            }));
+        }
+        CallExpand
+        | CallExpand2
+        | CallExpand3
+        | CallExpandVarargs
+        | ReturnCallExpand
+        | ReturnCallExpand2
+        | ReturnCallExpandVarargs
+        | ReturnCallExpand2Varargs => {
+            return Ok(Step::Exit(GeneratedExit::ExpandedCall { next_pc }));
+        }
         Return => return Ok(Step::Exit(GeneratedExit::Return { first: a, count: b })),
         Call | FastCall => {
             return Ok(Step::Exit(GeneratedExit::Call {
@@ -335,7 +399,11 @@ fn execute_instruction(
                 dst: a,
                 count: c,
                 callee: a,
-                args_start: a.checked_add(1).ok_or_else(|| frame.invalid_pc(pc))?,
+                args_start: match a.checked_add(1) {
+                    Some(start) => start,
+                    None if b == 0 => 0,
+                    None => return Err(frame.invalid_pc(pc)),
+                },
                 args_len: b,
             }));
         }
@@ -357,13 +425,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn multi_call_requires_an_argument_base_even_with_no_arguments() {
-        assert!(encode(Instruction::new(Opcode::CallMulti, 254, 0, 1)).is_ok());
+    fn multi_call_at_final_register_admits_only_empty_argument_windows() {
+        assert!(encode(Instruction::new(Opcode::CallMulti, 254, 1, 1)).is_ok());
+        assert!(encode(Instruction::new(Opcode::CallMulti, 255, 0, 1)).is_ok());
         assert!(matches!(
-            encode(Instruction::new(Opcode::CallMulti, 255, 0, 1)),
+            encode(Instruction::new(Opcode::CallMulti, 255, 1, 1)),
             Err(CompileError::Unsupported)
         ));
     }
+    #[test]
+    fn explicit_prototypes_use_live_initializer_admission() {
+        let budget = Arc::new(CodeBudget::new(64 * 1024));
+        let local = b"return function(x) local score = x; local function add() score += 1; return score end; return add() end";
+        let module = b"local score = 0; return function() local function add() local function write() score += 1; return score end; return write() end; return add() end";
+        assert!(matches!(
+            compile_prototype(local, Arc::clone(&budget), 1),
+            Ok(NativeCode::Prototype { index: 1, .. })
+        ));
+        assert!(matches!(
+            compile_prototype(module, budget, 2),
+            Err(CompileError::Unsupported)
+        ));
+    }
+
     #[test]
     fn trace_input_inventory_covers_every_vm_opcode() {
         use Opcode::*;
@@ -413,10 +497,27 @@ mod tests {
             GeneralizedIterPrep,
             GeneralizedIterLoop,
             GetUpvalue,
+            SetUpvalue,
             LoadFunction,
             GetLocalCell,
             SetLocalCell,
             Halt,
+            LoadCurrentFunction,
+            LoadVarargs,
+            ReturnVarargs,
+            CallVarargs,
+            CallExpand,
+            CallExpand2,
+            CallExpand3,
+            CallExpandVarargs,
+            ReturnCall,
+            ReturnCallVarargs,
+            ReturnCallExpand,
+            ReturnCallExpand2,
+            ReturnCallExpandVarargs,
+            ReturnCallExpand2Varargs,
+            CheckMethod,
+            NameCall,
         ];
         assert_eq!(admitted.len(), expected.len());
         for opcode in expected {

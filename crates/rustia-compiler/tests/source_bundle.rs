@@ -383,6 +383,14 @@ fn reload_initializer_shape_allows_helpers_and_rejects_replayed_state() {
             false,
         ),
         (
+            "local score = 0; return function(x) local function add() score += x end; add(); return score end",
+            false,
+        ),
+        (
+            "local bonus = 2; return function(x) local score = x; local function add() score += bonus end; add(); return score end",
+            true,
+        ),
+        (
             "local require = 'damage'; local damage = require('./damage'); return function() return damage end",
             false,
         ),

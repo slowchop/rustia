@@ -574,8 +574,6 @@ fn native_initializer_runs_only_for_the_first_require_of_its_revision() -> Resul
 #[test]
 fn one_edit_promotes_two_prototypes_in_the_same_loaded_module() -> Result<()> {
     use rustia::{AotExecutionMode, LiveActivation};
-    use rustia_player_jit::{CompileTarget, Dispatch, NativeCode, PlayerCompiler};
-    use std::time::{Duration, Instant};
 
     let bundle = &scripts::LIVE_EDIT;
     let mut vm = RustiaBuilder::standard().aot_bundle(bundle).build()?;
@@ -603,49 +601,7 @@ fn one_edit_promotes_two_prototypes_in_the_same_loaded_module() -> Result<()> {
     )?;
 
     let edit = mount.accepted_edit("damage.luau").unwrap();
-    let mut compiler = PlayerCompiler::new(256 * 1024, 256 * 1024).unwrap();
-    let id = compiler.register().unwrap();
-    for index in [1, 0] {
-        compiler.queue(id);
-        assert_eq!(
-            compiler
-                .dispatch_target(|_| {
-                    Some((
-                        edit.clone(),
-                        edit.shared_source(),
-                        CompileTarget::Prototype(index),
-                    ))
-                })
-                .unwrap(),
-            Dispatch::Submitted(id)
-        );
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let reply = loop {
-            if let Some(reply) = compiler.try_reply().unwrap() {
-                break reply;
-            }
-            assert!(Instant::now() < deadline, "compiler did not reply");
-            std::thread::yield_now();
-        };
-        assert_eq!(reply.mount, id);
-        let NativeCode::Prototype {
-            index: compiled_index,
-            body,
-        } = reply.code.unwrap()
-        else {
-            panic!("expected the requested compiled prototype");
-        };
-        assert_eq!(compiled_index, index);
-        assert_eq!(
-            mount.activate_generated_prototype(
-                &mut vm,
-                &reply.input,
-                compiled_index,
-                move |frame, pc| { body.execute(frame, pc) }
-            )?,
-            LiveActivation::Activated
-        );
-    }
+    promote_prototypes(&mut vm, &mut mount, &edit, &[1, 0])?;
     for index in [0, 1, 2] {
         assert_eq!(
             mount.activate_generated_prototype(&mut vm, &edit, index, |_, _| panic!(
@@ -694,5 +650,205 @@ fn one_edit_promotes_two_prototypes_in_the_same_loaded_module() -> Result<()> {
         observed.push(body.prototype.expect("called prototype"));
     }
     assert_eq!(observed, [0, 1]);
+    Ok(())
+}
+
+#[cfg(all(
+    feature = "player-jit",
+    feature = "aot-evidence",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+fn promote_prototypes(
+    vm: &mut Rustia,
+    mount: &mut rustia::LiveAotMount,
+    edit: &rustia::LiveAotEdit,
+    indices: &[u32],
+) -> Result<()> {
+    use rustia::LiveActivation;
+    use rustia_player_jit::{CompileTarget, Dispatch, NativeCode, PlayerCompiler};
+    use std::time::{Duration, Instant};
+
+    let mut compiler = PlayerCompiler::new(256 * 1024, 256 * 1024).unwrap();
+    let id = compiler.register().unwrap();
+    for &index in indices {
+        compiler.queue(id);
+        assert_eq!(
+            compiler
+                .dispatch_target(|_| {
+                    Some((
+                        edit.clone(),
+                        edit.shared_source(),
+                        CompileTarget::Prototype(index),
+                    ))
+                })
+                .unwrap(),
+            Dispatch::Submitted(id)
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let reply = loop {
+            if let Some(reply) = compiler.try_reply().unwrap() {
+                break reply;
+            }
+            assert!(Instant::now() < deadline, "compiler did not reply");
+            std::thread::yield_now();
+        };
+        assert_eq!(reply.mount, id);
+        let NativeCode::Prototype {
+            index: compiled_index,
+            body,
+        } = reply.code.unwrap()
+        else {
+            panic!("expected the requested compiled prototype");
+        };
+        assert_eq!(compiled_index, index);
+        assert_eq!(
+            mount.activate_generated_prototype(
+                vm,
+                &reply.input,
+                compiled_index,
+                move |frame, pc| { body.execute(frame, pc) }
+            )?,
+            LiveActivation::Activated
+        );
+    }
+    Ok(())
+}
+
+#[cfg(all(
+    feature = "player-jit",
+    feature = "aot-evidence",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn edited_calls_keep_varargs_and_multiple_returns() -> Result<()> {
+    use rustia::AotExecutionMode;
+
+    let bundle = &scripts::LIVE_LAZY;
+    let mut vm = RustiaBuilder::standard()
+        .recursion_limit(30)
+        .aot_bundle(bundle)
+        .build()?;
+    vm.exec("receiver = { echo = function(self, ...) assert(self == receiver); return ... end }")?;
+    let mut mount = bundle.mount_live(&mut vm)?;
+    mount.stage(
+        "damage.luau",
+        Some(
+            br#"return function(base)
+            local function forward(n, ...)
+                if n == 0 then return ... end
+                return forward(n - 1, ...)
+            end
+            local first, missing, last = receiver:echo(forward(base, base, nil, 7))
+            return first, missing, last
+        end"#,
+        ),
+    )?;
+    assert_eq!(mount.apply(&mut vm)?, LiveApply::Applied(1));
+
+    let entry = mount.entry().clone();
+    assert_eq!(
+        entry.call::<_, (i32, Option<i32>, i32)>(&mut vm, 4)?,
+        (4, None, 7)
+    );
+    let interpreted_error = entry.call::<_, ()>(&mut vm, 100).unwrap_err();
+    let edit = mount.accepted_edit("damage.luau").unwrap();
+    promote_prototypes(&mut vm, &mut mount, &edit, &[0, 1])?;
+
+    vm.start_aot_evidence(AotExecutionMode::Enabled);
+    assert_eq!(
+        entry.call::<_, (i32, Option<i32>, i32)>(&mut vm, 4)?,
+        (4, None, 7)
+    );
+    let native_error = entry.call::<_, ()>(&mut vm, 100).unwrap_err();
+    assert!(matches!(
+        native_error.as_vm_error().map(|error| error.kind()),
+        Some(rustia::VmErrorKind::RecursionLimit { limit: 30 })
+    ));
+    assert_eq!(native_error.to_string(), interpreted_error.to_string());
+    assert_eq!(
+        native_error
+            .as_vm_error()
+            .and_then(|error| error.bytecode_pc()),
+        interpreted_error
+            .as_vm_error()
+            .and_then(|error| error.bytecode_pc())
+    );
+    assert_eq!(native_error.source_span(), interpreted_error.source_span());
+    let report = vm.take_aot_evidence().expect("edited call evidence");
+    let mut indices = Vec::new();
+    for body in report.bodies().filter(|body| {
+        body.module
+            .strip_prefix("@rustia/bundle/")
+            .and_then(|module| module.split_once('/'))
+            .is_some_and(|(_, path)| path == edit.path())
+    }) {
+        report.require_runtime_generated(body.module, body.prototype)?;
+        indices.push(body.prototype.expect("called prototype"));
+    }
+    assert_eq!(indices, [0, 1]);
+    Ok(())
+}
+
+#[cfg(all(
+    feature = "player-jit",
+    feature = "aot-evidence",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn edited_closures_mutate_call_local_cells_without_rebuilding_module_state() -> Result<()> {
+    use rustia::AotExecutionMode;
+
+    let bundle = &scripts::LIVE_LAZY;
+    let mut vm = RustiaBuilder::standard().aot_bundle(bundle).build()?;
+    let mut mount = bundle.mount_live(&mut vm)?;
+    mount.stage(
+        "damage.luau",
+        Some(
+            br#"local bonus = 2
+        return function(base)
+            local score = base
+            local function add(amount)
+                score = score + amount + bonus
+                return score
+            end
+            return add(1), add(3), score
+        end"#,
+        ),
+    )?;
+    assert_eq!(mount.apply(&mut vm)?, LiveApply::Applied(1));
+    let entry = mount.entry().clone();
+    assert_eq!(entry.call::<_, (i32, i32, i32)>(&mut vm, 10)?, (13, 18, 18));
+    let edit = mount.accepted_edit("damage.luau").unwrap();
+    promote_prototypes(&mut vm, &mut mount, &edit, &[0, 1])?;
+    vm.start_aot_evidence(AotExecutionMode::Enabled);
+    assert_eq!(entry.call::<_, (i32, i32, i32)>(&mut vm, 10)?, (13, 18, 18));
+    assert_eq!(entry.call::<_, (i32, i32, i32)>(&mut vm, 20)?, (23, 28, 28));
+    let report = vm.take_aot_evidence().expect("edited closure evidence");
+    let mut observed = Vec::new();
+    for body in report.bodies().filter(|body| {
+        body.module
+            .strip_prefix("@rustia/bundle/")
+            .and_then(|module| module.split_once('/'))
+            .is_some_and(|(_, path)| path == edit.path())
+    }) {
+        report.require_runtime_generated(body.module, body.prototype)?;
+        observed.push(body.prototype.expect("called prototype"));
+    }
+    assert_eq!(observed, [0, 1]);
+
+    mount.stage(
+        "damage.luau",
+        Some(b"local score = 0; return function(base) score += base; return score end"),
+    )?;
+    assert_eq!(
+        mount.apply(&mut vm)?,
+        LiveApply::FreshInstanceRequired {
+            module: "damage.luau"
+        }
+    );
+    assert_eq!(
+        mount.entry().call::<_, (i32, i32, i32)>(&mut vm, 30)?,
+        (33, 38, 38)
+    );
     Ok(())
 }
