@@ -431,6 +431,14 @@ fn native_initializer_runs_only_for_the_first_require_of_its_revision() -> Resul
     let NativeCode::Initializer(code) = reply.code.unwrap() else {
         panic!("expected a compiled initializer");
     };
+    let baseline = mount.retained_override_bytes();
+    mount.set_retention_limit(baseline);
+    assert_eq!(
+        mount.activate_generated_initializer(&mut vm, &edit, |_, _| panic!("exceeded the retention cap"))?,
+        LiveActivation::Ineligible
+    );
+    assert_eq!(mount.retained_override_bytes(), baseline);
+    mount.set_retention_limit(baseline + 1024);
     let entries = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&entries);
     assert_eq!(
@@ -440,6 +448,10 @@ fn native_initializer_runs_only_for_the_first_require_of_its_revision() -> Resul
         })?,
         LiveActivation::Activated
     );
+    let charged = mount.retained_override_bytes();
+    assert!(charged > baseline);
+    assert!(charged <= baseline + 1024);
+    mount.set_retention_limit(8 * 1024 * 1024);
     assert_eq!(
         mount.activate_generated_initializer(&mut vm, &edit, |_, _| panic!("replaced initializer"))?,
         LiveActivation::Ineligible

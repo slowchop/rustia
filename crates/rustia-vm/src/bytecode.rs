@@ -614,17 +614,30 @@ impl Program {
     /// Attach code for the first normal execution of this module's chunk.
     #[cfg(feature = "aot")]
     #[doc(hidden)]
-    pub fn install_runtime_initializer(&mut self, initializer: RuntimeGeneratedBody) -> bool {
+    pub fn install_runtime_initializer(
+        &mut self,
+        initializer: RuntimeGeneratedBody,
+        extra_budget: usize,
+    ) -> Option<usize> {
         if self.generated_body(None).is_some() {
-            return false;
+            return None;
+        }
+        let count = self.functions.len().checked_add(1)?;
+        let extra = if self.generated.is_some() {
+            0
+        } else {
+            count.checked_mul(size_of::<Option<GeneratedEntry>>())?
+        };
+        if extra > extra_budget {
+            return None;
         }
         let mut entries = self
             .generated
             .as_deref()
-            .map_or_else(|| vec![None; self.functions.len() + 1], <[_]>::to_vec);
+            .map_or_else(|| vec![None; count], <[_]>::to_vec);
         entries[0] = Some(GeneratedEntry::Runtime(initializer));
         self.generated = Some(entries.into());
-        true
+        Some(extra)
     }
 
     #[cfg(feature = "aot")]

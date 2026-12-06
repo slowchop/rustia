@@ -14,7 +14,10 @@ use rustia_vm::{vm::AotCallback, ModuleResolver, Program, ResolvedModule, Retain
 use std::path::Path;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex, Weak,
+    },
 };
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -29,7 +32,7 @@ struct LiveRevision {
     token: Arc<()>,
     sources: Sources,
     programs: Mutex<BTreeMap<&'static str, Program>>,
-    program_bytes: usize,
+    program_bytes: AtomicUsize,
 }
 
 /// The exact published input for compiling one edited module.
@@ -190,11 +193,12 @@ impl LiveAotMount {
         })
     }
 
-    /// Offer trusted generated code for an edited module's first require.
+    /// Offer trusted generated code for an edited module's next uncached require.
     ///
     /// The callback must implement the initializer of the exact edit. Rustia
     /// leaves an existing cached result or in-progress load alone. The bundle
-    /// entry has already run during Apply and is ineligible.
+    /// entry has already run during Apply and is ineligible. The mount refuses
+    /// the upgrade if it would exceed the retention limit.
     pub fn activate_generated_initializer(
         &mut self,
         lua: &mut Rustia,
@@ -227,18 +231,21 @@ impl LiveAotMount {
             return Ok(LiveActivation::Ineligible);
         }
 
+        let available = self
+            .retention_limit
+            .saturating_sub(self.retained_override_bytes());
         let mut programs = view
             .programs
             .lock()
             .map_err(|_| Error::embed("live module programs lock is poisoned"))?;
-        let installed = programs.get_mut(edit.path).is_some_and(|program| {
-            program.install_runtime_initializer(crate::generated_frame::runtime_body(body))
-        });
-        Ok(if installed {
-            LiveActivation::Activated
-        } else {
-            LiveActivation::Ineligible
-        })
+        let Some(extra_bytes) = programs.get_mut(edit.path).and_then(|program| {
+            program
+                .install_runtime_initializer(crate::generated_frame::runtime_body(body), available)
+        }) else {
+            return Ok(LiveActivation::Ineligible);
+        };
+        view.program_bytes.fetch_add(extra_bytes, Ordering::Relaxed);
+        Ok(LiveActivation::Activated)
     }
 
     fn activate(
@@ -297,7 +304,7 @@ impl LiveAotMount {
             }
         };
         for revision in self.retained.iter().filter_map(Weak::upgrade) {
-            bytes = bytes.saturating_add(revision.program_bytes);
+            bytes = bytes.saturating_add(revision.program_bytes.load(Ordering::Relaxed));
             for source in revision.sources.values() {
                 bytes = bytes.saturating_add(count_source(source));
             }
@@ -561,7 +568,7 @@ impl LiveAotMount {
             token: Arc::new(()),
             sources,
             programs: Mutex::new(programs),
-            program_bytes,
+            program_bytes: AtomicUsize::new(program_bytes),
         });
         let view = Arc::clone(&candidate);
         let resolver = ModuleResolver::new(
