@@ -31,7 +31,7 @@ impl ModDirectory {
         let probe_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
         // Old kernels can reject or ignore the beneath flag. Verify the
         // kernel reports its confinement error for a parent lookup.
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         let confinement_error = Errno::XDEV.raw_os_error();
         #[cfg(target_os = "macos")]
         let confinement_error = 107; // Darwin sys/errno.h: ENOTCAPABLE.
@@ -94,7 +94,7 @@ impl ModDirectory {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn confined_open(
     root: &File,
     path: &str,

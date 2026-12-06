@@ -1,4 +1,8 @@
-#![cfg(any(target_os = "linux", target_os = "macos"))]
+#![cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    all(target_os = "android", target_arch = "aarch64")
+))]
 
 use rustia::{LiveApply, Result, Rustia, RustiaBuilder};
 use std::{
