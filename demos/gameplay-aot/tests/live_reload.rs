@@ -430,7 +430,11 @@ fn native_initializer_runs_only_for_the_first_require_of_its_revision() -> Resul
     assert_eq!(
         compiler
             .dispatch_target(|_| {
-                Some((edit.clone(), edit.shared_source(), CompileTarget::Initializer))
+                Some((
+                    edit.clone(),
+                    edit.shared_source(),
+                    CompileTarget::Initializer,
+                ))
             })
             .unwrap(),
         Dispatch::Submitted(id)
@@ -450,7 +454,9 @@ fn native_initializer_runs_only_for_the_first_require_of_its_revision() -> Resul
     let baseline = mount.retained_override_bytes();
     mount.set_retention_limit(baseline);
     assert_eq!(
-        mount.activate_generated_initializer(&mut vm, &edit, |_, _| panic!("exceeded the retention cap"))?,
+        mount.activate_generated_initializer(&mut vm, &edit, |_, _| panic!(
+            "exceeded the retention cap"
+        ))?,
         LiveActivation::Ineligible
     );
     assert_eq!(mount.retained_override_bytes(), baseline);
@@ -469,7 +475,9 @@ fn native_initializer_runs_only_for_the_first_require_of_its_revision() -> Resul
     assert!(charged <= baseline + 1024);
     mount.set_retention_limit(8 * 1024 * 1024);
     assert_eq!(
-        mount.activate_generated_initializer(&mut vm, &edit, |_, _| panic!("replaced initializer"))?,
+        mount.activate_generated_initializer(&mut vm, &edit, |_, _| panic!(
+            "replaced initializer"
+        ))?,
         LiveActivation::Ineligible
     );
     vm.start_aot_evidence(AotExecutionMode::Enabled);
@@ -497,13 +505,16 @@ fn native_initializer_runs_only_for_the_first_require_of_its_revision() -> Resul
     )?;
     assert_eq!(mount.apply(&mut vm)?, LiveApply::Applied(2));
     assert_eq!(
-        mount.activate_generated_initializer(&mut vm, &edit, |_, _| panic!("accepted stale edit"))?,
+        mount
+            .activate_generated_initializer(&mut vm, &edit, |_, _| panic!("accepted stale edit"))?,
         LiveActivation::Stale
     );
     assert_eq!(mount.entry().call::<_, f64>(&mut vm, 10.)?, 13.);
     let edit = mount.accepted_edit("damage.luau").unwrap();
     assert_eq!(
-        mount.activate_generated_initializer(&mut vm, &edit, |_, _| panic!("replayed an initializer"))?,
+        mount.activate_generated_initializer(&mut vm, &edit, |_, _| panic!(
+            "replayed an initializer"
+        ))?,
         LiveActivation::Ineligible
     );
     assert_eq!(mount.entry().call::<_, f64>(&mut vm, 20.)?, 23.);
