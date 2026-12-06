@@ -11,3 +11,5 @@ The `aot-evidence` controls in [tests.rs](tests.rs) check engine entries for bot
 [data_tests.rs](data_tests.rs) compares strict generated table reads, writes, callbacks, iterator yields and read-only errors with the same program running in the interpreter.
 
 [offline_main.rs](offline_main.rs) interleaves two matches in separate VMs, registers host damage, retains the advance closure and checks compiled execution on each tick.
+
+[player_main.rs](player_main.rs) runs [the installed player-edit example](player.rs). It changes only one mount's filesystem overrides, checks the original suspended swing and stock AOT VM, and observes native promotion, stale reply rejection and code-budget release.
