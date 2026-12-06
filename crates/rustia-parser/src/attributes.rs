@@ -34,15 +34,17 @@ impl SourceParser<'_> {
         )
     }
 
-    pub(super) fn parse_attributed_statement(&mut self) -> Result<super::Stmt> {
+    pub(super) fn parse_attributed_declaration(
+        &mut self,
+    ) -> Result<(usize, usize, bool, Vec<FunctionAttribute>)> {
         let attributes = self.parse_attributes()?;
         let start = attributes[0].span.start;
         if let Some(function) = self.eat_simple(SimpleToken::Function) {
-            return self.parse_function_statement(function.span.start, attributes);
+            return Ok((start, function.span.start, false, attributes));
         }
         if self.eat_simple(SimpleToken::Local).is_some() {
-            if self.eat_simple(SimpleToken::Function).is_some() {
-                return self.parse_local_function(start, attributes);
+            if let Some(function) = self.eat_simple(SimpleToken::Function) {
+                return Ok((start, function.span.start, true, attributes));
             }
             return Err(error(
                 self.peek().span,
