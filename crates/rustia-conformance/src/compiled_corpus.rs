@@ -144,7 +144,7 @@ pub fn emit(repo: &Path, out: &Path, mode: &str, shard: usize, count: usize) -> 
     } else {
         "None".into()
     };
-    writeln!(src,"fn main(){{ std::thread::Builder::new().stack_size(128*1024*1024).spawn(|| corpus::main(&[{}],{edge},{:?},{mode:?},{shard},{count})).unwrap().join().unwrap(); }}",artifacts.join(",\n"),ContentDigest::of_bytes(manifest.as_bytes()).to_string()).unwrap();
+    writeln!(src,"fn main(){{ std::thread::Builder::new().stack_size(rustia_conformance::CONFORMANCE_STACK_SIZE).spawn(|| corpus::main(&[{}],{edge},{:?},{mode:?},{shard},{count})).unwrap().join().unwrap(); }}",artifacts.join(",\n"),ContentDigest::of_bytes(manifest.as_bytes()).to_string()).unwrap();
     fs::write(out.join("shard.rs"), src).map_err(|e| Error::io(out, e))
 }
 
@@ -180,13 +180,20 @@ struct Outcome {
     entered: BTreeSet<rustia_vm::AotBody>,
 }
 
+#[derive(Clone, Copy)]
+enum EvidenceRequirement {
+    Interpreter,
+    PackagedAot,
+    RuntimeGenerated,
+}
+
 fn observe(
     vm: &mut Vm,
     case: &Case<'_>,
     program: &Program,
     prelude: Option<&Program>,
     mode: AotExecutionMode,
-    strict: bool,
+    requirement: EvidenceRequirement,
 ) -> Result<(Outcome, usize, usize)> {
     vm.start_aot_evidence(mode);
     if let Some(p) = prelude {
@@ -231,10 +238,28 @@ fn observe(
             )));
         }
     }
-    if strict {
-        evidence.require_packaged_aot().map_err(Error::new)?;
-    } else if evidence.bodies().values().any(|v| v.generated > 0) {
-        return Err(Error::new("generated code entered the interpreter control"));
+    match requirement {
+        EvidenceRequirement::Interpreter => {
+            if evidence
+                .bodies()
+                .values()
+                .any(|counts| counts.generated > 0)
+            {
+                return Err(Error::new("generated code entered the interpreter control"));
+            }
+        }
+        EvidenceRequirement::PackagedAot => evidence.require_packaged_aot().map_err(Error::new)?,
+        EvidenceRequirement::RuntimeGenerated => {
+            for body in evidence
+                .bodies()
+                .keys()
+                .filter(|body| body.origin == AotCodeOrigin::Packaged)
+            {
+                evidence
+                    .require_runtime_generated(&body.module, body.prototype)
+                    .map_err(Error::new)?;
+            }
+        }
     }
     Ok((
         Outcome {
@@ -314,7 +339,7 @@ fn check(
         &reference,
         prelude.as_ref(),
         AotExecutionMode::InterpreterOnly,
-        false,
+        EvidenceRequirement::Interpreter,
     )
     .map_err(|e| Error::new(format!("interpreter reference: {e}")));
     let actual = observe(
@@ -323,7 +348,7 @@ fn check(
         &program,
         installed_prelude.as_ref(),
         AotExecutionMode::Enabled,
-        true,
+        EvidenceRequirement::PackagedAot,
     )
     .map_err(|e| Error::new(format!("linked generated candidate: {e}")));
     let (expected, actual) = match (expected, actual) {
@@ -363,6 +388,104 @@ fn check(
         actual.1,
         actual.2
     ))
+}
+
+/// Outcomes from comparing the interpreter with a runtime-generated corpus.
+#[derive(Debug, Default)]
+pub struct RuntimeCorpusReport {
+    pub passed: usize,
+    pub frontend_rejections: usize,
+    pub failures: Vec<String>,
+}
+
+/// Run the pinned Luau fixtures against a runtime body linker.
+///
+/// Each linked program must retain the frontend's original bytecode. The
+/// comparator requires runtime-generated entry for every executed frozen
+/// fixture and prelude body and compares observable results and instruction
+/// and collection counts. Guest-created source is tracked independently.
+pub fn run_runtime_corpus(
+    repo: &Path,
+    mode: &str,
+    select: Option<&str>,
+    mut link: impl FnMut(Program) -> std::result::Result<Program, String>,
+) -> Result<RuntimeCorpusReport> {
+    let opts = optimize(mode)?;
+    let manifest = load_manifest_text(repo)?;
+    let rows = parse_manifest_cases(&manifest)?;
+    let phases = ErrorPhases::load(repo, &rows)?;
+    let refs = load_ref_catalog(repo)?;
+    let mut report = RuntimeCorpusReport::default();
+    for case in rows.iter().filter(|case| {
+        case.oracle == OracleStatus::Luau0709 && select.is_none_or(|id| id == case.id)
+    }) {
+        let outcome = (|| {
+            case.validate_metadata(&refs)?;
+            let path = resolve_manifest_source_path(repo, case.path)?;
+            let source = fs::read(&path).map_err(|error| Error::io(&path, error))?;
+            let source_name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(case.path);
+            let reference = compile_fixture(&source, source_name, case.profile, opts);
+            phases.check_frontend(case, &reference)?;
+            let Ok(reference) = reference else {
+                return Ok(false);
+            };
+            let reference = reference.with_packaged_module(case.path);
+            let prelude = conformance_prelude(case.path)
+                .map_err(Error::new)?
+                .map(|program| program.with_packaged_module(PRELUDE));
+            let mut attach = |program: &Program, label| -> Result<Program> {
+                let candidate = link(program.clone())
+                    .map_err(|error| Error::new(format!("{label} JIT admission: {error}")))?;
+                let original = bundled_program::encode(program).map_err(Error::new)?;
+                let installed = bundled_program::encode(&candidate).map_err(Error::new)?;
+                if original != installed {
+                    return Err(Error::new(format!("{label} JIT changed frozen bytecode")));
+                }
+                Ok(candidate)
+            };
+            let candidate = attach(&reference, "guest")?;
+            let linked_prelude = prelude
+                .as_ref()
+                .map(|program| attach(program, "prelude"))
+                .transpose()?;
+            let expected = observe(
+                &mut fixture_vm(case.profile, case.path),
+                case,
+                &reference,
+                prelude.as_ref(),
+                AotExecutionMode::InterpreterOnly,
+                EvidenceRequirement::Interpreter,
+            )
+            .map_err(|error| Error::new(format!("interpreter: {error}")))?;
+            let actual = observe(
+                &mut fixture_vm(case.profile, case.path),
+                case,
+                &candidate,
+                linked_prelude.as_ref(),
+                AotExecutionMode::Enabled,
+                EvidenceRequirement::RuntimeGenerated,
+            )
+            .map_err(|error| Error::new(format!("runtime-generated: {error}")))?;
+            if expected != actual {
+                return Err(Error::new(format!(
+                    "differential mismatch: reference {expected:?}; generated {actual:?}"
+                )));
+            }
+            Ok(true)
+        })();
+        match outcome {
+            Ok(true) => report.passed += 1,
+            Ok(false) => report.frontend_rejections += 1,
+            Err(error) => report.failures.push(format!("{}: {error}", case.id)),
+        }
+    }
+    if report.passed == 0 && report.frontend_rejections == 0 && report.failures.is_empty() {
+        return Err(Error::new("no pinned Luau fixture matched the selection"));
+    }
+    Ok(report)
 }
 
 /// Entry of the statically linked shard binary, on a conformance-sized thread.
@@ -544,7 +667,7 @@ mod tests {
             &p,
             None,
             AotExecutionMode::InterpreterOnly,
-            true,
+            EvidenceRequirement::PackagedAot,
         )
         .unwrap_err();
         assert!(gap.to_string().contains("entered the interpreter"), "{gap}");

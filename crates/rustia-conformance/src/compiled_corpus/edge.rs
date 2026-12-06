@@ -133,7 +133,11 @@ fn check(frozen: &Frozen) -> Result<[String; 2]> {
             p,
             None,
             mode,
-            mode == AotExecutionMode::Enabled,
+            if mode == AotExecutionMode::Enabled {
+                EvidenceRequirement::PackagedAot
+            } else {
+                EvidenceRequirement::Interpreter
+            },
         )?;
         if row.1 != 2 {
             return Err(Error::new("legacy Halt prototype did not execute"));
@@ -180,7 +184,7 @@ fn check(frozen: &Frozen) -> Result<[String; 2]> {
         &fallback,
         None,
         AotExecutionMode::Enabled,
-        true,
+        EvidenceRequirement::PackagedAot,
     );
     if !matches!(mixed, Err(e) if e.to_string() == format!("packaged {MODULE} prototype 0 (anonymous) entered the interpreter 1 time(s)"))
     {

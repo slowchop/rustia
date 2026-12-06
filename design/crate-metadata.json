@@ -112,12 +112,22 @@
           "optional": false
         },
         {
+          "name": "rustia-vm",
+          "requirement": "^0.0.1",
+          "optional": false
+        },
+        {
           "name": "rustia-compiler",
           "requirement": "^0.0.1",
           "optional": false
         },
         {
           "name": "rustia",
+          "requirement": "^0.0.1",
+          "optional": false
+        },
+        {
+          "name": "rustia-conformance",
           "requirement": "^0.0.1",
           "optional": false
         }

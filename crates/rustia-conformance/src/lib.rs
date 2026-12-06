@@ -13,6 +13,9 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Stack reservation used by the event and recursion fixtures.
+pub const CONFORMANCE_STACK_SIZE: usize = 128 * 1024 * 1024;
+
 pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug)]
@@ -1157,7 +1160,7 @@ mod tests {
     #[test]
     fn nested_coroutine_boundary_preserves_suspended_work_after_caught_errors() {
         std::thread::Builder::new()
-            .stack_size(128 * 1024 * 1024)
+            .stack_size(CONFORMANCE_STACK_SIZE)
             .spawn(|| {
                 let source = br#"
                     local pending = coroutine.create(function() return coroutine.yield("start") end)

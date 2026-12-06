@@ -236,7 +236,7 @@ pub use function::{
 #[doc(hidden)]
 pub use generated_frame::{
     AotGeneratedCode, GeneratedBody, GeneratedBuiltin, GeneratedError, GeneratedExit,
-    GeneratedFrame, GeneratedResult,
+    GeneratedFrame, GeneratedResult, RuntimeStep,
 };
 pub use host_function::{HostFunction, IntoHostFunctionDefinition};
 pub use invocation::{
