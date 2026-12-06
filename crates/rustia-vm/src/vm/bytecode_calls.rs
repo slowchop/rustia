@@ -27,7 +27,7 @@ enum CoroutineTransfer {
     Pending(RunningCoroutine, VmFlowResult<ReturnValues>),
 }
 
-struct CoroutineCaller {
+pub(super) struct CoroutineCaller {
     stack_base: usize,
     saved: SavedNativeCalls,
     running: RunningCoroutine,
@@ -95,7 +95,7 @@ impl Vm {
         let mut stack_base = stack_base;
         let mut flow = initial;
         let mut saved = SavedNativeCalls::default();
-        let mut callers: Vec<CoroutineCaller> = Vec::new();
+        let caller_base = self.coroutine_callers.len();
         self.mark_control_memory_dirty();
         loop {
             let pending_slot = self.active_coroutine_frames.len() - 1;
@@ -107,8 +107,21 @@ impl Vm {
                     continue;
                 }
                 Ok(DriverExit::Coroutine(request)) => {
-                    if callers.try_reserve(1).is_err() {
-                        flow = Err(Error::new(ErrorKind::OutOfMemory).without_source_location());
+                    if let Err(error) = saved.run(self, |vm| {
+                        vm.ensure_memory_growth(
+                            size_of::<Option<CoroutineCaller>>(),
+                            &request.args,
+                        )?;
+                        vm.coroutine_callers.try_reserve_exact(1).map_err(|_| {
+                            Error::new(ErrorKind::OutOfMemory).without_source_location()
+                        })?;
+                        // Claim the slot before startup, which can collect or
+                        // re-enter the driver through a host call.
+                        vm.coroutine_callers.push(None);
+                        vm.mark_control_memory_dirty();
+                        Ok(())
+                    }) {
+                        flow = Err(error);
                         continue;
                     }
                     // A parent's saved native boundaries stay active until the
@@ -117,9 +130,18 @@ impl Vm {
                     let child_base = self.call_stack.len();
                     let style = request.style;
                     match self.prepare_transferred_coroutine(request, child_base, fuel) {
-                        CoroutineTransfer::Immediate(result) => flow = saved.leave(self, result),
+                        CoroutineTransfer::Immediate(result) => {
+                            self.coroutine_callers
+                                .pop()
+                                .expect("claimed coroutine caller");
+                            self.mark_control_memory_dirty();
+                            flow = saved.leave(self, result);
+                        }
                         CoroutineTransfer::Pending(running, initial) => {
-                            callers.push(CoroutineCaller {
+                            *self
+                                .coroutine_callers
+                                .last_mut()
+                                .expect("claimed coroutine caller") = Some(CoroutineCaller {
                                 stack_base,
                                 saved: std::mem::take(&mut saved),
                                 running,
@@ -133,9 +155,15 @@ impl Vm {
                 }
             };
             self.close_transfer_frame(stack_base, pending_slot);
-            let Some(caller) = callers.pop() else {
+            if self.coroutine_callers.len() == caller_base {
                 return result;
-            };
+            }
+            let caller = self
+                .coroutine_callers
+                .pop()
+                .flatten()
+                .expect("nested coroutine caller");
+            self.mark_control_memory_dirty();
             stack_base = caller.stack_base;
             saved = caller.saved;
             flow = self.finish_transferred_coroutine(

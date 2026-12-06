@@ -647,6 +647,7 @@ pub struct Vm {
     running_coroutines: Vec<usize>,
     running_coroutine_stack_bases: Vec<usize>,
     running_coroutine_active_frame_bases: Vec<usize>,
+    coroutine_callers: Vec<Option<bytecode_calls::CoroutineCaller>>,
     active_coroutine_frames: Vec<Vec<CoroutineFrame>>,
     yield_collectors: Vec<Vec<Vec<Value>>>,
     last_error_traceback: Option<TracebackSnapshot>,
@@ -2730,6 +2731,7 @@ impl Vm {
             running_coroutines: Vec::new(),
             running_coroutine_stack_bases: Vec::new(),
             running_coroutine_active_frame_bases: Vec::new(),
+            coroutine_callers: Vec::new(),
             active_coroutine_frames: Vec::new(),
             yield_collectors: Vec::new(),
             last_error_traceback: None,
@@ -3002,6 +3004,7 @@ impl Vm {
             || !self.running_coroutines.is_empty()
             || !self.running_coroutine_stack_bases.is_empty()
             || !self.running_coroutine_active_frame_bases.is_empty()
+            || !self.coroutine_callers.is_empty()
             || !self.active_coroutine_frames.is_empty()
             || !self.yield_collectors.is_empty()
             || !self.guest_transactions.is_empty()
@@ -14879,6 +14882,7 @@ impl Vm {
         self.running_coroutines.shrink_to_fit();
         self.running_coroutine_stack_bases.shrink_to_fit();
         self.running_coroutine_active_frame_bases.shrink_to_fit();
+        self.coroutine_callers.shrink_to_fit();
         for frames in &mut self.active_coroutine_frames {
             frames.shrink_to_fit();
         }
@@ -14921,6 +14925,7 @@ impl Vm {
         debug_assert!(self.running_coroutines.is_empty());
         debug_assert!(self.running_coroutine_stack_bases.is_empty());
         debug_assert!(self.running_coroutine_active_frame_bases.is_empty());
+        debug_assert!(self.coroutine_callers.is_empty());
         debug_assert!(self.active_coroutine_frames.is_empty());
         let before = self.coroutines.len();
         let heap = &mut self.heap;
@@ -14935,6 +14940,7 @@ impl Vm {
         if self.running_coroutines.is_empty()
             && self.running_coroutine_stack_bases.is_empty()
             && self.running_coroutine_active_frame_bases.is_empty()
+            && self.coroutine_callers.is_empty()
             && self.active_coroutine_frames.is_empty()
         {
             self.prune_unreachable_coroutines();
@@ -22870,6 +22876,7 @@ fn add_vm_cached_control_memory(vm: &Vm, usage: &mut MemoryUsage) {
     usage.add_vec(&vm.running_coroutines);
     usage.add_vec(&vm.running_coroutine_stack_bases);
     usage.add_vec(&vm.running_coroutine_active_frame_bases);
+    usage.add_vec(&vm.coroutine_callers);
     usage.add_vec(&vm.active_coroutine_frames);
     for frames in &vm.active_coroutine_frames {
         usage.add_vec(frames);
@@ -31302,6 +31309,7 @@ mod inline_cache_tests {
         vm.running_coroutines.reserve(4_096);
         vm.running_coroutine_stack_bases.reserve(4_096);
         vm.running_coroutine_active_frame_bases.reserve(4_096);
+        vm.coroutine_callers.reserve(4_096);
         vm.active_coroutine_frames.reserve(4_096);
         vm.yield_collectors.reserve(4_096);
         assert!(vm.call_stack.capacity() >= 4_096);
@@ -31312,8 +31320,24 @@ mod inline_cache_tests {
         assert_eq!(vm.running_coroutines.capacity(), 0);
         assert_eq!(vm.running_coroutine_stack_bases.capacity(), 0);
         assert_eq!(vm.running_coroutine_active_frame_bases.capacity(), 0);
+        assert_eq!(vm.coroutine_callers.capacity(), 0);
         assert_eq!(vm.active_coroutine_frames.capacity(), 0);
         assert_eq!(vm.yield_collectors.capacity(), 0);
+    }
+
+    #[test]
+    fn coroutine_caller_slots_contribute_to_live_control_memory() {
+        let mut vm = Vm::new(Profile::ReproducibleStandard);
+        let baseline = vm.current_live_bytes();
+        vm.coroutine_callers.push(None);
+        vm.mark_control_memory_dirty();
+        assert_eq!(
+            vm.current_live_bytes(),
+            baseline + size_of::<Option<bytecode_calls::CoroutineCaller>>()
+        );
+        vm.coroutine_callers.pop();
+        vm.mark_control_memory_dirty();
+        assert_eq!(vm.current_live_bytes(), baseline);
     }
 
     #[test]
