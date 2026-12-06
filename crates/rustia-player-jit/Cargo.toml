@@ -12,6 +12,12 @@ homepage.workspace = true
 publish.workspace = true
 description = "Optional native and WebAssembly code generation for Rustia live edits"
 
+[features]
+macos-hardened-jit = ["dep:cc"]
+
+[build-dependencies]
+cc = { version = "1.2", optional = true }
+
 [dependencies]
 rustia = { version = "0.0.1", path = "../rustia", default-features = false, features = ["aot"] }
 rustia-compiler.workspace = true

@@ -157,18 +157,14 @@ jobs:
           target: x86_64-apple-darwin
           cache: false
 
-      - name: Verify native Intel JIT execution and offline package
+      - name: Verify Intel Hardened Runtime JIT and offline package
         run: |
           set -euo pipefail
           test "$(uname -s)" = Darwin
           test "$(uname -m)" = x86_64
           test "$(rustc -vV | sed -n 's/^host: //p')" = x86_64-apple-darwin
           git rev-parse HEAD
-          python3 tools/check-player-package.py --target x86_64-apple-darwin
-          for mode in default reachability-exact; do
-            RUSTIA_JIT_CORPUS_MODE="$mode" cargo test --locked --release -p rustia-player-jit \
-              --target x86_64-apple-darwin strict_runtime_corpus -- --ignored --nocapture
-          done
+          python3 tools/check-player-package.py --target x86_64-apple-darwin --macos-hardened-jit --strict-corpus
 
   portable-engine-build:
     name: Engine build (${{ matrix.target }})

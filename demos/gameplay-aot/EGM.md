@@ -33,3 +33,5 @@ The [offline match](match/EGM.md) exercises two host-selected rulesets from one 
 [The portable player test](tests/portable_player.rs) runs a live loop immediately, rejects a superseded portable result and promotes the exact new revision without replacing its VM state. It checks backend-specific entries and the same host damage listener.
 
 The portable initializer test verifies one first require, rejects a late initializer and enters two promoted prototypes sharing the loaded revision's captured value.
+
+The opt-in `macos-hardened-jit` feature selects the platform's allowlisted JIT writer. Run `python3 tools/check-player-package.py --target aarch64-apple-darwin --macos-hardened-jit` from the repository root on native Arm64 macOS, or select `x86_64-apple-darwin` on native Intel. The acceptance script ad-hoc signs only fresh copies, verifies offline promotion and rejects packages that omit either required JIT entitlement. It does not perform Developer ID signing or notarization.

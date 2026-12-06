@@ -100,6 +100,7 @@ mode = "strict-chunk"
 modules = ["ranked.luau", "casual.luau"]
 
 [features]
+macos-hardened-jit = ["player-jit", "rustia-player-jit/macos-hardened-jit"]
 aot-evidence = ["rustia/aot-evidence"]
 player-jit = ["dep:rustia-player-jit"]
 native-dev = ["dep:libloading", "dep:rustia-build", "rustia-build/dev-native", "dep:tempfile"]

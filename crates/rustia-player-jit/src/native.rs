@@ -3,7 +3,11 @@ use crate::CompileError;
 use cranelift_codegen::ir::{types, AbiParam, InstBuilder};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch};
 use cranelift_jit::{JITBuilder, JITModule};
-use cranelift_module::{default_libcall_names, Linkage, Module};
+use cranelift_module::{default_libcall_names, Module};
+
+#[cfg(all(target_os = "macos", feature = "macos-hardened-jit"))]
+#[path = "macos_jit.rs"]
+mod macos_jit;
 use std::{
     fmt,
     sync::{
@@ -66,6 +70,8 @@ impl Drop for CodeCharge {
 // never accessed or mutated by calling threads.
 struct CodeOwner {
     module: std::sync::Mutex<Option<JITModule>>,
+    #[cfg(all(target_os = "macos", feature = "macos-hardened-jit"))]
+    _hardened: Option<macos_jit::HardenedCode>,
     charge: Option<CodeCharge>,
     #[cfg(test)]
     releases: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
@@ -94,6 +100,8 @@ pub struct NativeScalar {
 impl NativeScalar {
     /// Run the compiled body using the VM's scalar NaN representation.
     pub fn call(&self, x: f64) -> f64 {
+        #[cfg(all(target_os = "macos", feature = "macos-hardened-jit"))]
+        macos_jit::synchronize_entry();
         let value = (self.entry)(x);
         if value.is_nan() {
             f64::from_bits(0x7ff8000000000000)
@@ -138,6 +146,8 @@ fn finalize(
     let builder = JITBuilder::new(default_libcall_names()).map_err(backend)?;
     let mut owner = CodeOwner {
         module: std::sync::Mutex::new(Some(JITModule::new(builder))),
+        #[cfg(all(target_os = "macos", feature = "macos-hardened-jit"))]
+        _hardened: None,
         charge: None,
         #[cfg(test)]
         releases: None,
@@ -145,8 +155,13 @@ fn finalize(
     let module = owner.module.get_mut().unwrap().as_mut().unwrap();
     let mut ctx = module.make_context();
     emit(&mut ctx, module);
+    #[cfg(not(all(target_os = "macos", feature = "macos-hardened-jit")))]
     let id = module
-        .declare_function("body", Linkage::Local, &ctx.func.signature)
+        .declare_function(
+            "body",
+            cranelift_module::Linkage::Local,
+            &ctx.func.signature,
+        )
         .map_err(backend)?;
     // Compile to ordinary bytes first. These closed bodies have no external
     // relocations and define_function_bytes allocates one executable blob in
@@ -164,11 +179,20 @@ fn finalize(
         return Err(CompileError::Unsupported);
     }
     owner.charge = Some(CodeCharge::reserve(budget, code.code_buffer().len())?);
-    module
-        .define_function_bytes(id, alignment, code.code_buffer(), &[])
-        .map_err(backend)?;
-    module.finalize_definitions().map_err(backend)?;
-    let address = module.get_finalized_function(id);
+    #[cfg(all(target_os = "macos", feature = "macos-hardened-jit"))]
+    let address = {
+        let (allocation, address) = macos_jit::HardenedCode::publish(code.code_buffer())?;
+        owner._hardened = Some(allocation);
+        address
+    };
+    #[cfg(not(all(target_os = "macos", feature = "macos-hardened-jit")))]
+    let address = {
+        module
+            .define_function_bytes(id, alignment, code.code_buffer(), &[])
+            .map_err(backend)?;
+        module.finalize_definitions().map_err(backend)?;
+        module.get_finalized_function(id)
+    };
     Ok((owner, address))
 }
 
@@ -215,6 +239,8 @@ impl NativeContinuation {
             step: &mut step,
             panic: None,
         };
+        #[cfg(all(target_os = "macos", feature = "macos-hardened-jit"))]
+        macos_jit::synchronize_entry();
         (self.entry)(pc as u64, &mut state, run_step);
         if let Some(payload) = state.panic {
             std::panic::resume_unwind(payload);

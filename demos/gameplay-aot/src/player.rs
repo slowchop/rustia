@@ -218,6 +218,9 @@ pub(crate) fn run() -> Result<()> {
     stock.assert_state(40, &[(7, 10)]);
 
     let stale = wait_reply(&mut compiler, id)?;
+    if let Err(error) = &stale.code {
+        return Err(error.to_string().into());
+    }
     assert!(compiler.code_bytes() > 0);
     assert_eq!(activate(&mut edited, stale)?, LiveActivation::Stale);
     assert_eq!(compiler.code_bytes(), 0);
