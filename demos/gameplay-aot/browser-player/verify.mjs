@@ -46,6 +46,8 @@ export async function verify(BrowserGame, denyWorkers) {
         triple.free();
         twiceAgain.free();
 
+        await verifyContinuations(BrowserGame);
+
         if (denyWorkers) {
             const fallback = editable.edit("return function(base) return base * 4 end");
             const blockedByPolicy = denyWorkers();
@@ -66,5 +68,67 @@ export async function verify(BrowserGame, denyWorkers) {
     } finally {
         editable.free();
         stock.free();
+    }
+}
+
+async function verifyContinuations(BrowserGame) {
+    const game = new BrowserGame();
+    try {
+        const loop = game.edit(`return function(base)
+            local total = 0
+            for i = 1, base do
+                if i % 2 == 0 then total += i end
+            end
+            local ok, value = pcall(function(n) return n + 1 end, total)
+            assert(ok)
+            return value
+        end`);
+        try {
+            equal(game.hit(8), 21);
+            equal(game.compiled_entries(), 0);
+            equal(game.promote(loop, await loop.compile()), true);
+            equal(game.hit(8), 21);
+            equal(game.score(), 42);
+            equal(game.compiled_entries() > 1, true);
+        } finally {
+            loop.free();
+        }
+
+        const failing = game.edit(`return function(base)
+            add_score(base)
+            error("compiled attack failed")
+        end`);
+        try {
+            equal(game.promote(failing, await failing.compile()), true);
+            const before = game.compiled_entries();
+            try {
+                game.hit(7);
+                throw new Error("attack unexpectedly succeeded");
+            } catch (error) {
+                if (!String(error).includes("compiled attack failed")) throw error;
+            }
+            equal(game.score(), 49);
+            equal(game.compiled_entries() > before, true);
+        } finally {
+            failing.free();
+        }
+
+        const unbounded = game.edit("return function() while true do end end");
+        try {
+            equal(game.promote(unbounded, await unbounded.compile()), true);
+            const before = game.compiled_entries();
+            try {
+                game.hit(0);
+                throw new Error("expected guest quota exhaustion");
+            } catch (error) {
+                if (!/fuel/i.test(String(error))) throw error;
+            }
+            equal(game.score(), 49);
+            equal(game.compiled_entries() > before, true);
+        } finally {
+            unbounded.free();
+        }
+    } finally {
+        game.free();
     }
 }
