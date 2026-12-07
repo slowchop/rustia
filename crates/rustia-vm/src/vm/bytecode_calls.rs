@@ -569,6 +569,8 @@ impl Vm {
                 module_cohort,
                 call_site,
                 prototype,
+                #[cfg(feature = "aot")]
+                runtime_generated: false,
             },
             None,
             fuel,
@@ -605,6 +607,8 @@ impl Vm {
                 module_cohort: frame.module_cohort,
                 call_site: frame.call_site,
                 prototype: frame.prototype,
+                #[cfg(feature = "aot")]
+                runtime_generated: frame.runtime_generated,
             },
             Some(ResumedFunctionState {
                 thread_stack_top: frame.thread_stack_top,
@@ -712,6 +716,8 @@ impl Vm {
             thread_stack_top: self.current_thread_stack_top(),
             program_id,
             prototype: context.prototype,
+            #[cfg(feature = "aot")]
+            runtime_generated: context.runtime_generated,
             current_function: context.current_function,
             captures: try_copy_vec(context.captures)?,
             depth: context.depth,

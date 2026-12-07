@@ -522,8 +522,10 @@ impl Vm {
             return Some(body.clone());
         }
         let loaded = self.dynamic_programs.get(program_id?)?;
-        let (attached_prototype, body) = loaded.runtime_generated.as_ref()?;
-        (Some(*attached_prototype) == prototype).then(|| GeneratedEntry::Runtime(Arc::clone(body)))
+        let slot = loaded.runtime_generated_slot(prototype?).ok()?;
+        Some(GeneratedEntry::Runtime(Arc::clone(
+            &loaded.runtime_generated[slot].1,
+        )))
     }
 
     pub(super) fn run_generated_frame(
