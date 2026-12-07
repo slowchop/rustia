@@ -38,6 +38,18 @@ impl Vm {
         })
     }
 
+    /// Check whether a trusted resolver upgrade can still affect the first load.
+    #[doc(hidden)]
+    pub fn aot_import_has_started(&self, cohort: u32, identity: &str) -> Result<bool> {
+        let view = self.module_cohorts.get(&cohort).ok_or_else(|| {
+            Error::new(ErrorKind::InvalidProgram {
+                reason: "module cache cohort is missing",
+            })
+        })?;
+        Ok(view.cache.contains_key(identity)
+            || view.loading.iter().any(|load| load.identity == identity))
+    }
+
     /// Root a completed module result for native activation without running require.
     #[doc(hidden)]
     pub fn retain_aot_import(

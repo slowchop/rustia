@@ -39,6 +39,105 @@ fn strict_runtime_evidence_rejects_mixed_execution() {
 }
 
 #[test]
+fn runtime_program_entries_cover_initializer_and_prototype() {
+    use crate::{GeneratedExit, ModuleResolver, ResolvedModule, VmSettings};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let main_entries = Arc::new(AtomicUsize::new(0));
+    let prototype_entries = Arc::new(AtomicUsize::new(0));
+    let observed_main = Arc::clone(&main_entries);
+    let observed_prototype = Arc::clone(&prototype_entries);
+    let program = Program::with_functions(
+        Function::new(
+            vec![
+                Instruction::with_aux(Opcode::LoadFunction, 0, 0, 0, 0),
+                Instruction::new(Opcode::Return, 0, 1, 0),
+            ],
+            1,
+        ),
+        Vec::new(),
+        vec![Function::with_params(
+            vec![Instruction::new(Opcode::Return, 0, 1, 0)],
+            1,
+            1,
+        )],
+    )
+    .with_source_name(Some("runtime_module.luau".into()))
+    .with_runtime_generated_bodies(
+        Some(Arc::new(move |frame, pc| {
+            assert_eq!(pc, 0);
+            observed_main.fetch_add(1, Ordering::Relaxed);
+            frame.checkpoint(0)?;
+            frame.load_function(0, 0)?;
+            frame.checkpoint(1)?;
+            Ok(GeneratedExit::Return { first: 0, count: 1 })
+        })),
+        vec![Some(Arc::new(move |frame, pc| {
+            assert_eq!(pc, 0);
+            observed_prototype.fetch_add(1, Ordering::Relaxed);
+            frame.checkpoint(0)?;
+            Ok(GeneratedExit::Return { first: 0, count: 1 })
+        }))],
+    )
+    .unwrap();
+
+    let require = Program::new(
+        Function::new(
+            vec![
+                Instruction::with_aux(Opcode::GetGlobal, 0, 0, 0, 0),
+                Instruction::new(Opcode::LoadConst, 1, 0, 1),
+                Instruction::with_aux(Opcode::Call, 0, 0, 1, 1),
+                Instruction::new(Opcode::Return, 0, 1, 0),
+            ],
+            2,
+        ),
+        vec![
+            Constant::String(b"require".to_vec()),
+            Constant::String(b"runtime_module".to_vec()),
+        ],
+    );
+    for (mode, expected_entries) in [
+        (AotExecutionMode::Enabled, 1),
+        (AotExecutionMode::InterpreterOnly, 0),
+    ] {
+        main_entries.store(0, Ordering::Relaxed);
+        prototype_entries.store(0, Ordering::Relaxed);
+        let module = program.clone();
+        let mut vm = Vm::with_settings(
+            Profile::ReproducibleStandard,
+            VmSettings {
+                module_resolver: Some(ModuleResolver::new(
+                    move |_, _| Ok(ResolvedModule::new("runtime_module.luau", module.clone())),
+                    true,
+                )),
+                ..VmSettings::default()
+            },
+        );
+        vm.start_aot_evidence(mode);
+        let function = vm.run(&require).unwrap();
+        let cached = vm.run(&require).unwrap();
+        assert_eq!(function.as_function(), cached.as_function());
+        assert_eq!(
+            vm.call_retained_function(function, &[Value::number(9.)])
+                .unwrap()[0]
+                .as_number(),
+            Some(9.)
+        );
+        let evidence = vm.take_aot_evidence().unwrap();
+        assert_eq!(main_entries.load(Ordering::Relaxed), expected_entries);
+        assert_eq!(prototype_entries.load(Ordering::Relaxed), expected_entries);
+        for prototype in [None, Some(0)] {
+            assert_eq!(
+                evidence
+                    .require_runtime_generated("runtime_module.luau", prototype)
+                    .is_ok(),
+                mode == AotExecutionMode::Enabled,
+            );
+        }
+    }
+}
+
+#[test]
 fn evidence_observes_executor_and_provenance_independently() {
     let mut vm = Vm::new(Profile::ReproducibleStandard);
     let program = factory(

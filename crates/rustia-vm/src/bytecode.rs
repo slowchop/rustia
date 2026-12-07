@@ -1,3 +1,5 @@
+#[cfg(feature = "aot")]
+use crate::vm::generated::{GeneratedEntry, RuntimeGeneratedBody};
 use std::mem::size_of;
 use std::sync::Arc;
 
@@ -5,7 +7,7 @@ use std::sync::Arc;
 pub struct Program {
     pub main: Function,
     #[cfg(feature = "aot")]
-    generated: Option<Arc<[Option<crate::GeneratedBody>]>>,
+    generated: Option<Arc<[Option<GeneratedEntry>]>>,
     /// Immutable compiled constants shared by every clone of this program.
     ///
     /// VMs retain a program clone for closures and coroutines. Keeping the pool behind an
@@ -580,37 +582,89 @@ impl Program {
     #[cfg(feature = "aot")]
     #[doc(hidden)]
     pub fn with_generated_bodies(
-        mut self,
+        self,
         main: Option<crate::GeneratedBody>,
         functions: &[Option<crate::GeneratedBody>],
+    ) -> crate::Result<Self> {
+        self.with_generated_entries(
+            main.map(GeneratedEntry::Static),
+            functions
+                .iter()
+                .map(|body| body.map(GeneratedEntry::Static)),
+        )
+    }
+
+    /// Bind trusted runtime-generated entries before the program is loaded.
+    /// An initializer is selected only when the VM normally starts its chunk.
+    #[cfg(feature = "aot")]
+    #[doc(hidden)]
+    pub fn with_runtime_generated_bodies(
+        self,
+        main: Option<RuntimeGeneratedBody>,
+        functions: Vec<Option<RuntimeGeneratedBody>>,
+    ) -> crate::Result<Self> {
+        self.with_generated_entries(
+            main.map(GeneratedEntry::Runtime),
+            functions
+                .into_iter()
+                .map(|body| body.map(GeneratedEntry::Runtime)),
+        )
+    }
+
+    /// Attach code for the first normal execution of this module's chunk.
+    #[cfg(feature = "aot")]
+    #[doc(hidden)]
+    pub fn install_runtime_initializer(
+        &mut self,
+        initializer: RuntimeGeneratedBody,
+        extra_budget: usize,
+    ) -> Option<usize> {
+        if self.generated_body(None).is_some() {
+            return None;
+        }
+        let count = self.functions.len().checked_add(1)?;
+        let extra = if self.generated.is_some() {
+            0
+        } else {
+            count.checked_mul(size_of::<Option<GeneratedEntry>>())?
+        };
+        if extra > extra_budget {
+            return None;
+        }
+        let mut entries = self
+            .generated
+            .as_deref()
+            .map_or_else(|| vec![None; count], <[_]>::to_vec);
+        entries[0] = Some(GeneratedEntry::Runtime(initializer));
+        self.generated = Some(entries.into());
+        Some(extra)
+    }
+
+    #[cfg(feature = "aot")]
+    fn with_generated_entries(
+        mut self,
+        main: Option<GeneratedEntry>,
+        functions: impl ExactSizeIterator<Item = Option<GeneratedEntry>>,
     ) -> crate::Result<Self> {
         if functions.len() != self.functions.len() {
             return Err(crate::Error::new(crate::ErrorKind::InvalidProgram {
                 reason: "generated prototype count differs from program",
             }));
         }
-        if main.is_none() && functions.iter().all(Option::is_none) {
-            self.generated = None;
-            return Ok(self);
-        }
-        self.generated = Some(
-            std::iter::once(main)
-                .chain(functions.iter().copied())
-                .collect(),
-        );
+        let entries: Arc<[_]> = std::iter::once(main).chain(functions).collect();
+        self.generated = entries.iter().any(Option::is_some).then_some(entries);
         Ok(self)
     }
 
     #[cfg(feature = "aot")]
-    pub(crate) fn generated_body(&self, prototype: Option<u32>) -> Option<crate::GeneratedBody> {
+    pub(crate) fn generated_body(&self, prototype: Option<u32>) -> Option<&GeneratedEntry> {
         self.generated
             .as_ref()?
             .get(match prototype {
                 None => 0,
                 Some(i) => (i as usize).checked_add(1)?,
-            })
-            .copied()
-            .flatten()
+            })?
+            .as_ref()
     }
 
     pub fn with_source_name(mut self, source_name: Option<String>) -> Self {

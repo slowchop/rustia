@@ -14,7 +14,7 @@ The stock hit prints `stock score=10 enemy_hp=490 helper_calls=1`. The last fiel
 
 ## Run a compiled chunk
 
-The `round` bundle uses `mode = "strict-chunk"`. Cargo generates Rust for the initializer and all its nested functions. If a body contains an unsupported operation, the build reports its module, body and instruction. To permit an unsupported body to execute in the interpreter, use `mode = "chunk"`.
+The `round` bundle uses `mode = "strict-chunk"`. Cargo generates Rust for the initializer and all its nested functions. If a body contains an unsupported operation, the build reports its module, body and instruction. To permit an unsupported body to execute in the interpreter, use `mode = "chunk"`. Chunk bundles can list packaged imports in `moddable` when the host uses a staged live mount. Use `modules` to declare allowed computed imports.
 
 ```sh
 cargo run --locked --release --bin rustia-chunk-example --features aot-evidence

@@ -40,10 +40,20 @@ pub enum Dispatch {
     Oversized(MountId),
 }
 
+/// Select the part of the edited module to compile.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CompileTarget {
+    /// The exported function, for promotion after the module loads.
+    Export,
+    /// The initializer, for promotion before the first require.
+    Initializer,
+}
+
 struct Job<T> {
     mount: MountId,
     input: T,
     source: Arc<[u8]>,
+    target: CompileTarget,
 }
 
 /// One background compiler shared by several live mounts.
@@ -84,7 +94,13 @@ impl<T: Send + 'static> PlayerCompiler<T> {
             .name("rustia-player-jit".into())
             .spawn(move || {
                 while let Ok(job) = incoming.recv() {
-                    let code = compile(&job.source, Arc::clone(&budget));
+                    let budget = Arc::clone(&budget);
+                    let code = match job.target {
+                        CompileTarget::Export => compile(&job.source, budget),
+                        CompileTarget::Initializer => {
+                            trace::compile_initializer(&job.source, budget)
+                        }
+                    };
                     if outgoing
                         .send(CompileReply {
                             mount: job.mount,
@@ -146,11 +162,21 @@ impl<T: Send + 'static> PlayerCompiler<T> {
         &mut self,
         mut current: impl FnMut(MountId) -> Option<(T, Arc<[u8]>)>,
     ) -> io::Result<Dispatch> {
+        self.dispatch_target(|mount| {
+            current(mount).map(|(input, source)| (input, source, CompileTarget::Export))
+        })
+    }
+
+    /// Dispatch a mount's selected compilation target without waiting.
+    pub fn dispatch_target(
+        &mut self,
+        mut current: impl FnMut(MountId) -> Option<(T, Arc<[u8]>, CompileTarget)>,
+    ) -> io::Result<Dispatch> {
         if self.running {
             return Ok(Dispatch::Busy);
         }
         while let Some(mount) = self.queued.pop_front() {
-            let Some((input, source)) = current(mount) else {
+            let Some((input, source, target)) = current(mount) else {
                 continue;
             };
             if source.len() > self.input_limit {
@@ -161,6 +187,7 @@ impl<T: Send + 'static> PlayerCompiler<T> {
                     mount,
                     input,
                     source,
+                    target,
                 })
                 .map_err(|_| io::Error::other("background compiler stopped accepting work"))?;
             self.running = true;
