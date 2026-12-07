@@ -149,7 +149,11 @@ fn edited_helper_runs_native_after_background_compilation() -> Result<()> {
     };
 
     let bundle = &scripts::LIVE_EDIT;
-    let mut vm = RustiaBuilder::standard().aot_bundle(bundle).build()?;
+    let mut vm = RustiaBuilder::standard()
+        .fuel(10_000_000)
+        .memory_limit_bytes(64 * 1024 * 1024)
+        .aot_bundle(bundle)
+        .build()?;
     let score = Arc::new(Mutex::new(0.));
     let host_score = Arc::clone(&score);
     vm.add_effect_fn("apply_damage", move |_: i32, amount: f64| {
@@ -197,8 +201,42 @@ fn edited_helper_runs_native_after_background_compilation() -> Result<()> {
         })?,
         LiveActivation::Activated
     );
+    #[cfg(feature = "aot-evidence")]
+    vm.start_aot_evidence(rustia::AotExecutionMode::Enabled);
     assert_eq!(mount.entry().call::<_, f64>(&mut vm, 10.)?, 20.);
     assert_eq!(*score.lock().unwrap(), 40.);
     assert_eq!(native_calls.load(Ordering::Relaxed), 1);
+    #[cfg(feature = "aot-evidence")]
+    {
+        let evidence = vm.take_aot_evidence().expect("edited helper evidence");
+        let mut rows = evidence.bodies().filter(|body| {
+            body.module
+                .strip_prefix("@rustia/bundle/")
+                .and_then(|module| module.split_once('/'))
+                .is_some_and(|(_, path)| path == edit.path())
+        });
+        let body = rows.next().expect("edited helper body executed");
+        assert!(rows.next().is_none(), "expected one edited helper body");
+        assert!(!body.packaged);
+        assert_eq!(body.prototype, Some(0));
+        assert_eq!(body.runtime_generated, 1);
+        evidence.require_runtime_generated(body.module, body.prototype)?;
+
+        vm.start_aot_evidence(rustia::AotExecutionMode::InterpreterOnly);
+        assert_eq!(mount.entry().call::<_, f64>(&mut vm, 10.)?, 20.);
+        assert_eq!(*score.lock().unwrap(), 60.);
+        assert_eq!(native_calls.load(Ordering::Relaxed), 1);
+        let fallback = vm
+            .take_aot_evidence()
+            .expect("interpreter control evidence");
+        let diagnostic = fallback
+            .require_runtime_generated(body.module, body.prototype)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            diagnostic.contains("damage.luau prototype 0 fell back to the interpreter"),
+            "{diagnostic}"
+        );
+    }
     Ok(())
 }

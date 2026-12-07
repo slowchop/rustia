@@ -247,6 +247,11 @@ impl Vm {
             return Ok(None);
         };
         let returns = slot.returns;
+        #[cfg(feature = "aot-evidence")]
+        let scalar_executor = match slot.callback {
+            AotCallback::LiveScalar(_) => Executor::RuntimeGenerated,
+            _ => Executor::Generated,
+        };
         let remaining_fuel = match fuel.state.fuel {
             Some(remaining) => {
                 let Some(remaining) = remaining.checked_sub(slot.fuel_cost) else {
@@ -271,7 +276,7 @@ impl Vm {
                 self.record_loaded_body(
                     program_id.expect("attached program"),
                     context.prototype,
-                    Executor::Generated,
+                    scalar_executor,
                 );
                 self.catch_host_callback("aot::scalar", || call(arg))?
             }

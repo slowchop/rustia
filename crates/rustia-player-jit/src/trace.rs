@@ -5,7 +5,7 @@ use crate::{
     CompileError, NativeScalar,
 };
 use rustia::{GeneratedExit, GeneratedFrame, GeneratedResult};
-use rustia_vm::{Instruction, Opcode};
+use rustia_vm::{Function, Instruction, Opcode, Program};
 use std::sync::Arc;
 
 const MAX_TRACE_INSTRUCTIONS: usize = 128;
@@ -58,6 +58,17 @@ pub(crate) fn compile(source: &[u8], budget: Arc<CodeBudget>) -> Result<NativeCo
 fn compile_trace(source: &[u8], budget: Arc<CodeBudget>) -> Result<NativeTrace, CompileError> {
     let chunk = rustia_parser::parse_source_bytes(source).map_err(|_| CompileError::Unsupported)?;
     let program = rustia_compiler::compile(&chunk).map_err(|_| CompileError::Unsupported)?;
+    let function = trace_body(&program)?;
+    let instructions: Vec<_> = function
+        .code
+        .iter()
+        .copied()
+        .map(encode)
+        .collect::<Result<_, _>>()?;
+    compile_continuation(&instructions, budget).map(NativeTrace)
+}
+
+fn trace_body(program: &Program) -> Result<&Function, CompileError> {
     let [function] = program.functions.as_slice() else {
         return Err(CompileError::Unsupported);
     };
@@ -80,13 +91,7 @@ fn compile_trace(source: &[u8], budget: Arc<CodeBudget>) -> Result<NativeTrace, 
     {
         return Err(CompileError::Unsupported);
     }
-    let instructions: Vec<_> = function
-        .code
-        .iter()
-        .copied()
-        .map(encode)
-        .collect::<Result<_, _>>()?;
-    compile_continuation(&instructions, budget).map(NativeTrace)
+    Ok(function)
 }
 
 fn encode(ins: Instruction) -> Result<u64, CompileError> {
@@ -163,6 +168,10 @@ fn execute_instruction(
 }
 
 #[cfg(test)]
+#[path = "coverage_tests.rs"]
+mod coverage_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -173,5 +182,39 @@ mod tests {
             encode(Instruction::new(Opcode::CallMulti, 255, 0, 1)),
             Err(CompileError::Unsupported)
         ));
+    }
+    #[test]
+    fn trace_input_inventory_covers_every_vm_opcode() {
+        use Opcode::*;
+        // Use zero operands to probe lowering. Separate tests exercise
+        // operand restrictions on otherwise admitted opcodes.
+        let admitted: Vec<_> = Opcode::ALL
+            .into_iter()
+            .filter(|&op| encode(Instruction::new(op, 0, 0, 0)).is_ok())
+            .collect();
+        let expected = [
+            LoadConst,
+            Move,
+            Return,
+            GetGlobal,
+            Call,
+            CallMulti,
+            GetImport,
+            FastCall,
+            ClearLocalCell,
+            LoadConstWide,
+        ];
+        assert_eq!(admitted.len(), expected.len());
+        for opcode in expected {
+            assert!(admitted.contains(&opcode), "{opcode:?}");
+        }
+        for opcode in Opcode::ALL {
+            let tier = if admitted.contains(&opcode) {
+                "vm-helper"
+            } else {
+                "unsupported"
+            };
+            println!("{opcode:?}\t{tier}");
+        }
     }
 }

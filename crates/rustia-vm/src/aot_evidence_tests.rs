@@ -18,6 +18,27 @@ fn factory(body: Function, constants: Vec<Constant>) -> Program {
 }
 
 #[test]
+fn strict_runtime_evidence_rejects_mixed_execution() {
+    let module =
+        Program::new(Function::new(vec![], 1), vec![]).with_source_name(Some("edit.luau".into()));
+    for (second, expected) in [
+        (Executor::Interpreter, "fell back to the interpreter"),
+        (Executor::Generated, "entered build-generated code"),
+    ] {
+        let mut report = AotEvidence::new(AotExecutionMode::Enabled);
+        report.record(&module, None, Executor::RuntimeGenerated);
+        assert!(report.require_runtime_generated("edit.luau", None).is_ok());
+        report.record(&module, None, second);
+        assert_eq!(
+            report
+                .require_runtime_generated("edit.luau", None)
+                .unwrap_err(),
+            format!("edit.luau initializer {expected}")
+        );
+    }
+}
+
+#[test]
 fn evidence_observes_executor_and_provenance_independently() {
     let mut vm = Vm::new(Profile::ReproducibleStandard);
     let program = factory(
@@ -69,15 +90,29 @@ fn evidence_observes_executor_and_provenance_independently() {
             report.require_packaged_aot().is_ok(),
             mode == AotExecutionMode::Enabled
         );
+        let diagnostic = report
+            .require_runtime_generated("combat.luau", Some(0))
+            .unwrap_err();
+        let expected = if mode == AotExecutionMode::Enabled {
+            "entered build-generated code"
+        } else {
+            "fell back to the interpreter"
+        };
+        assert!(diagnostic.contains(expected), "{diagnostic}");
     }
     vm.start_aot_evidence(AotExecutionMode::Enabled);
     vm.run(&external).unwrap();
-    assert!(vm
-        .take_aot_evidence()
-        .unwrap()
+    let report = vm.take_aot_evidence().unwrap();
+    assert!(report
         .require_packaged_aot()
         .unwrap_err()
         .contains("no generated packaged body"));
+    assert_eq!(
+        report
+            .require_runtime_generated("combat.luau", Some(0))
+            .unwrap_err(),
+        "combat.luau prototype 0 did not enter runtime-generated code"
+    );
 }
 
 #[test]
