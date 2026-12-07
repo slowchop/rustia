@@ -80,12 +80,13 @@ impl Vm {
                 definition,
                 metatable: Some(metatable),
             });
-            self.mark_control_memory_dirty();
+            self.mark_host_definitions_changed();
             self.ensure_memory_growth(0, &[])?;
             self.commit_guest_transaction()
         })();
         if result.is_err() {
             self.host_object_types.truncate(checkpoint);
+            self.mark_host_definitions_changed();
             self.rollback_guest_transaction();
         } else {
             let type_id = self
@@ -100,7 +101,7 @@ impl Vm {
                 }
             }
         }
-        self.mark_control_memory_dirty();
+        self.mark_host_definitions_changed();
         result
     }
 
