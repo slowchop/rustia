@@ -89,7 +89,12 @@ fn interpreted_partial_failure() -> Result<()> {
             .expect("attack execution evidence");
         let rows: Vec<_> = evidence
             .bodies()
-            .filter(|body| body.module.ends_with(ATTACK))
+            .filter(|body| {
+                body.module
+                    .strip_prefix("@rustia/bundle/")
+                    .and_then(|module| module.split_once('/'))
+                    .is_some_and(|(_, path)| path == ATTACK)
+            })
             .collect();
         assert_eq!(rows.len(), 1, "{rows:?}");
         let body = &rows[0];
@@ -168,12 +173,18 @@ fn compiled_partial_failure() -> Result<()> {
             .expect("attack execution evidence");
         let rows: Vec<_> = evidence
             .bodies()
-            .filter(|body| body.module.ends_with(ATTACK))
+            .filter(|body| {
+                body.module
+                    .strip_prefix("@rustia/bundle/")
+                    .and_then(|module| module.split_once('/'))
+                    .is_some_and(|(_, path)| path == ATTACK)
+            })
             .collect();
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert!(!rows[0].packaged);
-        assert!(rows[0].prototype.is_some());
-        assert_eq!((rows[0].interpreted, rows[0].generated), (0, 2));
+        assert_eq!(rows[0].prototype, Some(0));
+        assert_eq!(rows[0].runtime_generated, 2);
+        evidence.require_runtime_generated(rows[0].module, Some(0))?;
     }
     game.assert_recovery()
 }
