@@ -1,6 +1,8 @@
-//! Lower straight-line edited functions that call through the VM.
+//! Lower edited functions with native control flow and VM-managed operations.
 use crate::{
-    native::{compile_continuation, CodeBudget, NativeContinuation},
+    native::{
+        compile_continuation, CodeBudget, ContinuationInstruction, NativeContinuation, StepControl,
+    },
     scalar::compile_with_budget,
     CompileError, NativeScalar,
 };
@@ -32,14 +34,15 @@ impl NativeTrace {
         let mut exit = None;
         self.0.call(pc, |next_pc, encoded| {
             match execute_instruction(frame, next_pc as usize, encoded) {
-                Ok(None) => true,
-                Ok(Some(result)) => {
+                Ok(Step::Next) => StepControl::Next,
+                Ok(Step::Branch) => StepControl::Branch,
+                Ok(Step::Exit(result)) => {
                     exit = Some(Ok(result));
-                    false
+                    StepControl::Stop
                 }
                 Err(error) => {
                     exit = Some(Err(error));
-                    false
+                    StepControl::Stop
                 }
             }
         });
@@ -63,7 +66,31 @@ fn compile_trace(source: &[u8], budget: Arc<CodeBudget>) -> Result<NativeTrace, 
         .code
         .iter()
         .copied()
-        .map(encode)
+        .map(|instruction| {
+            let encoded = encode(instruction)?;
+            let branch_target = match instruction.op {
+                Opcode::Jump
+                | Opcode::JumpIf
+                | Opcode::JumpIfNot
+                | Opcode::ForPrep
+                | Opcode::ForLoop
+                | Opcode::IpairsPrep
+                | Opcode::IpairsLoop
+                | Opcode::PairsPrep
+                | Opcode::PairsLoop
+                | Opcode::GenericCallPrep
+                | Opcode::GenericCallLoop
+                | Opcode::GeneralizedIterPrep
+                | Opcode::GeneralizedIterLoop => {
+                    Some(usize::try_from(instruction.aux).map_err(|_| CompileError::Unsupported)?)
+                }
+                _ => None,
+            };
+            Ok(ContinuationInstruction {
+                encoded,
+                branch_target,
+            })
+        })
         .collect::<Result<_, _>>()?;
     compile_continuation(&instructions, budget).map(NativeTrace)
 }
@@ -97,7 +124,11 @@ fn trace_body(program: &Program) -> Result<&Function, CompileError> {
 fn encode(ins: Instruction) -> Result<u64, CompileError> {
     use Opcode::*;
     match ins.op {
-        LoadConst | Move | ClearLocalCell | GetGlobal | GetImport | Return => {}
+        LoadConst | Move | ClearLocalCell | GetGlobal | GetImport | Return | Not | Jump
+        | JumpIf | JumpIfNot | ForPrep | ForLoop | CoerceForNumber | Add | Sub | Mul | Div
+        | FloorDiv | Mod | Pow | Equal | NotEqual | Less | LessEqual | Greater | GreaterEqual
+        | IpairsPrep | IpairsLoop | PairsPrep | PairsLoop | GenericCallPrep | GenericCallLoop
+        | GeneralizedIterPrep | GeneralizedIterLoop => {}
         LoadConstWide if ins.aux >= 0 => {}
         Call | FastCall if u8::try_from(ins.aux).is_ok() => {}
         CallMulti if ins.a < u8::MAX => {}
@@ -116,34 +147,102 @@ fn encode(ins: Instruction) -> Result<u64, CompileError> {
     ]))
 }
 
+enum Step {
+    Next,
+    Branch,
+    Exit(GeneratedExit),
+}
+
 fn execute_instruction(
     frame: &mut GeneratedFrame<'_, '_, '_>,
     pc: usize,
     encoded: u64,
-) -> GeneratedResult<Option<GeneratedExit>> {
+) -> GeneratedResult<Step> {
     use Opcode::*;
     let [tag, a, b, c, x, y, z, w] = encoded.to_le_bytes();
     let aux = i32::from_le_bytes([x, y, z, w]);
     frame.checkpoint(pc)?;
     let next_pc = pc + 1;
-    match Opcode::ALL.get(usize::from(tag)) {
-        Some(LoadConst) => frame.load_const(a, usize::from(c))?,
-        Some(LoadConstWide) => frame.load_const(a, aux as usize)?,
-        Some(Move) => frame.copy(a, b)?,
-        Some(ClearLocalCell) => frame.clear_local(a)?,
-        Some(GetGlobal | GetImport) => {
-            let done = if tag == GetGlobal as u8 {
-                frame.get_global(a, aux)?
-            } else {
-                frame.get_import(a, aux)?
-            };
-            if !done {
-                return Ok(Some(GeneratedExit::Pending { next_pc }));
-            }
+    let opcode = Opcode::ALL
+        .get(usize::from(tag))
+        .ok_or_else(|| frame.invalid_pc(pc))?;
+    let done = match opcode {
+        LoadConst => {
+            frame.load_const(a, usize::from(c))?;
+            true
         }
-        Some(Return) => return Ok(Some(GeneratedExit::Return { first: a, count: b })),
-        Some(Call | FastCall) => {
-            return Ok(Some(GeneratedExit::Call {
+        LoadConstWide => {
+            frame.load_const(a, aux as usize)?;
+            true
+        }
+        Move => {
+            frame.copy(a, b)?;
+            true
+        }
+        ClearLocalCell => {
+            frame.clear_local(a)?;
+            true
+        }
+        Not => {
+            frame.not(a, b)?;
+            true
+        }
+        CoerceForNumber => {
+            frame.coerce_for_number(a, b, c)?;
+            true
+        }
+        GetGlobal => frame.get_global(a, aux)?,
+        GetImport => frame.get_import(a, aux)?,
+        Add => frame.add(a, b, c)?,
+        Sub => frame.sub(a, b, c)?,
+        Mul => frame.mul(a, b, c)?,
+        Div => frame.div(a, b, c)?,
+        FloorDiv => frame.floor_div(a, b, c)?,
+        Mod => frame.modulo(a, b, c)?,
+        Pow => frame.pow(a, b, c)?,
+        Equal => frame.equal(a, b, c)?,
+        NotEqual => frame.not_equal(a, b, c)?,
+        Less => frame.less(a, b, c)?,
+        LessEqual => frame.less_equal(a, b, c)?,
+        Greater => frame.greater(a, b, c)?,
+        GreaterEqual => frame.greater_equal(a, b, c)?,
+        Jump => return Ok(Step::Branch),
+        JumpIf | JumpIfNot => {
+            return Ok(if frame.truthy(a)? == (*opcode == JumpIf) {
+                Step::Branch
+            } else {
+                Step::Next
+            });
+        }
+        ForPrep | IpairsPrep | PairsPrep | ForLoop | IpairsLoop | PairsLoop | GenericCallPrep
+        | GenericCallLoop | GeneralizedIterPrep | GeneralizedIterLoop => {
+            let advanced = match opcode {
+                ForPrep => Some(frame.for_prep(a)?),
+                ForLoop => Some(frame.for_loop(a)?),
+                IpairsPrep => Some(frame.ipairs_prep(a)?),
+                IpairsLoop => Some(frame.ipairs_loop(a)?),
+                PairsPrep => Some(frame.pairs_prep(a)?),
+                PairsLoop => Some(frame.pairs_loop(a)?),
+                GenericCallPrep | GenericCallLoop => {
+                    frame.generic_iterator(a, b, c, aux as usize, *opcode == GenericCallLoop)?
+                }
+                GeneralizedIterPrep => frame.generalized_prep(a, b, c, aux)?,
+                GeneralizedIterLoop => frame.generalized_loop(a, b, c, aux as usize)?,
+                _ => unreachable!("only iterator instructions reach this arm"),
+            };
+            let backedge = matches!(
+                opcode,
+                ForLoop | IpairsLoop | PairsLoop | GenericCallLoop | GeneralizedIterLoop
+            );
+            return Ok(match advanced {
+                Some(advance) if advance == backedge => Step::Branch,
+                Some(_) => Step::Next,
+                None => Step::Exit(GeneratedExit::Pending { next_pc }),
+            });
+        }
+        Return => return Ok(Step::Exit(GeneratedExit::Return { first: a, count: b })),
+        Call | FastCall => {
+            return Ok(Step::Exit(GeneratedExit::Call {
                 next_pc,
                 dst: a,
                 count: 1,
@@ -152,8 +251,8 @@ fn execute_instruction(
                 args_len: aux as u8,
             }));
         }
-        Some(CallMulti) => {
-            return Ok(Some(GeneratedExit::Call {
+        CallMulti => {
+            return Ok(Step::Exit(GeneratedExit::Call {
                 next_pc,
                 dst: a,
                 count: c,
@@ -163,8 +262,12 @@ fn execute_instruction(
             }));
         }
         _ => return Err(frame.invalid_pc(pc)),
+    };
+    if done {
+        Ok(Step::Next)
+    } else {
+        Ok(Step::Exit(GeneratedExit::Pending { next_pc }))
     }
-    Ok(None)
 }
 
 #[cfg(test)]
@@ -203,6 +306,34 @@ mod tests {
             FastCall,
             ClearLocalCell,
             LoadConstWide,
+            Not,
+            Jump,
+            JumpIf,
+            JumpIfNot,
+            ForPrep,
+            ForLoop,
+            CoerceForNumber,
+            Add,
+            Sub,
+            Mul,
+            Div,
+            FloorDiv,
+            Mod,
+            Pow,
+            Equal,
+            NotEqual,
+            Less,
+            LessEqual,
+            Greater,
+            GreaterEqual,
+            IpairsPrep,
+            IpairsLoop,
+            PairsPrep,
+            PairsLoop,
+            GenericCallPrep,
+            GenericCallLoop,
+            GeneralizedIterPrep,
+            GeneralizedIterLoop,
         ];
         assert_eq!(admitted.len(), expected.len());
         for opcode in expected {
