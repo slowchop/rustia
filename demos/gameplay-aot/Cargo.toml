@@ -118,3 +118,10 @@ rustia-build = { path = "../../crates/rustia-build" }
 root = "live-edit"
 entry = "combat.luau"
 moddable = ["damage.luau"]
+
+[package.metadata.rustia.bundles.live_lazy]
+root = "live-edit"
+entry = "lazy.luau"
+mode = "chunk"
+modules = ["damage.luau"]
+moddable = ["damage.luau"]

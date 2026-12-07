@@ -153,6 +153,15 @@ pub(super) fn bundle(
         ));
     }
     for key in &decl.moddable {
+        if decl.mode == Mode::Chunk {
+            if key == &decl.entry || frozen.source(key).is_none() {
+                return Err(format!(
+                    "moddable chunk module {key:?} must be a packaged import other than the entry"
+                )
+                .into());
+            }
+            continue;
+        }
         if !direct_targets.contains(key) {
             return Err(format!("moddable module {key:?} must be a direct helper import of the returned callback in {:?}", decl.entry).into());
         }

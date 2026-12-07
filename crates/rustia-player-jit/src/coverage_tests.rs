@@ -7,6 +7,7 @@ use std::{fs, path::Path};
 enum Admission {
     FrontendOnly,
     InitializerUnsupported,
+    InitializerInput,
     ScalarInput,
     TraceInput,
     TraceOpcodeUnsupported { pc: usize, opcode: Opcode },
@@ -18,20 +19,24 @@ fn admission(
     body: &Function,
     scalar: bool,
     trace: Option<&Function>,
+    initializer: bool,
     frontend_only: bool,
 ) -> Admission {
     if frontend_only {
         return Admission::FrontendOnly;
     }
-    if index.is_none() {
-        return Admission::InitializerUnsupported;
-    }
-    if scalar && index == Some(0) {
+    let supported = if index.is_none() {
+        if !initializer {
+            return Admission::InitializerUnsupported;
+        }
+        Admission::InitializerInput
+    } else if scalar && index == Some(0) {
         return Admission::ScalarInput;
-    }
-    if !trace.is_some_and(|trace| std::ptr::eq(trace, body)) {
+    } else if trace.is_some_and(|trace| std::ptr::eq(trace, body)) {
+        Admission::TraceInput
+    } else {
         return Admission::TraceShapeUnsupported;
-    }
+    };
     for (pc, instruction) in body.code.iter().copied().enumerate() {
         if encode(instruction).is_err() {
             return Admission::TraceOpcodeUnsupported {
@@ -40,7 +45,7 @@ fn admission(
             };
         }
     }
-    Admission::TraceInput
+    supported
 }
 
 #[test]
@@ -88,7 +93,8 @@ fn pinned_corpus_inventory() {
                     continue;
                 }
             };
-            let trace = trace_body(&program).ok();
+            let trace = trace_body(&chunk, &program).ok();
+            let initializer = initializer_body(&chunk, &program).is_ok();
             let scalar = crate::scalar::multiplier(&source).is_ok();
             for (index, body) in bodies(&program) {
                 counts[usize::from(index.is_some())] += 1;
@@ -101,7 +107,7 @@ fn pinned_corpus_inventory() {
                     .into_iter()
                     .map(|tag| Opcode::from_tag(tag).unwrap())
                     .collect();
-                let verdict = admission(index, body, scalar, trace, frontend_only);
+                let verdict = admission(index, body, scalar, trace, initializer, frontend_only);
                 println!("body\t{mode}\t{id}\t{index:?}\t{verdict:?}\t{opcodes:?}");
             }
         }
@@ -120,9 +126,9 @@ fn inventory_covers_admitted_and_rejected_live_module_shapes() {
         let chunk = rustia_parser::parse_source_bytes(source).unwrap();
         let program = rustia_compiler::compile(&chunk).unwrap();
         let scalar = crate::scalar::multiplier(source).is_ok();
-        let trace = trace_body(&program).ok();
+        let trace = trace_body(&chunk, &program).ok();
         let body = &program.functions[0];
-        admission(Some(0), body, scalar, trace, false)
+        admission(Some(0), body, scalar, trace, false, false)
     };
     assert_eq!(
         classify(b"return function(base) return base * 2 end"),
@@ -141,6 +147,10 @@ fn inventory_covers_admitted_and_rejected_live_module_shapes() {
     ));
     assert_eq!(
         classify(b"local scale = 2; return function(base) return base * scale end"),
+        Admission::TraceInput
+    );
+    assert_eq!(
+        classify(b"local scale = 2; return function(base) scale += 1; return base * scale end"),
         Admission::TraceShapeUnsupported
     );
 }

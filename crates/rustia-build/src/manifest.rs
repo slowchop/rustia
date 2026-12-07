@@ -78,9 +78,6 @@ pub(super) fn read(manifest: &str) -> Result<Vec<Declaration>, String> {
         validate_module_key(entry).map_err(|e| format!("bundle {name:?} entry {entry:?}: {e}"))?;
         let moddable = paths(table, name, "moddable")?;
         let modules = paths(table, name, "modules")?;
-        if let Some(key) = modules.intersection(&moddable).next() {
-            return Err(format!("bundle {name:?}: editable helper {key:?} needs a direct callback binding and cannot also be a computed module"));
-        }
         let mode = match table.get("mode").map(Item::as_str) {
             None | Some(Some("gameplay")) => Mode::Gameplay,
             Some(Some("chunk")) => Mode::Chunk,
@@ -91,9 +88,13 @@ pub(super) fn read(manifest: &str) -> Result<Vec<Declaration>, String> {
                 ))
             }
         };
-        if mode != Mode::Gameplay && !moddable.is_empty() {
+        if mode == Mode::Gameplay {
+            if let Some(key) = modules.intersection(&moddable).next() {
+                return Err(format!("bundle {name:?}: editable helper {key:?} needs a direct callback binding and cannot also be a computed module"));
+            }
+        } else if mode == Mode::StrictChunk && !moddable.is_empty() {
             return Err(format!(
-                "bundle {name:?} moddable paths require gameplay mode"
+                "bundle {name:?} moddable paths require gameplay or chunk mode"
             ));
         }
         declarations.push(Declaration {
