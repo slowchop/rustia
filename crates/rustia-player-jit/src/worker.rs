@@ -47,6 +47,8 @@ pub enum CompileTarget {
     Export,
     /// The initializer, for promotion before the first require.
     Initializer,
+    /// One bytecode prototype within the module.
+    Prototype(u32),
 }
 
 struct Job<T> {
@@ -99,6 +101,9 @@ impl<T: Send + 'static> PlayerCompiler<T> {
                         CompileTarget::Export => compile(&job.source, budget),
                         CompileTarget::Initializer => {
                             trace::compile_initializer(&job.source, budget)
+                        }
+                        CompileTarget::Prototype(index) => {
+                            trace::compile_prototype(&job.source, budget, index)
                         }
                     };
                     if outgoing

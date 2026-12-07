@@ -212,6 +212,8 @@ fn rejected_suspension_cleans_loads_before_discarding_frames() {
         module_cohort: 0,
         call_site: None,
         prototype: None,
+        #[cfg(feature = "aot")]
+        runtime_generated: false,
     };
     let result = vm.suspend_bytecode_frame(
         None,
