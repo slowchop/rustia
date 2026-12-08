@@ -9,6 +9,14 @@ pub struct GeneratedBuiltin {
     invoke: fn(&mut GeneratedFrame<'_, '_>, Instruction) -> Result<()>,
 }
 
+impl GeneratedBuiltin {
+    /// Bytecode tag for the specialized operation implemented by this entry.
+    #[doc(hidden)]
+    pub const fn opcode_tag(self) -> u8 {
+        self.opcode as u8
+    }
+}
+
 impl GeneratedFrame<'_, '_> {
     #[inline]
     pub fn library_call(
