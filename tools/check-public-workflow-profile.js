@@ -283,7 +283,7 @@ function checkStagedCorrectness(text) {
   const differential = jobs.get("stage2-differential");
   requireText(differential, "needs: stage1-gate", label);
   requireText(differential, "ref: ${{ github.sha }}\n          path: trusted\n          fetch-depth: 1\n          persist-credentials: false", label);
-  requireText(differential, "working-directory: trusted\n        run: cargo install --locked cargo-deny --version 0.18.9", label);
+  requireText(differential, "working-directory: trusted\n        run: cargo install --locked cargo-deny --version 0.18.9 --profile dev", label);
   requireText(differential, "working-directory: trusted\n        run: bash tools/check-cargo-dependencies.sh ../candidate", label);
   if (differential.indexOf("name: Verify exact checkout") > differential.indexOf("name: Check Cargo dependency licenses and advisories")
       || differential.indexOf("name: Check Cargo dependency licenses and advisories") > differential.indexOf("name: Build the pinned oracle worker")) {
