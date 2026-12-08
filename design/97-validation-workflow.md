@@ -48,8 +48,9 @@ target builds and differential checks run next. Only then do the full preflight,
 native macOS, Node/Wasm and WebKit jobs start. Every candidate job checks the
 requested commit before running candidate code.
 
-Before building the differential oracle, Bulk runs pinned `cargo-deny` from
-the protected checkout against the candidate's tracked Cargo lockfiles. The
+Before building the differential oracle, Bulk builds pinned `cargo-deny` in
+the development profile and runs it from the protected checkout against the
+candidate's tracked Cargo lockfiles. The
 [license policy](../deny.toml) covers development dependencies and optional
 features, with a crate-specific MPL exception for Rhai's `smartstring`. Fresh
 RustSec findings fail the check for default builds and the runtime’s AOT and
@@ -71,6 +72,8 @@ Hosted CI runs the general release checks, AOT coverage, and compiled corpus
 on separate standard runners. Bulk uses its existing Linux Node job for AOT
 coverage and its WebKit job for both compiled corpus runs. The expected Bulk
 job names remain stable, and the same stage gate requires all their results.
+The AOT coverage command optimizes its development profile and retains the
+debug-assertion-dependent limited-stack harness and exact coverage baseline.
 The compiled corpus keeps its full and optimized runs in order. The local release stage still runs all release commands
 in their original order. Each hosted stage fetches pinned lockfile dependencies,
 including those used by offline package consumers. The required status

@@ -218,7 +218,9 @@ run("cargo", ["clippy", "--locked", "--manifest-path", gameplayManifest,
 run("cargo", ["test", "--locked", "--manifest-path", gameplayManifest, "--features", "native-dev,aot-evidence"]);
 run("cargo", ["test", "--locked", "-p", "rustia-vm", "--features", "aot-evidence,bundled-program", "--lib"]);
 run("cargo", ["test", "--locked", "-p", "rustia-build", "--features", "dev-native", "--lib"]);
-run("cargo", ["run", "--locked", "-p", "rustia-conformance", "--features", "aot-evidence", "--", "--check-aot-coverage", "."]);
+// The coverage harness uses debug assertions to select its limited-stack mode.
+run("cargo", ["run", "--locked", "-p", "rustia-conformance", "--features", "aot-evidence", "--", "--check-aot-coverage", "."],
+  { CARGO_PROFILE_DEV_OPT_LEVEL: "3" });
 run("python3", ["tools/test-compiled-corpus.py"]);
 run("cargo", ["test", "--locked", "-p", "rustia-conformance", "--features", "compiled-corpus", "--lib", "compiled_corpus"]);
 run("python3", ["tools/check-compiled-corpus.py", "--jobs", "2"]);
