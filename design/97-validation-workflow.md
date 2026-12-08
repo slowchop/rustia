@@ -48,8 +48,9 @@ target builds and differential checks run next. Only then do the full preflight,
 native macOS, Node/Wasm and WebKit jobs start. Every candidate job checks the
 requested commit before running candidate code.
 
-Before building the differential oracle, Bulk runs pinned `cargo-deny` from
-the protected checkout against the candidate's tracked Cargo lockfiles. The
+Before building the differential oracle, Bulk builds pinned `cargo-deny` in
+the development profile and runs it from the protected checkout against the
+candidate's tracked Cargo lockfiles. The
 [license policy](../deny.toml) covers development dependencies and optional
 features, with a crate-specific MPL exception for Rhai's `smartstring`. Fresh
 RustSec findings fail the check for default builds and the runtime’s AOT and
@@ -71,9 +72,12 @@ Hosted CI runs the general release checks, AOT coverage, and compiled corpus
 on separate standard runners. Bulk uses its existing Linux Node job for AOT
 coverage and its WebKit job for both compiled corpus runs. The expected Bulk
 job names remain stable, and the same stage gate requires all their results.
+The AOT coverage command optimizes its development profile and retains the
+debug-assertion-dependent limited-stack harness and exact coverage baseline.
 The compiled corpus keeps its full and optimized runs in order. The local release stage still runs all release commands
 in their original order. Each hosted stage fetches pinned lockfile dependencies,
-including those used by offline package consumers. The required status
+including those used by offline package consumers. The compiled corpus uses four
+workers on GitHub-hosted runners and two in local preflight. The required status
 `Release preflight` succeeds only when all stages succeed;
 failure, cancellation or a skipped stage cannot pass it. The gate also requires
 the headless WebKit browser job; real Safari remains release-candidate
@@ -96,6 +100,11 @@ cost, a regression cause or performance acceptance. Ordinary builds keep the
 instrumentation disabled; timing comparisons still belong to private `ci-bench`.
 The counters describe this diagnostic build and do not recover exact paths from
 previous benchmark binaries or timed legs.
+
+The conformance package check uses optimization level 3 only for the tests
+run from the extracted archive. Cargo's test profile keeps debug assertions
+enabled. Package verification, corpus inventory and byte checks, and the
+locked offline test suite all run in the release partition.
 
 The full preflight retains the existing release checks, compiler unit tests,
 and self-tests for stage selection and push rejection. The one-shot push self-test covers clean first push

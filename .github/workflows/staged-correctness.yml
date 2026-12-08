@@ -99,7 +99,7 @@ jobs:
           cache: false
       - name: Install pinned cargo-deny
         working-directory: trusted
-        run: cargo install --locked cargo-deny --version 0.18.9
+        run: cargo install --locked cargo-deny --version 0.18.9 --profile dev
       - name: Check Cargo dependency licenses and advisories
         working-directory: trusted
         run: bash tools/check-cargo-dependencies.sh ../candidate

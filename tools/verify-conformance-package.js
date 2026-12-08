@@ -131,6 +131,8 @@ try {
     "test",
     "--locked",
     "--offline",
+    "--config",
+    "profile.test.opt-level=3",
     "--manifest-path",
     path.join(consumer, "Cargo.toml"),
     ...patches,
