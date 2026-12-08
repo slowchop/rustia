@@ -98,6 +98,11 @@ instrumentation disabled; timing comparisons still belong to private `ci-bench`.
 The counters describe this diagnostic build and do not recover exact paths from
 previous benchmark binaries or timed legs.
 
+The conformance package check uses optimization level 3 only for the tests
+run from the extracted archive. Cargo's test profile keeps debug assertions
+enabled. Package verification, corpus inventory and byte checks, and the
+locked offline test suite all run in the release partition.
+
 The full preflight retains the existing release checks, compiler unit tests,
 and self-tests for stage selection and push rejection. The one-shot push self-test covers clean first push
 and upstream setup, exact ordinary and leased pushes, dirty/index/untracked and
