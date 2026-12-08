@@ -71,10 +71,10 @@ Hosted CI runs the general release checks, AOT coverage, and compiled corpus
 on separate standard runners. Bulk uses its existing Linux Node job for AOT
 coverage and its WebKit job for both compiled corpus runs. The expected Bulk
 job names remain stable, and the same stage gate requires all their results.
-The compiled corpus keeps its full and optimized runs in order. Hosted GitHub
-jobs use four workers for each corpus run. The local release stage uses two
-workers and runs all release commands in their original order. Each hosted stage fetches pinned lockfile dependencies,
-including those used by offline package consumers. The required status
+The compiled corpus keeps its full and optimized runs in order. The local release stage still runs all release commands
+in their original order. Each hosted stage fetches pinned lockfile dependencies,
+including those used by offline package consumers. The compiled corpus uses four
+workers on GitHub-hosted runners and two in local preflight. The required status
 `Release preflight` succeeds only when all stages succeed;
 failure, cancellation or a skipped stage cannot pass it. The gate also requires
 the headless WebKit browser job; real Safari remains release-candidate
