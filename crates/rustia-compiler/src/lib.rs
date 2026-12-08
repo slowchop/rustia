@@ -2582,7 +2582,9 @@ impl Compiler {
         }
         let Some((iterator, table_expr)) = self.generic_array_iterator(iter) else {
             if let [expr] = iter {
-                return self.compile_generalized_iterator_for(variables, expr, body, span);
+                if !self.expr_can_expand(expr) {
+                    return self.compile_generalized_iterator_for(variables, expr, body, span);
+                }
             }
             return self.compile_generic_call_for(variables, iter, body, span);
         };
@@ -2703,15 +2705,24 @@ impl Compiler {
         } else {
             0
         };
+        // A single expanding expression can return a table or an iterator triple.
+        // Both cases fit the ordinary iterator/state/control register window.
+        let (prep, step, flags) = if iter.len() == 1 {
+            (
+                Opcode::GeneralizedIterPrep,
+                Opcode::GeneralizedIterLoop,
+                caller_cell_mode | GENERALIZED_ITERATOR_HAS_TRIPLE,
+            )
+        } else {
+            (
+                Opcode::GenericCallPrep,
+                Opcode::GenericCallLoop,
+                caller_cell_mode,
+            )
+        };
         let prep_jump = self.code.len();
         self.emit_source_mapped_instruction(
-            Instruction::with_aux(
-                Opcode::GenericCallPrep,
-                iterator_register,
-                caller_cell_mode,
-                visible_count,
-                0,
-            ),
+            Instruction::with_aux(prep, iterator_register, flags, visible_count, 0),
             call_site_span(last_iter),
         );
         let body_start = self.code.len();
@@ -2724,13 +2735,7 @@ impl Compiler {
         self.patch_loop_continues_to(continue_target, span)?;
         let body_start = self.jump_target(body_start, span)?;
         self.emit_source_mapped_instruction(
-            Instruction::with_aux(
-                Opcode::GenericCallLoop,
-                iterator_register,
-                caller_cell_mode,
-                visible_count,
-                body_start,
-            ),
+            Instruction::with_aux(step, iterator_register, flags, visible_count, body_start),
             span,
         );
 
@@ -2767,14 +2772,7 @@ impl Compiler {
         let iterator_register = self.alloc_register_window_at(window_len, span)?;
         let first_visible = checked_register_offset(iterator_register, 4, span)?;
 
-        let input_mode = if self.expr_can_expand(expr) {
-            let first_result = checked_register_offset(iterator_register, 1, span)?;
-            self.compile_generic_iterator_values(std::slice::from_ref(expr), first_result, span)?;
-            GENERALIZED_ITERATOR_HAS_TRIPLE
-        } else {
-            self.compile_expr_to(expr, iterator_register)?;
-            0
-        };
+        self.compile_expr_to(expr, iterator_register)?;
         for variable in variables {
             self.fastcall_candidate_names.remove(&variable.name);
         }
@@ -2796,7 +2794,7 @@ impl Compiler {
             Instruction::with_aux(
                 Opcode::GeneralizedIterPrep,
                 iterator_register,
-                caller_cell_mode | input_mode,
+                caller_cell_mode,
                 visible_count,
                 0,
             ),
