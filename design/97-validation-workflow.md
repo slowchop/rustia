@@ -48,8 +48,9 @@ target builds and differential checks run next. Only then do the full preflight,
 native macOS, Node/Wasm and WebKit jobs start. Every candidate job checks the
 requested commit before running candidate code.
 
-Before building the differential oracle, Bulk runs pinned `cargo-deny` from
-the protected checkout against the candidate's tracked Cargo lockfiles. The
+Before building the differential oracle, Bulk builds pinned `cargo-deny` in
+the development profile and runs it from the protected checkout against the
+candidate's tracked Cargo lockfiles. The
 [license policy](../deny.toml) covers development dependencies and optional
 features, with a crate-specific MPL exception for Rhai's `smartstring`. Fresh
 RustSec findings fail the check for default builds and the runtime’s AOT and
