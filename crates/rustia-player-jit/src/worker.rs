@@ -1,5 +1,5 @@
 //! Host-side scheduling for one background desktop compiler.
-use crate::{native::CodeBudget, trace, CompileError, NativeCode};
+use crate::{native::CodeBudget, trace, CompileError, CompileTarget, NativeCode};
 use std::{
     collections::{BTreeSet, VecDeque},
     io,
@@ -38,17 +38,6 @@ pub enum Dispatch {
     Submitted(MountId),
     /// The input exceeds the configured byte limit.
     Oversized(MountId),
-}
-
-/// Select the part of the edited module to compile.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CompileTarget {
-    /// The exported function, for promotion after the module loads.
-    Export,
-    /// The initializer, for promotion before the first require.
-    Initializer,
-    /// One bytecode prototype within the module.
-    Prototype(u32),
 }
 
 struct Job<T> {
