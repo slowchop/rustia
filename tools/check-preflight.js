@@ -8,6 +8,7 @@ const root = path.resolve(__dirname, "..");
 const runner = path.join(root, "tools/run-release-preflight.js");
 const environment = { ...process.env };
 delete environment.RUSTIA_PREFLIGHT_ROOT;
+delete environment.GITHUB_ACTIONS;
 const plan = JSON.parse(execFileSync(process.execPath, [runner, "--list"], {
   encoding: "utf8",
   env: environment,
@@ -62,6 +63,16 @@ for (const stage of ["quick", "workspace", "release"]) {
     (stage !== "quick" && entry.command === "cargo" && ["metadata", "fetch"].includes(entry.args[0])));
   assert(staged.length > 0, `protected ${stage} stage must retain commands`);
 }
+const githubPlan = JSON.parse(execFileSync(process.execPath, [runner, "--list"], {
+  encoding: "utf8",
+  env: { ...environment, GITHUB_ACTIONS: "true" },
+}));
+assert.deepEqual(githubPlan, plan.map(entry => {
+  if (entry.command !== "python3" || entry.args[0] !== "tools/check-compiled-corpus.py") return entry;
+  const args = [...entry.args];
+  args[args.indexOf("--jobs") + 1] = "4";
+  return { ...entry, args };
+}));
 const workflow = fs.readFileSync(path.join(root, ".github/workflows/ci.yml"), "utf8");
 const hostedStages = ["quick", "workspace", "release-checks", "aot-coverage", "compiled-corpus"];
 assert(workflow.includes(`stage: [${hostedStages.join(", ")}]`));
