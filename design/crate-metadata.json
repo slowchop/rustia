@@ -84,7 +84,7 @@
       "edition": "2021",
       "rust_version": "1.95",
       "license": "MIT OR Apache-2.0",
-      "description": "Optional desktop native code generation for Rustia live edits",
+      "description": "Optional native and WebAssembly code generation for Rustia live edits",
       "readme": "README.md",
       "repository": "https://github.com/slowchop/rustia",
       "homepage": "https://github.com/slowchop/rustia",
@@ -101,6 +101,11 @@
         "wasm"
       ],
       "internal_dependencies": [
+        {
+          "name": "rustia-parser",
+          "requirement": "^0.0.1",
+          "optional": false
+        },
         {
           "name": "rustia-parser",
           "requirement": "^0.0.1",
