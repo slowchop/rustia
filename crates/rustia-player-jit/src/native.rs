@@ -1,4 +1,5 @@
 //! One owner for finalized desktop machine code and its private ABI.
+use crate::CompileError;
 use cranelift_codegen::ir::{types, AbiParam, InstBuilder};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch};
 use cranelift_jit::{JITBuilder, JITModule};
@@ -10,34 +11,6 @@ use std::{
         Arc,
     },
 };
-
-/// Compilation outcome for the desktop backend.
-#[derive(Debug)]
-pub enum CompileError {
-    /// Execute this source through the interpreter.
-    Unsupported,
-    /// No lowering is available for this instruction and operand form.
-    UnsupportedInstruction {
-        pc: usize,
-        opcode: rustia_vm::Opcode,
-    },
-    /// Native code generation or executable memory setup failed.
-    Backend(String),
-}
-
-impl fmt::Display for CompileError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unsupported => f.write_str("source is outside the desktop compiler subset"),
-            Self::UnsupportedInstruction { pc, opcode } => {
-                write!(f, "unsupported bytecode instruction {opcode:?} at PC {pc}")
-            }
-            Self::Backend(error) => f.write_str(error),
-        }
-    }
-}
-
-impl std::error::Error for CompileError {}
 
 fn backend(error: impl fmt::Display) -> CompileError {
     CompileError::Backend(error.to_string())

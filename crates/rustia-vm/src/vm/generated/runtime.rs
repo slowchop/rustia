@@ -12,14 +12,34 @@ pub enum RuntimeStep {
 impl GeneratedFrame<'_, '_> {
     /// Drive one instruction emitted for this exact bytecode body.
     pub fn execute_runtime_instruction(&mut self, pc: usize, encoded: u64) -> Result<RuntimeStep> {
-        use Opcode::*;
         let [tag, a, b, c, x, y, z, w] = encoded.to_le_bytes();
         let aux = i32::from_le_bytes([x, y, z, w]);
         self.checkpoint(pc)?;
+        let opcode = Opcode::from_tag(tag).ok_or_else(|| self.invalid_pc(pc))?;
+        self.execute_checked_instruction(pc, Instruction::with_aux(opcode, a, b, c, aux))
+    }
+
+    /// Drive a predecoded instruction lowered from this exact bytecode body.
+    #[doc(hidden)]
+    pub fn execute_lowered_instruction(
+        &mut self,
+        pc: usize,
+        instruction: Instruction,
+    ) -> Result<RuntimeStep> {
+        self.checkpoint(pc)?;
+        self.execute_checked_instruction(pc, instruction)
+    }
+
+    fn execute_checked_instruction(
+        &mut self,
+        pc: usize,
+        instruction: Instruction,
+    ) -> Result<RuntimeStep> {
+        use Opcode::*;
+        let Instruction { op, a, b, c, aux } = instruction;
+        let opcode = &op;
+        let tag = op as u8;
         let next_pc = pc + 1;
-        let opcode = Opcode::ALL
-            .get(usize::from(tag))
-            .ok_or_else(|| self.invalid_pc(pc))?;
         let done = match opcode {
             LoadConst => {
                 self.load_const(a, usize::from(c))?;
