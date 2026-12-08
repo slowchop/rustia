@@ -637,6 +637,7 @@ pub struct Vm {
     extensions: ExtensionRegistry,
     host_function_bindings: Vec<HostFunctionBinding>,
     host_object_types: Vec<HostObjectTypeBinding>,
+    host_definition_memory: Option<MemoryUsage>,
     dynamic_programs: LoadedPrograms,
     #[cfg(feature = "aot-evidence")]
     aot_evidence: Option<AotEvidence>,
@@ -2709,6 +2710,7 @@ impl Vm {
             extensions: ExtensionRegistry::default(),
             host_function_bindings: Vec::new(),
             host_object_types: Vec::new(),
+            host_definition_memory: None,
             dynamic_programs: LoadedPrograms::default(),
             #[cfg(feature = "aot-evidence")]
             aot_evidence: None,
@@ -3240,6 +3242,14 @@ impl Vm {
         add_vm_control_memory(self, &mut usage);
         #[cfg(test)]
         {
+            let exact = host_definition_memory(self);
+            let cached = self
+                .host_definition_memory
+                .expect("control memory was synced");
+            assert_eq!(
+                (cached.live_bytes, cached.reserved_bytes),
+                (exact.live_bytes, exact.reserved_bytes)
+            );
             let mut cached_control = MemoryUsage::default();
             add_vm_cached_control_memory(self, &mut cached_control);
             assert_eq!(
@@ -3265,10 +3275,18 @@ impl Vm {
         if !self.control_memory_dirty {
             return;
         }
+        if self.host_definition_memory.is_none() {
+            self.host_definition_memory = Some(host_definition_memory(self));
+        }
         let mut usage = MemoryUsage::default();
         add_vm_cached_control_memory(self, &mut usage);
         self.control_live_bytes = usage.live_bytes;
         self.control_memory_dirty = false;
+    }
+
+    fn mark_host_definitions_changed(&mut self) {
+        self.host_definition_memory = None;
+        self.mark_control_memory_dirty();
     }
 
     #[inline]
@@ -22748,11 +22766,10 @@ fn add_vm_control_memory(vm: &Vm, usage: &mut MemoryUsage) {
     add_vm_dynamic_map_memory(vm, usage);
 }
 
-fn add_vm_cached_control_memory(vm: &Vm, usage: &mut MemoryUsage) {
-    let (extension_live, extension_reserved) = vm.extensions.memory_usage();
-    usage.add(extension_live, extension_reserved);
-    usage.add_vec(&vm.host_function_bindings);
-    usage.add_vec(&vm.host_object_types);
+// The outer binding vectors can reserve capacity before installation succeeds.
+// Count those directly. Only the immutable contents are cached.
+fn host_definition_memory(vm: &Vm) -> MemoryUsage {
+    let mut usage = MemoryUsage::default();
     for binding in &vm.host_object_types {
         let definition = &binding.definition;
         usage.add(definition.name.len(), definition.name.capacity());
@@ -22798,6 +22815,18 @@ fn add_vm_cached_control_memory(vm: &Vm, usage: &mut MemoryUsage) {
             }
         }
     }
+    usage
+}
+
+fn add_vm_cached_control_memory(vm: &Vm, usage: &mut MemoryUsage) {
+    let (extension_live, extension_reserved) = vm.extensions.memory_usage();
+    usage.add(extension_live, extension_reserved);
+    usage.add_vec(&vm.host_function_bindings);
+    usage.add_vec(&vm.host_object_types);
+    let definitions = vm
+        .host_definition_memory
+        .unwrap_or_else(|| host_definition_memory(vm));
+    usage.add(definitions.live_bytes, definitions.reserved_bytes);
     let module_cache_node_overhead = size_of::<usize>().saturating_mul(4);
     for cohort in vm.module_cohorts.values() {
         usage.add(
