@@ -11,6 +11,8 @@ use rustia_compiler::{
     compile_with_options, source_bundle::reload_initializer_shape, CompileOptions,
 };
 use rustia_parser::Chunk;
+#[cfg(test)]
+use rustia_vm::vm::generated::RuntimeStep as EngineStep;
 use rustia_vm::{Function, Instruction, Opcode, Program};
 use std::sync::Arc;
 
@@ -39,9 +41,44 @@ impl NativeTrace {
         frame: &mut GeneratedFrame<'_, '_, '_>,
         pc: usize,
     ) -> GeneratedResult<GeneratedExit> {
+        self.execute_with(pc, |pc, encoded| {
+            frame
+                .execute_runtime_instruction(pc, encoded)
+                .map(|step| match step {
+                    rustia::RuntimeStep::Next => Step::Next,
+                    rustia::RuntimeStep::Branch => Step::Branch,
+                    rustia::RuntimeStep::Exit(exit) => Step::Exit(exit),
+                })
+        })
+        .unwrap_or_else(|| Err(frame.invalid_pc(pc)))
+    }
+
+    #[cfg(test)]
+    fn execute_engine(
+        &self,
+        frame: &mut rustia_vm::GeneratedFrame<'_, '_>,
+        pc: usize,
+    ) -> rustia_vm::Result<rustia_vm::GeneratedExit> {
+        self.execute_with(pc, |pc, encoded| {
+            frame
+                .execute_runtime_instruction(pc, encoded)
+                .map(|step| match step {
+                    EngineStep::Next => Step::Next,
+                    EngineStep::Branch => Step::Branch,
+                    EngineStep::Exit(exit) => Step::Exit(exit),
+                })
+        })
+        .unwrap_or_else(|| Err(frame.invalid_pc(pc)))
+    }
+
+    fn execute_with<T, E>(
+        &self,
+        pc: usize,
+        mut instruction: impl FnMut(usize, u64) -> Result<Step<T>, E>,
+    ) -> Option<Result<T, E>> {
         let mut exit = None;
         self.0.call(pc, |next_pc, encoded| {
-            match execute_instruction(frame, next_pc as usize, encoded) {
+            match instruction(next_pc as usize, encoded) {
                 Ok(Step::Next) => StepControl::Next,
                 Ok(Step::Branch) => StepControl::Branch,
                 Ok(Step::Exit(result)) => {
@@ -54,8 +91,37 @@ impl NativeTrace {
                 }
             }
         });
-        exit.unwrap_or_else(|| Err(frame.invalid_pc(pc)))
+        exit
     }
+}
+
+enum Step<T> {
+    Next,
+    Branch,
+    Exit(T),
+}
+
+#[cfg(test)]
+pub(crate) fn compile_program_bodies(
+    program: Program,
+    code_limit: usize,
+) -> Result<Program, CompileError> {
+    use rustia_vm::vm::generated::RuntimeGeneratedBody;
+
+    let budget = Arc::new(CodeBudget::new(code_limit));
+    let compile = |function: &Function| -> Result<RuntimeGeneratedBody, CompileError> {
+        let body = compile_body(function, Arc::clone(&budget))?;
+        Ok(Arc::new(move |frame, pc| body.execute_engine(frame, pc)))
+    };
+    let main = compile(&program.main)?;
+    let functions = program
+        .functions
+        .iter()
+        .map(|function| compile(function).map(Some))
+        .collect::<Result<Vec<_>, _>>()?;
+    program
+        .with_runtime_generated_bodies(Some(main), functions)
+        .map_err(|e| CompileError::Backend(e.to_string()))
 }
 
 pub(crate) fn compile(source: &[u8], budget: Arc<CodeBudget>) -> Result<NativeCode, CompileError> {
@@ -235,229 +301,6 @@ fn encode(ins: Instruction) -> Result<u64, CompileError> {
         z,
         w,
     ]))
-}
-
-enum Step {
-    Next,
-    Branch,
-    Exit(GeneratedExit),
-}
-
-fn execute_instruction(
-    frame: &mut GeneratedFrame<'_, '_, '_>,
-    pc: usize,
-    encoded: u64,
-) -> GeneratedResult<Step> {
-    use Opcode::*;
-    let [tag, a, b, c, x, y, z, w] = encoded.to_le_bytes();
-    let aux = i32::from_le_bytes([x, y, z, w]);
-    frame.checkpoint(pc)?;
-    let next_pc = pc + 1;
-    let opcode = Opcode::ALL
-        .get(usize::from(tag))
-        .ok_or_else(|| frame.invalid_pc(pc))?;
-    let done = match opcode {
-        LoadConst => {
-            frame.load_const(a, usize::from(c))?;
-            true
-        }
-        LoadConstWide => {
-            frame.load_const(a, aux as usize)?;
-            true
-        }
-        LoadFunction => {
-            frame.load_function(a, aux)?;
-            true
-        }
-        LoadCurrentFunction => {
-            frame.load_current_function(a)?;
-            true
-        }
-        LoadVarargs => {
-            frame.load_varargs(a, b)?;
-            true
-        }
-        CheckMethod => {
-            frame.check_method(a, b, c)?;
-            true
-        }
-        NameCall => frame.name_call(a, b, c == 1, aux)?,
-        GetLocalCell => {
-            frame.get_local_cell(a, b)?;
-            true
-        }
-        SetLocalCell => {
-            frame.set_local_cell(a, b)?;
-            true
-        }
-        Halt => return Ok(Step::Exit(GeneratedExit::Halt)),
-        SetUpvalue => {
-            frame.set_upvalue(a, aux)?;
-            true
-        }
-        GetUpvalue => {
-            frame.get_upvalue(a, aux)?;
-            true
-        }
-        Move => {
-            frame.copy(a, b)?;
-            true
-        }
-        ClearLocalCell => {
-            frame.clear_local(a)?;
-            true
-        }
-        Not => {
-            frame.not(a, b)?;
-            true
-        }
-        CoerceForNumber => {
-            frame.coerce_for_number(a, b, c)?;
-            true
-        }
-        NewArray => {
-            frame.new_array(a, b, c, aux)?;
-            true
-        }
-        Neg => frame.negate(a, b)?,
-        Len => frame.length(a, b)?,
-        Concat => frame.concatenate(a, b, c)?,
-        GetIndex => frame.get_index(a, b, c)?,
-        SetIndex => frame.set_index(a, b, c)?,
-        GetTableKs => frame.get_table_ks(a, b, c, aux)?,
-        SetTableKs => frame.set_table_ks(a, b, c, aux)?,
-        AppendVarargs => {
-            frame.append_varargs(a, aux as usize)?;
-            true
-        }
-        AppendCall | AppendCallVarargs => {
-            frame.append_call(a, b, c, aux as usize, *opcode == AppendCallVarargs)?
-        }
-        GetGlobal => frame.get_global(a, aux)?,
-        SetGlobal => frame.set_global(a, aux)?,
-        GetImport => frame.get_import(a, aux)?,
-        Add => frame.add(a, b, c)?,
-        Sub => frame.sub(a, b, c)?,
-        Mul => frame.mul(a, b, c)?,
-        Div => frame.div(a, b, c)?,
-        FloorDiv => frame.floor_div(a, b, c)?,
-        Mod => frame.modulo(a, b, c)?,
-        Pow => frame.pow(a, b, c)?,
-        Equal => frame.equal(a, b, c)?,
-        NotEqual => frame.not_equal(a, b, c)?,
-        Less => frame.less(a, b, c)?,
-        LessEqual => frame.less_equal(a, b, c)?,
-        Greater => frame.greater(a, b, c)?,
-        GreaterEqual => frame.greater_equal(a, b, c)?,
-        Jump => return Ok(Step::Branch),
-        JumpIf | JumpIfNot => {
-            return Ok(if frame.truthy(a)? == (*opcode == JumpIf) {
-                Step::Branch
-            } else {
-                Step::Next
-            });
-        }
-        ForPrep | IpairsPrep | PairsPrep | ForLoop | IpairsLoop | PairsLoop | GenericCallPrep
-        | GenericCallLoop | GeneralizedIterPrep | GeneralizedIterLoop => {
-            let advanced = match opcode {
-                ForPrep => Some(frame.for_prep(a)?),
-                ForLoop => Some(frame.for_loop(a)?),
-                IpairsPrep => Some(frame.ipairs_prep(a)?),
-                IpairsLoop => Some(frame.ipairs_loop(a)?),
-                PairsPrep => Some(frame.pairs_prep(a)?),
-                PairsLoop => Some(frame.pairs_loop(a)?),
-                GenericCallPrep | GenericCallLoop => {
-                    frame.generic_iterator(a, b, c, aux as usize, *opcode == GenericCallLoop)?
-                }
-                GeneralizedIterPrep => frame.generalized_prep(a, b, c, aux)?,
-                GeneralizedIterLoop => frame.generalized_loop(a, b, c, aux as usize)?,
-                _ => unreachable!("only iterator instructions reach this arm"),
-            };
-            let backedge = matches!(
-                opcode,
-                ForLoop | IpairsLoop | PairsLoop | GenericCallLoop | GeneralizedIterLoop
-            );
-            return Ok(match advanced {
-                Some(advance) if advance == backedge => Step::Branch,
-                Some(_) => Step::Next,
-                None => Step::Exit(GeneratedExit::Pending { next_pc }),
-            });
-        }
-        ReturnVarargs => {
-            return Ok(Step::Exit(GeneratedExit::ReturnVarargs {
-                first: a,
-                count: b,
-            }))
-        }
-        ReturnCall | ReturnCallVarargs => {
-            let window = u16::try_from(aux).map_err(|_| frame.invalid_pc(pc))?;
-            let [args_start, args_len] = window.to_be_bytes();
-            return Ok(Step::Exit(GeneratedExit::ReturnCall {
-                next_pc,
-                first: a,
-                count: b,
-                callee: c,
-                args_start,
-                args_len,
-                append_varargs: *opcode == ReturnCallVarargs,
-            }));
-        }
-        CallVarargs => {
-            return Ok(Step::Exit(GeneratedExit::CallVarargs {
-                next_pc,
-                base: a,
-                fixed_args: b,
-                count: c,
-            }));
-        }
-        CallExpand
-        | CallExpand2
-        | CallExpand3
-        | CallExpandVarargs
-        | ReturnCallExpand
-        | ReturnCallExpand2
-        | ReturnCallExpandVarargs
-        | ReturnCallExpand2Varargs
-        | AppendCallExpand => {
-            return Ok(Step::Exit(GeneratedExit::ExpandedCall { next_pc }));
-        }
-        Return => return Ok(Step::Exit(GeneratedExit::Return { first: a, count: b })),
-        Call | FastCall => {
-            return Ok(Step::Exit(GeneratedExit::Call {
-                next_pc,
-                dst: a,
-                count: 1,
-                callee: b,
-                args_start: c,
-                args_len: aux as u8,
-            }));
-        }
-        CallMulti => {
-            return Ok(Step::Exit(GeneratedExit::Call {
-                next_pc,
-                dst: a,
-                count: c,
-                callee: a,
-                args_start: match a.checked_add(1) {
-                    Some(start) => start,
-                    None if b == 0 => 0,
-                    None => return Err(frame.invalid_pc(pc)),
-                },
-                args_len: b,
-            }));
-        }
-        _ => {
-            let builtin =
-                GeneratedBuiltin::from_opcode_tag(tag).ok_or_else(|| frame.invalid_pc(pc))?;
-            frame.library_call(builtin, a, b, c, aux)?;
-            true
-        }
-    };
-    if done {
-        Ok(Step::Next)
-    } else {
-        Ok(Step::Exit(GeneratedExit::Pending { next_pc }))
-    }
 }
 
 #[cfg(test)]

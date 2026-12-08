@@ -1526,7 +1526,7 @@
       "version": "0.0.1",
       "manifest": "crates/rustia-vm/Cargo.toml",
       "publish": false,
-      "file_count": 64,
+      "file_count": 65,
       "files": [
         ".cargo_vcs_info.json",
         "Cargo.lock",
@@ -1571,6 +1571,7 @@
         "src/vm/generated/EGM.md",
         "src/vm/generated/data.rs",
         "src/vm/generated/library.rs",
+        "src/vm/generated/runtime.rs",
         "src/vm/generated.rs",
         "src/vm/generated_tests.rs",
         "src/vm/host_functions.rs",

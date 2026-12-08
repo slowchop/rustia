@@ -12,7 +12,7 @@ enum Admission {
     TraceInput,
     BodyInstructionLimit { instructions: usize },
     TraceOpcodeUnsupported { pc: usize, opcode: Opcode },
-    TraceShapeUnsupported,
+    ExportShapeUnsupported,
 }
 
 fn admission(
@@ -36,7 +36,7 @@ fn admission(
     } else if trace.is_some_and(|trace| std::ptr::eq(trace, body)) {
         Admission::TraceInput
     } else {
-        return Admission::TraceShapeUnsupported;
+        return Admission::ExportShapeUnsupported;
     };
     if body.code.len() > MAX_TRACE_INSTRUCTIONS {
         return Admission::BodyInstructionLimit {
@@ -101,6 +101,7 @@ fn pinned_corpus_inventory() {
             };
             let trace = trace_body(&chunk, &program).ok();
             let initializer = initializer_body(&chunk, &program).is_ok();
+            let explicit_prototype = initializer;
             let scalar = crate::scalar::multiplier(&source).is_ok();
             for (index, body) in bodies(&program) {
                 counts[usize::from(index.is_some())] += 1;
@@ -114,7 +115,17 @@ fn pinned_corpus_inventory() {
                     .map(|tag| Opcode::from_tag(tag).unwrap())
                     .collect();
                 let verdict = admission(index, body, scalar, trace, initializer, frontend_only);
-                println!("body\t{mode}\t{id}\t{index:?}\t{verdict:?}\t{opcodes:?}");
+                let prototype = index.map(|_| {
+                    admission(
+                        index,
+                        body,
+                        false,
+                        explicit_prototype.then_some(body),
+                        false,
+                        frontend_only,
+                    )
+                });
+                println!("body\t{mode}\t{id}\t{index:?}\t{verdict:?}\t{opcodes:?}\tprototype={prototype:?}");
             }
         }
         assert!(counts.iter().all(|&count| count > 0), "{mode}: {counts:?}");
@@ -168,6 +179,94 @@ fn inventory_covers_admitted_and_rejected_live_module_shapes() {
     );
     assert_eq!(
         classify(b"local scale = 2; return function(base) scale += 1; return base * scale end"),
-        Admission::TraceShapeUnsupported
+        Admission::ExportShapeUnsupported
     );
+}
+
+#[test]
+fn whole_program_cranelift_execution_covers_initializer_and_nested_library_bodies() {
+    use rustia_vm::{AotExecutionMode, Profile, Vm};
+
+    const MODULE: &str = "library.luau";
+    let source = fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../demos/gameplay-aot/counter/library.luau"),
+    )
+    .unwrap();
+    let chunk = rustia_parser::parse_source_bytes(&source).unwrap();
+    let program = rustia_compiler::compile_with_options(
+        &chunk,
+        CompileOptions::default().with_source_bytes(MODULE, &source),
+    )
+    .unwrap();
+    let compiled = compile_program_bodies(program, 256 * 1024).unwrap();
+    let run = |mode| {
+        let mut vm = Vm::new(Profile::ReproducibleStandard);
+        vm.start_aot_evidence(mode);
+        let outputs = vm.run_evidence_values(&compiled).unwrap();
+        let outputs: Vec<_> = outputs
+            .into_iter()
+            .map(|value| (value.as_number(), vm.string_value_bytes(value).unwrap()))
+            .collect();
+        (
+            outputs,
+            vm.executed_instructions(),
+            vm.take_aot_evidence().unwrap(),
+        )
+    };
+    let (interpreted, reference_clock, reference) = run(AotExecutionMode::InterpreterOnly);
+    let (generated, native_clock, actual) = run(AotExecutionMode::Enabled);
+    assert_eq!(interpreted, generated);
+    assert_eq!(native_clock, reference_clock);
+    assert_eq!(generated[2].1.as_deref(), Some(&b"b\0ab\0a"[..]));
+    let bodies: Vec<_> = actual.bodies().keys().collect();
+    assert_eq!(bodies.len(), 4);
+    assert!(reference
+        .bodies()
+        .values()
+        .all(|counts| counts.generated == 0));
+    assert_eq!(
+        bodies.iter().map(|body| body.prototype).collect::<Vec<_>>(),
+        [None, Some(0), Some(1), Some(2)],
+    );
+    for body in bodies {
+        actual
+            .require_runtime_generated(MODULE, body.prototype)
+            .unwrap();
+    }
+}
+
+#[test]
+#[ignore = "runs the strict pinned Luau corpus on a native host"]
+fn strict_runtime_corpus() {
+    std::thread::Builder::new()
+        .stack_size(rustia_conformance::CONFORMANCE_STACK_SIZE)
+        .spawn(run_strict_runtime_corpus)
+        .unwrap()
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+}
+
+fn run_strict_runtime_corpus() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mode = std::env::var("RUSTIA_JIT_CORPUS_MODE").unwrap_or_else(|_| "default".into());
+    let selection = std::env::var("RUSTIA_JIT_CORPUS_CASE").ok();
+    let report = rustia_conformance::compiled_corpus::run_runtime_corpus(
+        &repo,
+        &mode,
+        selection.as_deref(),
+        |program| {
+            compile_program_bodies(program, 8 * 1024 * 1024).map_err(|error| error.to_string())
+        },
+    )
+    .unwrap();
+    for error in &report.failures {
+        eprintln!("FAIL\t{mode}\t{error}");
+    }
+    println!(
+        "{mode}: {} runtime passes, {} expected frontend rejections, {} failures",
+        report.passed,
+        report.frontend_rejections,
+        report.failures.len()
+    );
+    assert!(report.failures.is_empty());
 }
