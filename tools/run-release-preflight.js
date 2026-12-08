@@ -218,11 +218,15 @@ run("cargo", ["clippy", "--locked", "--manifest-path", gameplayManifest,
 run("cargo", ["test", "--locked", "--manifest-path", gameplayManifest, "--features", "native-dev,aot-evidence"]);
 run("cargo", ["test", "--locked", "-p", "rustia-vm", "--features", "aot-evidence,bundled-program", "--lib"]);
 run("cargo", ["test", "--locked", "-p", "rustia-build", "--features", "dev-native", "--lib"]);
-run("cargo", ["run", "--locked", "-p", "rustia-conformance", "--features", "aot-evidence", "--", "--check-aot-coverage", "."]);
+// The coverage harness uses debug assertions to select its limited-stack mode.
+run("cargo", ["run", "--locked", "-p", "rustia-conformance", "--features", "aot-evidence", "--", "--check-aot-coverage", "."],
+  { CARGO_PROFILE_DEV_OPT_LEVEL: "3" });
 run("python3", ["tools/test-compiled-corpus.py"]);
 run("cargo", ["test", "--locked", "-p", "rustia-conformance", "--features", "compiled-corpus", "--lib", "compiled_corpus"]);
-run("python3", ["tools/check-compiled-corpus.py", "--jobs", "2"]);
-run("python3", ["tools/check-compiled-corpus.py", "--profile", "release", "--jobs", "2", "--case", "upstream.luau-0-709.calls", "--case", "upstream.luau-0-709.coroutine", "--case", "upstream.luau-0-709.pcall", "--case", "upstream.luau-0-709.errors"]);
+// The standard GitHub-hosted Linux jobs have four cores.
+const compiledCorpusWorkers = process.env.GITHUB_ACTIONS === "true" ? "4" : "2";
+run("python3", ["tools/check-compiled-corpus.py", "--jobs", compiledCorpusWorkers]);
+run("python3", ["tools/check-compiled-corpus.py", "--profile", "release", "--jobs", compiledCorpusWorkers, "--case", "upstream.luau-0-709.calls", "--case", "upstream.luau-0-709.coroutine", "--case", "upstream.luau-0-709.pcall", "--case", "upstream.luau-0-709.errors"]);
 run("cargo", ["run", "--release", "--locked", "-p", "rustia-conformance", "--", ".", "upstream.luau-0-709.calls"]);
 run("cargo", ["test", "--locked", "-p", "rustia", "--features", "aot-evidence", "--lib", "aot::tests"]);
 run("cargo", ["test", "--locked", "-p", "rustia", "--features", "aot", "--doc", "AotBundle::mount"]);
