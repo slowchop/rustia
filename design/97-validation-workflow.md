@@ -76,7 +76,8 @@ The AOT coverage command optimizes its development profile and retains the
 debug-assertion-dependent limited-stack harness and exact coverage baseline.
 The compiled corpus keeps its full and optimized runs in order. The local release stage still runs all release commands
 in their original order. Each hosted stage fetches pinned lockfile dependencies,
-including those used by offline package consumers. The required status
+including those used by offline package consumers. The compiled corpus uses four
+workers on GitHub-hosted runners and two in local preflight. The required status
 `Release preflight` succeeds only when all stages succeed;
 failure, cancellation or a skipped stage cannot pass it. The gate also requires
 the headless WebKit browser job; real Safari remains release-candidate
