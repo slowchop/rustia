@@ -249,9 +249,9 @@ function checkStagedCorrectness(text) {
 
   const jobs = jobBlocks(text, label);
   const expected = [
-    "stage1-quick", "stage1-gate",
+    "stage1-quick", "stage1-audit", "stage1-gate",
     "stage2-differential", "stage2-portable", "stage2-gate",
-    "stage3-macos", "stage3-node", "stage3-webkit", "stage3-preflight", "stage3-gate",
+    "stage3-macos", "stage3-node", "stage3-webkit", "stage3-corpus-full", "stage3-corpus-optimized", "stage3-preflight", "stage3-gate",
   ];
   if (JSON.stringify([...jobs.keys()]) !== JSON.stringify(expected)) {
     reject(`${label} jobs must preserve the reviewed fail-fast order`);
@@ -261,39 +261,48 @@ function checkStagedCorrectness(text) {
   }
   requireText(jobs.get("stage3-macos"), "runs-on: macos-15", `${label} stage3-macos`);
   for (const job of [
-    "stage1-quick", "stage2-differential", "stage2-portable",
-    "stage3-macos", "stage3-node", "stage3-webkit", "stage3-preflight",
+    "stage1-quick", "stage1-audit", "stage2-differential", "stage2-portable",
+    "stage3-macos", "stage3-node", "stage3-webkit", "stage3-corpus-full", "stage3-corpus-optimized", "stage3-preflight",
   ]) {
     const block = jobs.get(job);
+    if (/^    if:/m.test(block)) reject(`${label} ${job} must inherit its prerequisite result`);
     requireText(block, "ref: ${{ inputs.checkout_sha }}", `${label} ${job}`);
     requireText(block, "persist-credentials: false", `${label} ${job}`);
     requireText(block, "name: Verify exact checkout", `${label} ${job}`);
     requireText(block, 'test "$(git rev-parse HEAD)" = "$EXPECTED_CHECKOUT_SHA"', `${label} ${job}`);
   }
   for (const [gate, needs, results] of [
-    ["stage1-gate", "needs: stage1-quick", ["QUICK_RESULT"]],
+    ["stage1-gate", "needs: [stage1-quick, stage1-audit]", ["QUICK_RESULT", "AUDIT_RESULT"]],
     ["stage2-gate", "needs: [stage2-differential, stage2-portable]", ["DIFFERENTIAL_RESULT", "PORTABLE_RESULT"]],
-    ["stage3-gate", "needs: [stage3-macos, stage3-node, stage3-webkit, stage3-preflight]", ["MACOS_RESULT", "NODE_RESULT", "WEBKIT_RESULT", "PREFLIGHT_RESULT"]],
+    ["stage3-gate", "needs: [stage3-macos, stage3-node, stage3-webkit, stage3-corpus-full, stage3-corpus-optimized, stage3-preflight]", ["MACOS_RESULT", "NODE_RESULT", "WEBKIT_RESULT", "CORPUS_FULL_RESULT", "CORPUS_OPTIMIZED_RESULT", "PREFLIGHT_RESULT"]],
   ]) {
     const block = jobs.get(gate);
     requireText(block, needs, `${label} ${gate}`);
     requireText(block, "if: always()", `${label} ${gate}`);
     for (const result of results) requireText(block, `test \"$${result}\" = success`, `${label} ${gate}`);
   }
-  const differential = jobs.get("stage2-differential");
-  requireText(differential, "needs: stage1-gate", label);
-  requireText(differential, "ref: ${{ github.sha }}\n          path: trusted\n          fetch-depth: 1\n          persist-credentials: false", label);
-  requireText(differential, "working-directory: trusted\n        run: cargo install --locked cargo-deny --version 0.18.9 --profile dev", label);
-  requireText(differential, "working-directory: trusted\n        run: bash tools/check-cargo-dependencies.sh ../candidate", label);
-  if (differential.indexOf("name: Verify exact checkout") > differential.indexOf("name: Check Cargo dependency licenses and advisories")
-      || differential.indexOf("name: Check Cargo dependency licenses and advisories") > differential.indexOf("name: Build the pinned oracle worker")) {
-    reject(`${label} must check candidate dependencies after checkout verification and before building the oracle`);
+  const audit = jobs.get("stage1-audit");
+  forbidText(audit, "    needs:", label);
+  forbidText(jobs.get("stage1-quick"), "    needs:", label);
+  requireText(jobs.get("stage1-gate"), "AUDIT_RESULT: ${{ needs.stage1-audit.result }}", label);
+  requireText(jobs.get("stage3-gate"), "CORPUS_FULL_RESULT: ${{ needs.stage3-corpus-full.result }}", label);
+  requireText(jobs.get("stage3-gate"), "CORPUS_OPTIMIZED_RESULT: ${{ needs.stage3-corpus-optimized.result }}", label);
+  requireText(jobs.get("stage2-differential"), "needs: stage1-gate", label);
+  requireText(audit, "ref: ${{ github.sha }}\n          path: trusted\n          fetch-depth: 1\n          persist-credentials: false", label);
+  requireText(audit, "working-directory: trusted\n        run: cargo install --locked cargo-deny --version 0.18.9 --profile dev", label);
+  requireText(audit, "working-directory: trusted\n        run: bash tools/check-cargo-dependencies.sh ../candidate", label);
+  if (audit.indexOf("name: Verify exact checkout") > audit.indexOf("name: Check Cargo dependency licenses and advisories")) {
+    reject(`${label} must verify the exact checkout before scanning candidate dependencies`);
   }
+  requireText(jobs.get("stage2-portable"), "max-parallel: 4", label);
   requireText(jobs.get("stage2-portable"), "needs: stage1-gate", label);
   requireText(jobs.get("stage3-macos"), "needs: stage2-gate", label);
   requireText(jobs.get("stage3-node"), "needs: stage2-gate", label);
   requireText(jobs.get("stage3-webkit"), "needs: stage2-gate", label);
   requireText(jobs.get("stage3-preflight"), "needs: stage2-gate", label);
+  for (const job of ["stage3-corpus-full", "stage3-corpus-optimized"]) {
+    requireText(jobs.get(job), "needs: stage2-gate", label);
+  }
   requireText(jobs.get("stage1-quick"), "--stage quick", label);
   requireText(jobs.get("stage3-preflight"), `    name: stage3-preflight (\${{ matrix.stage }})`, label);
   requireText(jobs.get("stage3-preflight"), `      matrix:
@@ -305,7 +314,8 @@ function checkStagedCorrectness(text) {
     steps:`, label);
   for (const [job, stage, followingStep] of [
     ["stage3-node", "aot-coverage", "Install matching wasm-bindgen test runner"],
-    ["stage3-webkit", "compiled-corpus", "Install pinned browser tools"],
+    ["stage3-corpus-full", "compiled-corpus-full"],
+    ["stage3-corpus-optimized", "compiled-corpus-optimized"],
     ["stage3-preflight", '"${{ matrix.partition }}"', "Run Linux workspace-only contracts"],
   ]) {
     const block = jobs.get(job);
@@ -316,13 +326,17 @@ function checkStagedCorrectness(text) {
     requireText(block, `          ref: \${{ inputs.checkout_sha }}
           path: candidate`, label);
     const invoke = `run: node ../trusted/tools/run-release-preflight.js --stage ${stage}`;
-    const next = `name: ${followingStep}`;
     requireText(block, `          RUSTIA_PREFLIGHT_ROOT: \${{ github.workspace }}/candidate
         ${invoke}`, label);
-    requireText(block, next, label);
-    if (block.indexOf("name: Verify exact checkout") > block.indexOf(invoke)
-        || block.indexOf(invoke) > block.indexOf(next)) {
-      reject(`${label} ${job} must run the protected partition after checkout verification and before ${followingStep}`);
+    if (block.indexOf("name: Verify exact checkout") > block.indexOf(invoke)) {
+      reject(`${label} ${job} must verify the exact checkout before the protected partition`);
+    }
+    if (followingStep) {
+      const next = `name: ${followingStep}`;
+      requireText(block, next, label);
+      if (block.indexOf(invoke) > block.indexOf(next)) {
+        reject(`${label} ${job} must run the protected partition before ${followingStep}`);
+      }
     }
   }
   requireText(jobs.get("stage2-differential"), "generated_differential_smoke", label);
@@ -954,16 +968,19 @@ function bulkSelfTest(root) {
     ["staged workflow trigger drift", staged.replace("  workflow_call:", "  workflow_dispatch:\n  workflow_call:")],
     ["staged workflow write permission", staged.replace("contents: read", "contents: write")],
     ["staged workflow self-hosted runner", staged.replace("runs-on: ubuntu-24.04", "runs-on: self-hosted")],
-    ["staged workflow missing first gate", staged.replace("needs: stage1-quick", "needs: []")],
+    ["staged workflow missing first gate", staged.replace("needs: [stage1-quick, stage1-audit]", "needs: stage1-quick")],
     ["staged workflow bypasses first gate", staged.replace("needs: stage1-gate", "needs: stage1-quick")],
     ["staged workflow bypasses second gate", staged.replace("needs: stage2-gate", "needs: stage1-gate")],
+    ["staged workflow ignores failed prerequisites", staged.replace("needs: stage1-gate", "needs: stage1-gate\n    if: always()")],
     ["staged workflow loses exact checkout", staged.replace("name: Verify exact checkout", "name: Trust checkout")],
     ["staged workflow uses candidate dependency policy", staged.replace("working-directory: trusted\n        run: bash tools/check-cargo-dependencies.sh", "working-directory: candidate\n        run: bash tools/check-cargo-dependencies.sh")],
     ["staged workflow drops dependency scan", staged.replace("bash tools/check-cargo-dependencies.sh ../candidate", "true")],
     ["staged workflow drops differential smoke", staged.replace("generated_differential_smoke", "missing_differential_smoke")],
     ["staged workflow changes WebKit image", staged.replace(/image: mcr\.microsoft\.com\/playwright:[^\n]+/, "image: mcr.microsoft.com/playwright:latest")],
     ["staged workflow drops AOT coverage", staged.replace("--stage aot-coverage", "--stage quick")],
-    ["staged workflow uses candidate corpus policy", staged.replace("run: node ../trusted/tools/run-release-preflight.js --stage compiled-corpus", "run: node tools/run-release-preflight.js --stage compiled-corpus")],
+    ["staged workflow uses candidate corpus policy", staged.replace("run: node ../trusted/tools/run-release-preflight.js --stage compiled-corpus-full", "run: node tools/run-release-preflight.js --stage compiled-corpus-full")],
+    ["staged workflow omits optimized corpus result", staged.replace(' && test "$CORPUS_OPTIMIZED_RESULT" = success', "")],
+    ["staged workflow changes portable concurrency", staged.replace("max-parallel: 4", "max-parallel: 2")],
     ["staged workflow renames the release job", staged.replace("- stage: release", "- stage: release-checks")],
     ["staged workflow drops WebKit", staged.replace("run-browser-correctness.sh webkit 1.64.1", "true")],
     ["staged workflow enables cache", staged.replace("cache: false", "cache: true")],
