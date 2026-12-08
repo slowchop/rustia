@@ -45,7 +45,8 @@ use crate::byte_string::{
 use crate::bytecode::InstructionSource;
 use crate::bytecode::{
     Constant, Function, Instruction, Opcode, Program, RuntimeType, UpvalueDescriptor,
-    ASSERT_MESSAGE_MISSING_ARGUMENT, ASSERT_MESSAGE_NONE, ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS,
+    ASSERT_MESSAGE_MISSING_ARGUMENT, ASSERT_MESSAGE_NONE, GENERALIZED_ITERATOR_HAS_TRIPLE,
+    ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS,
 };
 use crate::error::{Error, ErrorKind, ErrorLocation, Result};
 use crate::extension::{
@@ -19424,65 +19425,71 @@ impl Vm {
         let window = GeneralizedIteratorRegisters::new(instruction.a, instruction.c)?;
         window.validate(registers.len())?;
 
-        let subject = get_register(registers, window.mode)?;
-        match subject.kind() {
-            ValueKind::Table | ValueKind::Userdata => {
-                if let Some(method) = self.metamethod_for_value(subject, "__iter")? {
-                    let results =
-                        match self.implicit_call(program, method, &[subject], depth, fuel)? {
-                            ImplicitStep::Ready(results) => results,
-                            ImplicitStep::Call(request) => return Ok(ImplicitStep::Call(request)),
-                        };
-                    return self
-                        .generalized_iterator_after_method(
-                            program,
-                            registers,
-                            register_cells,
-                            instruction,
-                            results,
-                            depth,
-                            fuel,
-                        )
-                        .map(ImplicitStep::Ready);
-                }
-                if subject.kind() == ValueKind::Table {
-                    set_register(
+        let triple = instruction.b & GENERALIZED_ITERATOR_HAS_TRIPLE != 0;
+        let subject = get_register(
+            registers,
+            if triple {
+                window.call.iterator
+            } else {
+                window.mode
+            },
+        )?;
+        if matches!(subject.kind(), ValueKind::Table | ValueKind::Userdata) {
+            if let Some(method) = self.metamethod_for_value(subject, "__iter")? {
+                let results = match self.implicit_call(program, method, &[subject], depth, fuel)? {
+                    ImplicitStep::Ready(results) => results,
+                    ImplicitStep::Call(request) => return Ok(ImplicitStep::Call(request)),
+                };
+                return self
+                    .generalized_iterator_after_method(
+                        program,
                         registers,
-                        window.mode,
-                        Value::number(GENERALIZED_ITERATOR_MODE_TABLE),
-                    )?;
-                    set_register(registers, window.call.state, subject)?;
-                    set_register(registers, window.call.control, Value::nil())?;
-                    return self
-                        .table_iterator_step(registers, register_cells, window.call)
-                        .map(CallIteratorStep::Complete)
-                        .map(ImplicitStep::Ready);
-                }
-                Err(iteration_error(subject))
+                        register_cells,
+                        instruction,
+                        results,
+                        depth,
+                        fuel,
+                    )
+                    .map(ImplicitStep::Ready);
             }
-            ValueKind::Function => {
-                set_register(
-                    registers,
-                    window.mode,
-                    Value::number(GENERALIZED_ITERATOR_MODE_CALL),
-                )?;
-                set_register(registers, window.call.iterator, subject)?;
-                set_register(registers, window.call.state, Value::nil())?;
-                set_register(registers, window.call.control, Value::nil())?;
-                self.call_iterator_step(CallIteratorStepContext {
-                    program,
-                    registers,
-                    register_cells,
-                    window: window.call,
-                    depth,
-                    fuel,
-                    invalid_callee: InvalidIteratorCallee::Call,
-                    sync_caller_cells: instruction.b != ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS,
-                })
-                .map(ImplicitStep::Ready)
-            }
-            _ => Err(iteration_error(subject)),
         }
+        if !self.iterator_is_callable(subject)? {
+            if subject.kind() != ValueKind::Table {
+                return Err(iteration_error(subject));
+            }
+            set_register(
+                registers,
+                window.mode,
+                Value::number(GENERALIZED_ITERATOR_MODE_TABLE),
+            )?;
+            set_register(registers, window.call.state, subject)?;
+            set_register(registers, window.call.control, Value::nil())?;
+            return self
+                .table_iterator_step(registers, register_cells, window.call)
+                .map(CallIteratorStep::Complete)
+                .map(ImplicitStep::Ready);
+        }
+        set_register(
+            registers,
+            window.mode,
+            Value::number(GENERALIZED_ITERATOR_MODE_CALL),
+        )?;
+        if !triple {
+            set_register(registers, window.call.iterator, subject)?;
+            set_register(registers, window.call.state, Value::nil())?;
+            set_register(registers, window.call.control, Value::nil())?;
+        }
+        self.call_iterator_step(CallIteratorStepContext {
+            program,
+            registers,
+            register_cells,
+            window: window.call,
+            depth,
+            fuel,
+            invalid_callee: InvalidIteratorCallee::Call,
+            sync_caller_cells: instruction.b & ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS == 0,
+        })
+        .map(ImplicitStep::Ready)
     }
 
     fn generalized_iterator_after_method(
@@ -19496,7 +19503,7 @@ impl Vm {
         fuel: &mut Execution<'_>,
     ) -> Result<CallIteratorStep> {
         let window = GeneralizedIteratorRegisters::new(instruction.a, instruction.c)?;
-        if instruction.b != ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS {
+        if instruction.b & ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS == 0 {
             self.sync_register_cells(registers, register_cells)?;
         }
         self.prepare_call_iterator_from_results(registers, window.call, results)?;
@@ -19508,7 +19515,7 @@ impl Vm {
             depth,
             fuel,
             invalid_callee: InvalidIteratorCallee::Call,
-            sync_caller_cells: instruction.b != ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS,
+            sync_caller_cells: instruction.b & ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS == 0,
         })
     }
 

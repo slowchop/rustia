@@ -7,7 +7,7 @@ use rustia_parser::{
 use rustia_vm::bytecode::{
     CallDescriptor, CallDescriptorCall, Constant, Function, Instruction, InstructionSource, Opcode,
     Program, RuntimeType, UpvalueDescriptor, ASSERT_MESSAGE_MISSING_ARGUMENT, ASSERT_MESSAGE_NONE,
-    ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS,
+    GENERALIZED_ITERATOR_HAS_TRIPLE, ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS,
 };
 use rustia_vm::number::{binary, NumericOp};
 use std::collections::{BTreeMap, BTreeSet};
@@ -2582,9 +2582,7 @@ impl Compiler {
         }
         let Some((iterator, table_expr)) = self.generic_array_iterator(iter) else {
             if let [expr] = iter {
-                if !self.expr_can_expand(expr) {
-                    return self.compile_generalized_iterator_for(variables, expr, body, span);
-                }
+                return self.compile_generalized_iterator_for(variables, expr, body, span);
             }
             return self.compile_generic_call_for(variables, iter, body, span);
         };
@@ -2769,7 +2767,14 @@ impl Compiler {
         let iterator_register = self.alloc_register_window_at(window_len, span)?;
         let first_visible = checked_register_offset(iterator_register, 4, span)?;
 
-        self.compile_expr_to(expr, iterator_register)?;
+        let input_mode = if self.expr_can_expand(expr) {
+            let first_result = checked_register_offset(iterator_register, 1, span)?;
+            self.compile_generic_iterator_values(std::slice::from_ref(expr), first_result, span)?;
+            GENERALIZED_ITERATOR_HAS_TRIPLE
+        } else {
+            self.compile_expr_to(expr, iterator_register)?;
+            0
+        };
         for variable in variables {
             self.fastcall_candidate_names.remove(&variable.name);
         }
@@ -2791,7 +2796,7 @@ impl Compiler {
             Instruction::with_aux(
                 Opcode::GeneralizedIterPrep,
                 iterator_register,
-                caller_cell_mode,
+                caller_cell_mode | input_mode,
                 visible_count,
                 0,
             ),

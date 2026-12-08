@@ -30,13 +30,13 @@
       "all": { "static_instructions": 55, "register_slots": 21, "dynamic_instructions": 243, "dynamic_move_clear": 67 }
     },
     "09_generic_iteration": {
-      "baseline": { "static_instructions": 184, "register_slots": 37, "dynamic_instructions": 9506, "dynamic_move_clear": 4506 },
-      "fold_constant_branches": { "static_instructions": 184, "register_slots": 37, "dynamic_instructions": 9506, "dynamic_move_clear": 4506 },
-      "commit_late_compound_locals": { "static_instructions": 181, "register_slots": 37, "dynamic_instructions": 8738, "dynamic_move_clear": 3738 },
-      "remove_dead_register_tails": { "static_instructions": 184, "register_slots": 37, "dynamic_instructions": 9506, "dynamic_move_clear": 4506 },
-      "elide_dead_cleanup_clears": { "static_instructions": 124, "register_slots": 37, "dynamic_instructions": 7156, "dynamic_move_clear": 2156 },
-      "tighten_local_slots": { "static_instructions": 184, "register_slots": 37, "dynamic_instructions": 9506, "dynamic_move_clear": 4506 },
-      "all": { "static_instructions": 122, "register_slots": 37, "dynamic_instructions": 6644, "dynamic_move_clear": 1644 }
+      "baseline": { "static_instructions": 186, "register_slots": 37, "dynamic_instructions": 9522, "dynamic_move_clear": 4522 },
+      "fold_constant_branches": { "static_instructions": 186, "register_slots": 37, "dynamic_instructions": 9522, "dynamic_move_clear": 4522 },
+      "commit_late_compound_locals": { "static_instructions": 177, "register_slots": 37, "dynamic_instructions": 7866, "dynamic_move_clear": 2866 },
+      "remove_dead_register_tails": { "static_instructions": 186, "register_slots": 37, "dynamic_instructions": 9522, "dynamic_move_clear": 4522 },
+      "elide_dead_cleanup_clears": { "static_instructions": 124, "register_slots": 37, "dynamic_instructions": 6876, "dynamic_move_clear": 1876 },
+      "tighten_local_slots": { "static_instructions": 186, "register_slots": 37, "dynamic_instructions": 9522, "dynamic_move_clear": 4522 },
+      "all": { "static_instructions": 118, "register_slots": 37, "dynamic_instructions": 5772, "dynamic_move_clear": 772 }
     },
     "10_stdlib_math_table": {
       "baseline": { "static_instructions": 110, "register_slots": 20, "dynamic_instructions": 451, "dynamic_move_clear": 257 },

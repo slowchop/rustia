@@ -450,6 +450,10 @@ impl Opcode {
 /// synchronizes its register cells after a guest iterator call.
 pub const ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS: u8 = 1;
 
+/// GeneralizedIterPrep reads the adjusted iterator/state/control at A+1..=A+3.
+/// Without this flag its input is a single value at A, with nil state and control.
+pub const GENERALIZED_ITERATOR_HAS_TRIPLE: u8 = 2;
+
 pub const ASSERT_MESSAGE_NONE: i32 = -1;
 pub const ASSERT_MESSAGE_MISSING_ARGUMENT: i32 = -2;
 
