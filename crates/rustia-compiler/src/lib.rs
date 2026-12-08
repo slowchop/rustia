@@ -7,7 +7,7 @@ use rustia_parser::{
 use rustia_vm::bytecode::{
     CallDescriptor, CallDescriptorCall, Constant, Function, Instruction, InstructionSource, Opcode,
     Program, RuntimeType, UpvalueDescriptor, ASSERT_MESSAGE_MISSING_ARGUMENT, ASSERT_MESSAGE_NONE,
-    ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS,
+    GENERALIZED_ITERATOR_HAS_TRIPLE, ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS,
 };
 use rustia_vm::number::{binary, NumericOp};
 use std::collections::{BTreeMap, BTreeSet};
@@ -2705,15 +2705,24 @@ impl Compiler {
         } else {
             0
         };
+        // A single expanding expression can return a table or an iterator triple.
+        // Both cases fit the ordinary iterator/state/control register window.
+        let (prep, step, flags) = if iter.len() == 1 {
+            (
+                Opcode::GeneralizedIterPrep,
+                Opcode::GeneralizedIterLoop,
+                caller_cell_mode | GENERALIZED_ITERATOR_HAS_TRIPLE,
+            )
+        } else {
+            (
+                Opcode::GenericCallPrep,
+                Opcode::GenericCallLoop,
+                caller_cell_mode,
+            )
+        };
         let prep_jump = self.code.len();
         self.emit_source_mapped_instruction(
-            Instruction::with_aux(
-                Opcode::GenericCallPrep,
-                iterator_register,
-                caller_cell_mode,
-                visible_count,
-                0,
-            ),
+            Instruction::with_aux(prep, iterator_register, flags, visible_count, 0),
             call_site_span(last_iter),
         );
         let body_start = self.code.len();
@@ -2726,13 +2735,7 @@ impl Compiler {
         self.patch_loop_continues_to(continue_target, span)?;
         let body_start = self.jump_target(body_start, span)?;
         self.emit_source_mapped_instruction(
-            Instruction::with_aux(
-                Opcode::GenericCallLoop,
-                iterator_register,
-                caller_cell_mode,
-                visible_count,
-                body_start,
-            ),
+            Instruction::with_aux(step, iterator_register, flags, visible_count, body_start),
             span,
         );
 
