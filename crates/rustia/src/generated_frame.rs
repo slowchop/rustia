@@ -223,6 +223,20 @@ macro_rules! frame_operations {
     )*};
 }
 
+/// An opaque instruction with predecoded operands for the runtime compiler.
+#[doc(hidden)]
+pub struct GeneratedInstruction(rustia_vm::Instruction);
+
+impl GeneratedInstruction {
+    /// Decode operands in the runtime compiler's packed instruction format.
+    pub fn decode(encoded: u64) -> Option<Self> {
+        let [tag, a, b, c, x, y, z, w] = encoded.to_le_bytes();
+        let opcode = rustia_vm::Opcode::from_tag(tag)?;
+        let aux = i32::from_le_bytes([x, y, z, w]);
+        Some(Self(rustia_vm::Instruction::with_aux(opcode, a, b, c, aux)))
+    }
+}
+
 impl GeneratedFrame<'_, '_, '_> {
     frame_operations! {
         checkpoint(pc: usize) -> ();
@@ -267,9 +281,24 @@ impl GeneratedFrame<'_, '_, '_> {
         pc: usize,
         encoded: u64,
     ) -> GeneratedResult<RuntimeStep> {
+        Self::runtime_step(self.0.execute_runtime_instruction(pc, encoded))
+    }
+
+    /// Execute a predecoded instruction selected by the portable backend.
+    #[doc(hidden)]
+    pub fn execute_lowered_instruction(
+        &mut self,
+        pc: usize,
+        instruction: &GeneratedInstruction,
+    ) -> GeneratedResult<RuntimeStep> {
+        Self::runtime_step(self.0.execute_lowered_instruction(pc, instruction.0))
+    }
+
+    fn runtime_step(
+        result: rustia_vm::Result<rustia_vm::vm::generated::RuntimeStep>,
+    ) -> GeneratedResult<RuntimeStep> {
         use rustia_vm::vm::generated::RuntimeStep as Step;
-        self.0
-            .execute_runtime_instruction(pc, encoded)
+        result
             .map(|step| match step {
                 Step::Next => RuntimeStep::Next,
                 Step::Branch => RuntimeStep::Branch,
