@@ -67,8 +67,12 @@ const hostedStages = ["quick", "workspace", "release-checks", "aot-coverage", "c
 assert(workflow.includes(`stage: [${hostedStages.join(", ")}]`));
 assert(plan.every(entry => hostedStages.includes(entry.hostedStage)));
 assert(plan.every(entry => entry.stage === "release" || entry.stage === entry.hostedStage));
-assert.deepEqual(plan.filter(entry => entry.hostedStage === "aot-coverage").map(entry => entry.args),
+const coverageEntries = plan.filter(entry => entry.hostedStage === "aot-coverage");
+assert.deepEqual(coverageEntries.map(entry => entry.args),
   [["run", "--locked", "-p", "rustia-conformance", "--features", "aot-evidence", "--", "--check-aot-coverage", "."]]);
+assert.deepEqual(coverageEntries[0].extraEnv, { CARGO_PROFILE_DEV_OPT_LEVEL: "3" });
+assert.deepEqual(plan.filter(entry => Object.hasOwn(entry.extraEnv, "CARGO_PROFILE_DEV_OPT_LEVEL")),
+  coverageEntries);
 assert.deepEqual(plan.filter(entry => entry.hostedStage === "compiled-corpus").map(entry => entry.args),
   [
     ["test", "--locked", "-p", "rustia-conformance", "--features", "compiled-corpus", "--lib", "compiled_corpus"],
