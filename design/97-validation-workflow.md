@@ -71,6 +71,8 @@ Hosted CI runs the general release checks, AOT coverage, and compiled corpus
 on separate standard runners. Bulk uses its existing Linux Node job for AOT
 coverage and its WebKit job for both compiled corpus runs. The expected Bulk
 job names remain stable, and the same stage gate requires all their results.
+The AOT coverage command optimizes its development profile and retains the
+debug-assertion-dependent limited-stack harness and exact coverage baseline.
 The compiled corpus keeps its full and optimized runs in order. The local release stage still runs all release commands
 in their original order. Each hosted stage fetches pinned lockfile dependencies,
 including those used by offline package consumers. The required status
