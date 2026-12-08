@@ -10,6 +10,7 @@ enum Admission {
     InitializerInput,
     ScalarInput,
     TraceInput,
+    BodyInstructionLimit { instructions: usize },
     TraceOpcodeUnsupported { pc: usize, opcode: Opcode },
     TraceShapeUnsupported,
 }
@@ -37,6 +38,11 @@ fn admission(
     } else {
         return Admission::TraceShapeUnsupported;
     };
+    if body.code.len() > MAX_TRACE_INSTRUCTIONS {
+        return Admission::BodyInstructionLimit {
+            instructions: body.code.len(),
+        };
+    }
     for (pc, instruction) in body.code.iter().copied().enumerate() {
         if encode(instruction).is_err() {
             return Admission::TraceOpcodeUnsupported {
@@ -138,13 +144,24 @@ fn inventory_covers_admitted_and_rejected_live_module_shapes() {
         classify(b"return function(id) apply_damage(id, 20) end"),
         Admission::TraceInput
     );
-    assert!(matches!(
-        classify(b"return function(base) return #base end"),
+    let chunk = rustia_parser::parse_source("return function() return 1 end").unwrap();
+    let mut program = rustia_compiler::compile(&chunk).unwrap();
+    program.functions[0].code[0] = Instruction::with_aux(Opcode::LoadConstWide, 0, 0, 0, -1);
+    let body = &program.functions[0];
+    assert_eq!(
+        admission(
+            Some(0),
+            body,
+            false,
+            trace_body(&chunk, &program).ok(),
+            false,
+            false
+        ),
         Admission::TraceOpcodeUnsupported {
-            opcode: Opcode::Len,
-            ..
+            pc: 0,
+            opcode: Opcode::LoadConstWide
         }
-    ));
+    );
     assert_eq!(
         classify(b"local scale = 2; return function(base) return base * scale end"),
         Admission::TraceInput
