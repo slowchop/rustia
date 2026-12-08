@@ -10395,10 +10395,7 @@ impl Vm {
         depth: usize,
         fuel: &mut Execution<'_>,
     ) -> Result<Vec<Value>> {
-        self.non_yieldable_depth = self.non_yieldable_depth.saturating_add(1);
-        let result = self.with_native_call(|vm| vm.call_value(program, callee, args, depth, fuel));
-        self.non_yieldable_depth = self.non_yieldable_depth.saturating_sub(1);
-        result
+        self.with_non_yieldable_native_call(|vm| vm.call_value(program, callee, args, depth, fuel))
     }
 
     fn call_value_with_traceback_snapshot(
@@ -19605,42 +19602,46 @@ impl Vm {
         )? {
             return Ok(CallIteratorStep::Complete(advanced));
         }
-        let flow = if let Some((handle, kind)) = function {
-            self.check_recursion_depth(depth)?;
-            // Builtin rejection does not execute guests or mutate the heap.
-            // Reuse its resolution, but keep ordinary non-iterator calls on
-            // their existing entry path. Both routes use the same executors.
-            if let Some(results) = self.try_leaf_bytecode_handle(kind, handle, depth, fuel)? {
-                VmFlow::Return(results)
+        // Luau's FORGLOOP calls the iterator through luaD_call. A
+        // deferred target retains this boundary in its IteratorStep caller.
+        let flow = self.with_non_yieldable_native_call(|vm| {
+            if let Some((handle, kind)) = function {
+                vm.check_recursion_depth(depth)?;
+                // Builtin rejection does not execute guests or mutate the heap.
+                // Reuse its resolution, but keep ordinary non-iterator calls on
+                // their existing entry path. Both routes use the same executors.
+                if let Some(results) = vm.try_leaf_bytecode_handle(kind, handle, depth, fuel)? {
+                    Ok(VmFlow::Return(results))
+                } else {
+                    let (kind, bytecode_data) =
+                        vm.heap.function_dispatch_data(handle).ok_or_else(|| {
+                            Error::new(ErrorKind::InvalidProgram {
+                                reason: "function handle is missing",
+                            })
+                        })?;
+                    vm.call_function_kind_with_site_resumable(
+                        program,
+                        iterator,
+                        handle,
+                        kind,
+                        bytecode_data,
+                        &[state, control],
+                        depth,
+                        vm.iterator_call_site(program),
+                        fuel,
+                    )
+                }
             } else {
-                let (kind, bytecode_data) =
-                    self.heap.function_dispatch_data(handle).ok_or_else(|| {
-                        Error::new(ErrorKind::InvalidProgram {
-                            reason: "function handle is missing",
-                        })
-                    })?;
-                self.call_function_kind_with_site_resumable(
+                vm.call_value_with_site_resumable(
                     program,
                     iterator,
-                    handle,
-                    kind,
-                    bytecode_data,
                     &[state, control],
                     depth,
-                    self.iterator_call_site(program),
+                    vm.iterator_call_site(program),
                     fuel,
-                )?
+                )
             }
-        } else {
-            self.call_value_with_site_resumable(
-                program,
-                iterator,
-                &[state, control],
-                depth,
-                self.iterator_call_site(program),
-                fuel,
-            )?
-        };
+        })?;
         let results = match flow {
             VmFlow::Call(request) => return Ok(CallIteratorStep::Call(request)),
             VmFlow::Return(results) => results,

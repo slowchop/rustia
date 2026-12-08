@@ -9092,7 +9092,7 @@ return #results == 10000
     }
 
     #[test]
-    fn generic_iterator_calls_can_yield_and_resume() {
+    fn wrapped_iterator_yields_without_suspending_the_loop() {
         for loop_source in [
             "for key, value in iterator, nil, nil do output = output .. key .. ':' .. value .. ';' end",
             "for key, value in iterator do output = output .. key .. ':' .. value .. ';' end",
@@ -9100,15 +9100,10 @@ return #results == 10000
         ] {
             let source = format!(
                 r#"
-local step = 0
-local function iterator(_state, _control)
-    local resumed = coroutine.yield("pause")
-    step += 1
-    if step > 2 then
-        return nil
-    end
-    return step, resumed
-end
+local iterator = coroutine.wrap(function()
+    coroutine.yield(1, "a")
+    coroutine.yield(2, "b")
+end)
 local subject = setmetatable({{}}, {{
     __iter = function()
         return iterator, nil, nil
@@ -9118,17 +9113,13 @@ local subject = setmetatable({{}}, {{
 local thread = coroutine.create(function()
     local output = ""
     {loop_source}
-    return output
+    coroutine.yield(output)
+    return "done"
 end)
 
-local ok1, pause1 = coroutine.resume(thread)
-local ok2, pause2 = coroutine.resume(thread, "a")
-local ok3, pause3 = coroutine.resume(thread, "b")
-local ok4, output = coroutine.resume(thread, "done")
-return ok1 and pause1 == "pause"
-    and ok2 and pause2 == "pause"
-    and ok3 and pause3 == "pause"
-    and ok4 and output == "1:a;2:b;"
+local ok1, output = coroutine.resume(thread)
+local ok2, result = coroutine.resume(thread)
+return ok1 and output == "1:a;2:b;" and ok2 and result == "done"
 "#
             );
             let chunk = parse_source(&source).unwrap();
@@ -9147,12 +9138,14 @@ local thread = coroutine.create(function()
         coroutine.yield("pause")
         return nil
     end
-    for _ in iterator do end
-    return marker
+    local ok, message = pcall(function()
+        for _ in iterator do end
+    end)
+    assert(not ok and message == "attempt to yield across metamethod/C-call boundary")
+    coroutine.yield(marker)
 end)
-local ok1, pause = coroutine.resume(thread)
-local ok2, marker = coroutine.resume(thread)
-return ok1 and pause == "pause" and ok2 and marker == "after"
+local ok, marker = coroutine.resume(thread)
+return ok and marker == "after"
 "#,
         )
         .unwrap();

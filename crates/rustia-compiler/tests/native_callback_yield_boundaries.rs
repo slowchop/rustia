@@ -82,3 +82,74 @@ fn retained_program_native_callbacks_reject_yield_inside_protected_calls() {
         );
     }
 }
+
+#[test]
+fn generic_iterator_call_is_not_yieldable() {
+    let source = r#"
+        local boundary = "attempt to yield across metamethod/C-call boundary"
+        local function iterator()
+            assert(not coroutine.isyieldable())
+            coroutine.yield("paused")
+        end
+
+        local function expect_boundary(loop)
+            local thread = coroutine.create(loop)
+            local ok, message = coroutine.resume(thread)
+            assert(not ok and message == boundary)
+            assert(coroutine.status(thread) == "dead")
+        end
+
+        expect_boundary(function()
+            for _ in iterator do end
+        end)
+        expect_boundary(function()
+            for _ in iterator, nil, nil do end
+        end)
+
+        local callable = setmetatable({}, { __call = iterator })
+        expect_boundary(function()
+            for _ in callable, nil, nil do end
+        end)
+
+        local function protected_iterator()
+            local ok, message = pcall(coroutine.yield, "paused")
+            assert(not ok and message == boundary)
+            return nil
+        end
+
+        local loop = coroutine.create(function()
+            for _ in protected_iterator do end
+            assert(coroutine.isyieldable())
+            coroutine.yield("after loop")
+        end)
+        local loop_ok, loop_message = coroutine.resume(loop)
+        assert(loop_ok and loop_message == "after loop")
+
+        local direct = coroutine.create(function()
+            assert(coroutine.isyieldable())
+            return coroutine.yield("direct")
+        end)
+        local direct_ok, direct_message = coroutine.resume(direct)
+        assert(direct_ok and direct_message == "direct")
+        assert(coroutine.status(direct) == "suspended")
+        return true
+    "#;
+    let program = compile(&parse_source(source).expect("parse")).expect("compile");
+
+    let mut vm = Vm::new(Profile::ReproducibleStandard);
+    assert_eq!(
+        vm.run(&program).expect("borrowed program").as_bool(),
+        Some(true)
+    );
+
+    let mut vm = Vm::new(Profile::ReproducibleStandard);
+    let globals = vm.retain_globals().expect("globals");
+    let entry = vm
+        .retain_program_entry(program, &globals)
+        .expect("retained entry");
+    let results = vm
+        .call_retained_function(entry.value(&vm).expect("entry value"), &[])
+        .expect("call");
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].as_bool(), Some(true));
+}
