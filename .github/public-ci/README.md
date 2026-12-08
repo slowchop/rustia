@@ -22,9 +22,11 @@ and verify the exact requested checkout before candidate commands. Quick runs
 the canonical early partition from protected `main`. Bulk runs
 [staged correctness](../workflows/staged-correctness.yml). Quick and the
 dependency audit run in parallel. Both must pass before the portable and
-differential checks start. The full platform, corpus and preflight suite
-follows. A failed gate skips later validation. These workflows do not activate the private
-controller or replace the existing pull-request workflows.
+differential checks start. The eight portable builds run up to four at a time.
+The full corpus, optimized corpus, and WebKit run in separate jobs alongside
+the other full checks. A failed gate skips later validation. The final Bulk
+check requires every stage to pass. Pull requests also run the source
+workflows above.
 
 The required checks use standard Ubuntu and macOS VMs. They cover the preflight
 stages and aggregate, eight target builds, native Linux and macOS, Node/V8,
