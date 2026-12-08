@@ -111,6 +111,11 @@ fn generic_iterator_call_is_not_yieldable() {
             for _ in callable, nil, nil do end
         end)
 
+        local subject = setmetatable({}, { __iter = function() return iterator end })
+        expect_boundary(function()
+            for _ in subject do end
+        end)
+
         local function protected_iterator()
             local ok, message = pcall(coroutine.yield, "paused")
             assert(not ok and message == boundary)
