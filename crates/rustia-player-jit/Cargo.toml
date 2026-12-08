@@ -10,7 +10,7 @@ categories.workspace = true
 repository.workspace = true
 homepage.workspace = true
 publish.workspace = true
-description = "Optional desktop native code generation for Rustia live edits"
+description = "Optional native and WebAssembly code generation for Rustia live edits"
 
 [target.'cfg(all(any(target_arch = "aarch64", target_arch = "x86_64"), any(target_os = "linux", target_os = "macos")))'.dependencies]
 cranelift-codegen = "=0.135.10"
@@ -22,6 +22,9 @@ rustia = { version = "0.0.1", path = "../rustia", default-features = false, feat
 rustia-compiler.workspace = true
 rustia-parser.workspace = true
 rustia-vm.workspace = true
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+rustia-parser.workspace = true
 
 [target.'cfg(all(any(target_arch = "aarch64", target_arch = "x86_64"), any(target_os = "linux", target_os = "macos")))'.dev-dependencies]
 rustia-vm = { workspace = true, features = ["aot-evidence"] }

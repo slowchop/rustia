@@ -1,50 +1,10 @@
 //! Admission and lowering for a scalar arithmetic leaf.
 use crate::native::{compile_scalar, CodeBudget};
 use crate::{CompileError, NativeScalar};
-use rustia_parser::{parse_source_bytes, BinaryOp, Expr, Stmt};
 use std::sync::Arc;
 
-fn returned(statements: &[Stmt]) -> Result<&Expr, CompileError> {
-    match statements {
-        [Stmt::Return {
-            value: Some(value),
-            extra_values,
-            ..
-        }] if extra_values.is_empty() => Ok(value),
-        _ => Err(CompileError::Unsupported),
-    }
-}
-
 pub(crate) fn multiplier(source: &[u8]) -> Result<f64, CompileError> {
-    let chunk = parse_source_bytes(source).map_err(|_| CompileError::Unsupported)?;
-    let Expr::Function {
-        params,
-        body,
-        attributes,
-        is_vararg: false,
-        ..
-    } = returned(&chunk.statements)?
-    else {
-        return Err(CompileError::Unsupported);
-    };
-    let [arg] = params.as_ref() else {
-        return Err(CompileError::Unsupported);
-    };
-    let Expr::Binary {
-        op: BinaryOp::Mul,
-        lhs,
-        rhs,
-        ..
-    } = returned(body)?
-    else {
-        return Err(CompileError::Unsupported);
-    };
-    match (&**lhs, &**rhs) {
-        (Expr::Name(name, _), Expr::Number(n, _)) if name == &arg.name && attributes.is_empty() => {
-            Ok(*n)
-        }
-        _ => Err(CompileError::Unsupported),
-    }
+    crate::scalar_shape::multiplier(source).ok_or(CompileError::Unsupported)
 }
 
 /// Compile the supported scalar form from the exact published source bytes.
@@ -62,6 +22,7 @@ pub(crate) fn compile_with_budget(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustia_parser::parse_source_bytes;
     use rustia_vm::{vm::AotCallback, Profile, Value, Vm, VmSettings};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
