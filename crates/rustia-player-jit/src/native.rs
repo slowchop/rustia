@@ -16,8 +16,6 @@ use std::{
 pub enum CompileError {
     /// Execute this source through the interpreter.
     Unsupported,
-    /// The lowered body exceeded the per-body instruction limit.
-    BodyInstructionLimit { instructions: usize, limit: usize },
     /// No lowering is available for this instruction and operand form.
     UnsupportedInstruction {
         pc: usize,
@@ -31,15 +29,6 @@ impl fmt::Display for CompileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unsupported => f.write_str("source is outside the desktop compiler subset"),
-            Self::BodyInstructionLimit {
-                instructions,
-                limit,
-            } => {
-                write!(
-                    f,
-                    "body has {instructions} bytecode instructions, limit is {limit}"
-                )
-            }
             Self::UnsupportedInstruction { pc, opcode } => {
                 write!(f, "unsupported bytecode instruction {opcode:?} at PC {pc}")
             }

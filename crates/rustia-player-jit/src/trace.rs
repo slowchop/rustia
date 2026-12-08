@@ -14,14 +14,14 @@ use rustia_parser::Chunk;
 #[cfg(test)]
 use rustia_vm::vm::generated::RuntimeStep as EngineStep;
 use rustia_vm::{Function, Instruction, Opcode, Program};
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
-const MAX_TRACE_INSTRUCTIONS: usize = 512;
+const SEGMENT_INSTRUCTIONS: usize = 512;
 
 /// Native code selected for one edited module's exported function.
 pub enum NativeCode {
     /// A single numeric operation with no calls into the VM.
-    Scalar(NativeScalar),
+    Scalar(Box<NativeScalar>),
     /// A function with VM-managed calls and continuation boundaries.
     Trace(NativeTrace),
     /// A module chunk to install before the first require.
@@ -31,7 +31,15 @@ pub enum NativeCode {
 }
 
 /// Owns the executable body that drives the VM frame and its call exits.
-pub struct NativeTrace(NativeContinuation);
+pub struct NativeTrace {
+    segments: Vec<NativeSegment>,
+    instructions: usize,
+}
+
+struct NativeSegment {
+    entry: NativeContinuation,
+    external_branches: BTreeMap<usize, usize>,
+}
 
 impl NativeTrace {
     /// Execute from the VM's current continuation PC. The VM dispatches calls
@@ -73,25 +81,46 @@ impl NativeTrace {
 
     fn execute_with<T, E>(
         &self,
-        pc: usize,
+        mut pc: usize,
         mut instruction: impl FnMut(usize, u64) -> Result<Step<T>, E>,
     ) -> Option<Result<T, E>> {
-        let mut exit = None;
-        self.0.call(pc, |next_pc, encoded| {
-            match instruction(next_pc as usize, encoded) {
-                Ok(Step::Next) => StepControl::Next,
-                Ok(Step::Branch) => StepControl::Branch,
-                Ok(Step::Exit(result)) => {
-                    exit = Some(Ok(result));
-                    StepControl::Stop
+        while pc < self.instructions {
+            let segment_index = pc / SEGMENT_INSTRUCTIONS;
+            let segment_start = segment_index * SEGMENT_INSTRUCTIONS;
+            let segment = &self.segments[segment_index];
+            let mut exit = None;
+            let mut transfer = None;
+            segment.entry.call(pc - segment_start, |local_pc, encoded| {
+                let global_pc = segment_start + local_pc as usize;
+                match instruction(global_pc, encoded) {
+                    Ok(Step::Next) if local_pc as usize + 1 == SEGMENT_INSTRUCTIONS => {
+                        transfer = Some(global_pc + 1);
+                        StepControl::Stop
+                    }
+                    Ok(Step::Next) => StepControl::Next,
+                    Ok(Step::Branch) => match segment.external_branches.get(&global_pc) {
+                        Some(&target) => {
+                            transfer = Some(target);
+                            StepControl::Stop
+                        }
+                        None => StepControl::Branch,
+                    },
+                    Ok(Step::Exit(result)) => {
+                        exit = Some(Ok(result));
+                        StepControl::Stop
+                    }
+                    Err(error) => {
+                        exit = Some(Err(error));
+                        StepControl::Stop
+                    }
                 }
-                Err(error) => {
-                    exit = Some(Err(error));
-                    StepControl::Stop
-                }
-            }
-        });
-        exit
+            });
+            let Some(target) = transfer else {
+                return exit;
+            };
+            pc = target;
+        }
+        None
     }
 }
 
@@ -126,7 +155,7 @@ pub(crate) fn compile_program_bodies(
 
 pub(crate) fn compile(source: &[u8], budget: Arc<CodeBudget>) -> Result<NativeCode, CompileError> {
     match compile_with_budget(source, Arc::clone(&budget)) {
-        Ok(scalar) => Ok(NativeCode::Scalar(scalar)),
+        Ok(scalar) => Ok(NativeCode::Scalar(Box::new(scalar))),
         Err(CompileError::Unsupported) => compile_trace(source, budget).map(NativeCode::Trace),
         Err(error) => Err(error),
     }
@@ -177,18 +206,42 @@ fn compile_program(source: &[u8]) -> Result<(Chunk, Program), CompileError> {
 }
 
 fn compile_body(function: &Function, budget: Arc<CodeBudget>) -> Result<NativeTrace, CompileError> {
-    if function.code.len() > MAX_TRACE_INSTRUCTIONS {
-        return Err(CompileError::BodyInstructionLimit {
-            instructions: function.code.len(),
-            limit: MAX_TRACE_INSTRUCTIONS,
-        });
+    let instructions = function.code.len();
+    if instructions == 0 {
+        return Err(CompileError::Unsupported);
     }
-    let instructions: Vec<_> = function
+    let segments = function
         .code
+        .chunks(SEGMENT_INSTRUCTIONS)
+        .enumerate()
+        .map(|(index, chunk)| {
+            compile_segment(
+                chunk,
+                index * SEGMENT_INSTRUCTIONS,
+                instructions,
+                Arc::clone(&budget),
+            )
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(NativeTrace {
+        segments,
+        instructions,
+    })
+}
+
+fn compile_segment(
+    chunk: &[Instruction],
+    start: usize,
+    body_len: usize,
+    budget: Arc<CodeBudget>,
+) -> Result<NativeSegment, CompileError> {
+    let mut external_branches = BTreeMap::new();
+    let instructions: Vec<_> = chunk
         .iter()
         .copied()
         .enumerate()
-        .map(|(pc, instruction)| {
+        .map(|(local_pc, instruction)| {
+            let pc = start + local_pc;
             let encoded =
                 encode(instruction).map_err(|_| CompileError::UnsupportedInstruction {
                     pc,
@@ -208,7 +261,16 @@ fn compile_body(function: &Function, budget: Arc<CodeBudget>) -> Result<NativeTr
                 | Opcode::GenericCallLoop
                 | Opcode::GeneralizedIterPrep
                 | Opcode::GeneralizedIterLoop => {
-                    Some(usize::try_from(instruction.aux).map_err(|_| CompileError::Unsupported)?)
+                    let target = usize::try_from(instruction.aux)
+                        .ok()
+                        .filter(|target| *target < body_len)
+                        .ok_or(CompileError::Unsupported)?;
+                    if (start..start + chunk.len()).contains(&target) {
+                        Some(target - start)
+                    } else {
+                        external_branches.insert(pc, target);
+                        None
+                    }
                 }
                 _ => None,
             };
@@ -218,7 +280,11 @@ fn compile_body(function: &Function, budget: Arc<CodeBudget>) -> Result<NativeTr
             })
         })
         .collect::<Result<_, _>>()?;
-    compile_continuation(&instructions, budget).map(NativeTrace)
+    let entry = compile_continuation(&instructions, budget)?;
+    Ok(NativeSegment {
+        entry,
+        external_branches,
+    })
 }
 
 fn trace_body<'a>(chunk: &Chunk, program: &'a Program) -> Result<&'a Function, CompileError> {
@@ -310,6 +376,39 @@ mod coverage_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn segmented_code_routes_edges_and_releases_partial_reservations() {
+        let edge = SEGMENT_INSTRUCTIONS;
+        let mut code = vec![Instruction::new(Opcode::Move, 0, 0, 0); edge + 2];
+        code[0] = Instruction::with_aux(Opcode::Jump, 0, 0, 0, (edge + 1) as i32);
+        code[edge + 1] = Instruction::with_aux(Opcode::Jump, 0, 0, 0, (edge - 1) as i32);
+        code[edge] = Instruction::new(Opcode::Return, 0, 0, 0);
+        let function = Function::new(code, 1);
+        let budget = Arc::new(CodeBudget::new(1024 * 1024));
+        let compiled = compile_body(&function, Arc::clone(&budget)).unwrap();
+        let mut visits = Vec::new();
+        let execute = |pc, encoded: u64| -> Result<Step<usize>, ()> {
+            visits.push(pc);
+            let tag = encoded.to_le_bytes()[0];
+            Ok(match Opcode::from_tag(tag).unwrap() {
+                Opcode::Jump => Step::Branch,
+                Opcode::Return => Step::Exit(pc),
+                _ => Step::Next,
+            })
+        };
+        assert_eq!(compiled.execute_with(0, execute), Some(Ok(edge)));
+        assert_eq!(visits, [0, edge + 1, edge - 1, edge]);
+        assert!(compiled
+            .execute_with::<(), ()>(edge + 2, |_, _| { panic!("executed outside the body") })
+            .is_none());
+
+        let short = Arc::new(CodeBudget::new(budget.used() - 1));
+        assert!(compile_body(&function, Arc::clone(&short)).is_err());
+        assert_eq!(short.used(), 0);
+        drop(compiled);
+        assert_eq!(budget.used(), 0);
+    }
 
     #[test]
     fn multi_call_at_final_register_admits_only_empty_argument_windows() {
