@@ -7,3 +7,5 @@
 [library.rs](library.rs) provides statically selected standard-library operations on a generated frame.
 
 [runtime.rs](runtime.rs) executes a bytecode step selected by runtime-compiled code. It uses the same frame operations and returns the next edge, a guest transfer, or an exit.
+
+The runtime entry accepts packed native operands or a predecoded portable instruction. Both entry points checkpoint once before dispatching the shared operation.
