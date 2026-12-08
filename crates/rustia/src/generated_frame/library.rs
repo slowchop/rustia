@@ -10,20 +10,17 @@ macro_rules! builtins {
         $(
             pub const $name: Self = Self(rustia_vm::vm::generated::GeneratedBuiltin::$name);
         )+
-        const BY_OPCODE: [Option<Self>; 256] = {
-            let mut entries = [None; 256];
-            $(
-                entries[Self::$name.0.opcode_tag() as usize] = Some(Self::$name);
-            )+
-            entries
-        };
+
     };
 }
 
 impl GeneratedBuiltin {
     /// Resolve a specialized builtin from an opcode emitted by Rustia's compiler.
     pub const fn from_opcode_tag(tag: u8) -> Option<Self> {
-        Self::BY_OPCODE[tag as usize]
+        match rustia_vm::vm::generated::GeneratedBuiltin::from_opcode_tag(tag) {
+            Some(builtin) => Some(Self(builtin)),
+            None => None,
+        }
     }
 
     builtins!(

@@ -10,10 +10,77 @@ pub struct GeneratedBuiltin {
 }
 
 impl GeneratedBuiltin {
-    /// Bytecode tag for the specialized operation implemented by this entry.
+    /// Resolve a generated builtin from a pinned bytecode tag.
     #[doc(hidden)]
-    pub const fn opcode_tag(self) -> u8 {
-        self.opcode as u8
+    pub const fn from_opcode_tag(tag: u8) -> Option<Self> {
+        macro_rules! table {
+            ($($name:ident),+ $(,)?) => {{
+                let mut entries = [None; 256];
+                $(entries[GeneratedBuiltin::$name.opcode as usize] = Some(GeneratedBuiltin::$name);)+
+                entries
+            }};
+        }
+        const BY_OPCODE: [Option<GeneratedBuiltin>; 256] = table!(
+            MATH_FLOOR,
+            MATH_CEIL,
+            MATH_ROUND,
+            MATH_SIGN,
+            MATH_SQRT,
+            MATH_DEG,
+            MATH_RAD,
+            MATH_SIN,
+            MATH_COS,
+            MATH_TAN,
+            MATH_ASIN,
+            MATH_ACOS,
+            MATH_ATAN,
+            MATH_SINH,
+            MATH_COSH,
+            MATH_TANH,
+            MATH_EXP,
+            MATH_LOG10,
+            MATH_FMOD,
+            MATH_POW,
+            MATH_ATAN2,
+            MATH_MIN,
+            MATH_MAX,
+            MATH_IS_NAN,
+            MATH_IS_INF,
+            MATH_IS_FINITE,
+            MATH_CLAMP,
+            MATH_MAP,
+            MATH_LERP,
+            MATH_LOG,
+            MATH_LDEXP,
+            STRING_SUB,
+            STRING_LEN,
+            STRING_BYTE,
+            STRING_UPPER,
+            STRING_LOWER,
+            STRING_REVERSE,
+            STRING_REP,
+            STRING_FIND,
+            STRING_SPLIT,
+            CALL_EXTENSION,
+            ASSERT,
+            TO_NUMBER,
+            ABS,
+            RAW_GET,
+            RAW_SET,
+            RAW_LEN,
+            TABLE_CONCAT,
+            CONCAT_ARGS,
+            TO_STRING,
+            NEXT_KEY,
+            TYPE_OF,
+            TABLE_GET_N,
+            TABLE_MAX_N,
+            TABLE_FIND,
+            TABLE_CREATE,
+            TABLE_INSERT,
+            TABLE_REMOVE,
+        );
+        BY_OPCODE[tag as usize]
     }
 }
 

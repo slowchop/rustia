@@ -8,8 +8,6 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::thread;
 
-const RUNNER_STACK_SIZE: usize = 128 * 1024 * 1024;
-
 enum RunResult {
     Case(CaseRun),
     Pending(Vec<PendingCase>),
@@ -159,7 +157,7 @@ fn parse_command(args: &[std::ffi::OsString]) -> Option<Command> {
 fn run_with_stack(command: Command) -> Result<RunResult, Error> {
     thread::Builder::new()
         .name("rustia-conformance-runner".to_owned())
-        .stack_size(RUNNER_STACK_SIZE)
+        .stack_size(rustia_conformance::CONFORMANCE_STACK_SIZE)
         .spawn(move || match command {
             #[cfg(feature = "aot-evidence")]
             Command::Aot(repo, view) => {

@@ -54,6 +54,13 @@ pub enum GeneratedExit {
     },
 }
 
+#[doc(hidden)]
+pub enum RuntimeStep {
+    Next,
+    Branch,
+    Exit(GeneratedExit),
+}
+
 impl GeneratedExit {
     fn into_engine(self) -> rustia_vm::GeneratedExit {
         use rustia_vm::GeneratedExit as Exit;
@@ -106,6 +113,60 @@ impl GeneratedExit {
                 args_len,
             },
             Self::Pending { next_pc } => Exit::Pending { next_pc },
+        }
+    }
+
+    fn from_engine(exit: rustia_vm::GeneratedExit) -> Self {
+        use rustia_vm::GeneratedExit as Exit;
+        match exit {
+            Exit::Return { first, count } => Self::Return { first, count },
+            Exit::ReturnVarargs { first, count } => Self::ReturnVarargs { first, count },
+            Exit::ReturnCall {
+                next_pc,
+                first,
+                count,
+                callee,
+                args_start,
+                args_len,
+                append_varargs,
+            } => Self::ReturnCall {
+                next_pc,
+                first,
+                count,
+                callee,
+                args_start,
+                args_len,
+                append_varargs,
+            },
+            Exit::CallVarargs {
+                next_pc,
+                base,
+                fixed_args,
+                count,
+            } => Self::CallVarargs {
+                next_pc,
+                base,
+                fixed_args,
+                count,
+            },
+            Exit::ExpandedCall { next_pc } => Self::ExpandedCall { next_pc },
+            Exit::Halt => Self::Halt,
+            Exit::Call {
+                next_pc,
+                dst,
+                count,
+                callee,
+                args_start,
+                args_len,
+            } => Self::Call {
+                next_pc,
+                dst,
+                count,
+                callee,
+                args_start,
+                args_len,
+            },
+            Exit::Pending { next_pc } => Self::Pending { next_pc },
         }
     }
 }
@@ -198,6 +259,23 @@ impl GeneratedFrame<'_, '_, '_> {
         less_equal(dst: u8, lhs: u8, rhs: u8) -> bool;
         greater(dst: u8, lhs: u8, rhs: u8) -> bool;
         greater_equal(dst: u8, lhs: u8, rhs: u8) -> bool;
+    }
+
+    /// Execute one instruction emitted for this exact bytecode body.
+    pub fn execute_runtime_instruction(
+        &mut self,
+        pc: usize,
+        encoded: u64,
+    ) -> GeneratedResult<RuntimeStep> {
+        use rustia_vm::vm::generated::RuntimeStep as Step;
+        self.0
+            .execute_runtime_instruction(pc, encoded)
+            .map(|step| match step {
+                Step::Next => RuntimeStep::Next,
+                Step::Branch => RuntimeStep::Branch,
+                Step::Exit(exit) => RuntimeStep::Exit(GeneratedExit::from_engine(exit)),
+            })
+            .map_err(GeneratedError)
     }
 
     pub fn invalid_pc(&self, pc: usize) -> GeneratedError {
