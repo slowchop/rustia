@@ -1,5 +1,5 @@
 //! Frontend admission and control-flow lowering shared by player backends.
-use crate::CompileError;
+use crate::{CompileError, CompileTarget};
 use rustia::GeneratedBuiltin;
 use rustia_compiler::{
     compile_with_options, source_bundle::reload_initializer_shape, CompileOptions,
@@ -56,13 +56,25 @@ pub(crate) fn compile_program(source: &[u8]) -> Result<(Chunk, Program), Compile
     Ok((chunk, program))
 }
 
-pub(crate) fn trace_body<'a>(
+pub(crate) fn select_body<'a>(
     chunk: &Chunk,
     program: &'a Program,
+    target: CompileTarget,
 ) -> Result<&'a Function, CompileError> {
     if !reload_initializer_shape(chunk, program) {
         return Err(CompileError::Unsupported);
     }
+    match target {
+        CompileTarget::Export => trace_body(program),
+        CompileTarget::Initializer => Ok(&program.main),
+        CompileTarget::Prototype(index) => program
+            .functions
+            .get(index as usize)
+            .ok_or(CompileError::Unsupported),
+    }
+}
+
+fn trace_body(program: &Program) -> Result<&Function, CompileError> {
     // Live reload admits a sequence of local bindings and one final return of
     // a function literal. Read its prototype from the emitted return pair.
     let Some([closure, export]) = program

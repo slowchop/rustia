@@ -93,8 +93,8 @@ fn pinned_corpus_inventory() {
                     continue;
                 }
             };
-            let trace = trace_body(&chunk, &program).ok();
-            let initializer = initializer_body(&chunk, &program).is_ok();
+            let trace = select_body(&chunk, &program, CompileTarget::Export).ok();
+            let initializer = select_body(&chunk, &program, CompileTarget::Initializer).is_ok();
             let explicit_prototype = initializer;
             let scalar = crate::scalar::multiplier(&source).is_ok();
             for (index, body) in bodies(&program) {
@@ -137,7 +137,7 @@ fn inventory_covers_admitted_and_rejected_live_module_shapes() {
         let chunk = rustia_parser::parse_source_bytes(source).unwrap();
         let program = rustia_compiler::compile(&chunk).unwrap();
         let scalar = crate::scalar::multiplier(source).is_ok();
-        let trace = trace_body(&chunk, &program).ok();
+        let trace = select_body(&chunk, &program, CompileTarget::Export).ok();
         let body = &program.functions[0];
         admission(Some(0), body, scalar, trace, false, false)
     };
@@ -158,7 +158,7 @@ fn inventory_covers_admitted_and_rejected_live_module_shapes() {
             Some(0),
             body,
             false,
-            trace_body(&chunk, &program).ok(),
+            select_body(&chunk, &program, CompileTarget::Export).ok(),
             false,
             false
         ),
@@ -232,15 +232,28 @@ fn whole_program_cranelift_execution_covers_initializer_and_nested_library_bodie
 #[test]
 #[ignore = "runs the strict pinned Luau corpus on a native host"]
 fn strict_runtime_corpus() {
+    strict_corpus_on_conformance_stack("native", compile_program_bodies);
+}
+
+#[test]
+#[ignore = "runs the strict pinned Luau corpus through the portable executor"]
+fn strict_portable_corpus() {
+    strict_corpus_on_conformance_stack("portable", crate::portable::compile_program_bodies);
+}
+
+fn strict_corpus_on_conformance_stack(
+    backend: &'static str,
+    link: fn(Program, usize) -> Result<Program, CompileError>,
+) {
     std::thread::Builder::new()
         .stack_size(rustia_conformance::CONFORMANCE_STACK_SIZE)
-        .spawn(run_strict_runtime_corpus)
+        .spawn(move || run_strict_corpus(backend, link))
         .unwrap()
         .join()
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
 }
 
-fn run_strict_runtime_corpus() {
+fn run_strict_corpus(backend: &str, link: fn(Program, usize) -> Result<Program, CompileError>) {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mode = std::env::var("RUSTIA_JIT_CORPUS_MODE").unwrap_or_else(|_| "default".into());
     let selection = std::env::var("RUSTIA_JIT_CORPUS_CASE").ok();
@@ -248,16 +261,14 @@ fn run_strict_runtime_corpus() {
         &repo,
         &mode,
         selection.as_deref(),
-        |program| {
-            compile_program_bodies(program, 8 * 1024 * 1024).map_err(|error| error.to_string())
-        },
+        |program| link(program, 8 * 1024 * 1024).map_err(|error| error.to_string()),
     )
     .unwrap();
     for error in &report.failures {
-        eprintln!("FAIL\t{mode}\t{error}");
+        eprintln!("FAIL\t{backend}\t{mode}\t{error}");
     }
     println!(
-        "{mode}: {} runtime passes, {} expected frontend rejections, {} failures",
+        "{backend} {mode}: {} runtime passes, {} expected frontend rejections, {} failures",
         report.passed,
         report.frontend_rejections,
         report.failures.len()

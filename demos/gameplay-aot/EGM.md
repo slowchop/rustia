@@ -31,3 +31,5 @@ From this directory run `cargo test --locked --features native-dev,aot-evidence`
 The [offline match](match/EGM.md) exercises two host-selected rulesets from one bundle. The [package check](../../tools/check-gameplay-aot.js) removes the sources, runs the original and rebuilt packages, and compares the individual hits delivered to each VM’s Rust host. The [platform receipt](../../design/offline-match-2026-12-01.json) records the tested binaries and execution environments. The [physical iPad receipt](../../design/offline-match-ipados-2026-12-01.json) records the separate device builds, offline launches and connectivity checks.
 
 [The portable player test](tests/portable_player.rs) runs a live loop immediately, rejects a superseded portable result and promotes the exact new revision without replacing its VM state. It checks backend-specific entries and the same host damage listener.
+
+The portable initializer test verifies one first require, rejects a late initializer and enters two promoted prototypes sharing the loaded revision's captured value.
