@@ -61,7 +61,8 @@ They project the controller's typed inputs into stable run titles and verify the
 exact requested checkout before candidate commands. Quick runs the canonical
 early partition. Bulk calls the protected
 [staged correctness workflow](./.github/workflows/staged-correctness.yml), which
-gates cheap, portable/dependency/differential and full correctness stages in that order.
+requires Quick and the dependency audit before portable and differential checks,
+then runs the full correctness stage.
 The Bulk dependency check builds pinned `cargo-deny` in the development profile,
 reads [deny.toml](deny.toml) from protected policy and scans the exact candidate's
 Cargo workspaces.

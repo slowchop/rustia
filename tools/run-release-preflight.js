@@ -7,7 +7,8 @@ const path = require("path");
 const argv = process.argv.slice(2);
 const stages = ["quick", "workspace", "release"];
 const releasePartitions = ["release-checks", "aot-coverage", "compiled-corpus"];
-const stageArguments = [...stages, ...releasePartitions];
+const corpusPartitions = ["compiled-corpus-full", "compiled-corpus-optimized"];
+const stageArguments = [...stages, ...releasePartitions, ...corpusPartitions];
 const configuredRoot = process.env.RUSTIA_PREFLIGHT_ROOT;
 delete process.env.RUSTIA_PREFLIGHT_ROOT;
 if (configuredRoot !== undefined && (!path.isAbsolute(configuredRoot) || path.normalize(configuredRoot) !== configuredRoot)) {
@@ -294,10 +295,18 @@ const inventory = plan.map(entry => {
   return { ...entry, stage, hostedStage: hostedStage(entry, stage) };
 });
 
+function selected(entry, stage) {
+  if (corpusPartitions.includes(stage)) {
+    if (entry.hostedStage !== "compiled-corpus") return false;
+    return entry.args.includes("--profile") === (stage === "compiled-corpus-optimized");
+  }
+  return entry.stage === stage || entry.hostedStage === stage;
+}
+
 if (argv.length === 1 && argv[0] === "--list") {
   console.log(JSON.stringify(inventory, null, 2));
 } else if (argv.length === 2 && argv[0] === "--stage" && stageArguments.includes(argv[1])) {
-  for (const entry of inventory.filter(entry => entry.stage === argv[1] || entry.hostedStage === argv[1] ||
+  for (const entry of inventory.filter(entry => selected(entry, argv[1]) ||
     (argv[1] !== "quick" && entry.command === "cargo" && ["metadata", "fetch"].includes(entry.args[0])))) execute(entry);
 } else if (argv.length === 0) {
   for (const entry of plan.filter(entry => assignedStage(entry) === "quick")) execute(entry);

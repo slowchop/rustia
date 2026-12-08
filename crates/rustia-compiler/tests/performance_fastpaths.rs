@@ -1,6 +1,8 @@
 use rustia_compiler::compile;
 use rustia_parser::parse_source;
-use rustia_vm::bytecode::ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS;
+use rustia_vm::bytecode::{
+    GENERALIZED_ITERATOR_HAS_TRIPLE, ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS,
+};
 use rustia_vm::{ErrorKind, Opcode, Profile, Program, Vm, VmSettings};
 use std::num::NonZeroU64;
 
@@ -229,6 +231,31 @@ fn native_next_and_inext_iterator_fast_paths_preserve_loop_cells() {
     );
     let mut vm = Vm::new(Profile::ReproducibleStandard);
     assert_eq!(vm.run(&invalid).unwrap().as_bool(), Some(false));
+}
+
+#[test]
+fn expanding_iterator_uses_the_call_result_window_in_place() {
+    let program = compile_source(
+        "local function factory() return {1,2,3} end
+         for key,value in factory() do return key + value end
+         return 0",
+    );
+    let code = &program.main.code;
+    let call = code.iter().find(|i| i.op == Opcode::CallMulti).unwrap();
+    assert_eq!(call.c, 3);
+    for opcode in [Opcode::GeneralizedIterPrep, Opcode::GeneralizedIterLoop] {
+        let step = code.iter().find(|i| i.op == opcode).unwrap();
+        assert_eq!(step.a, call.a);
+        assert_ne!(step.b & GENERALIZED_ITERATOR_HAS_TRIPLE, 0);
+    }
+    assert!(program.main.max_registers <= 8);
+    assert_eq!(
+        Vm::new(Profile::ReproducibleStandard)
+            .run(&program)
+            .unwrap()
+            .as_number(),
+        Some(2.0)
+    );
 }
 
 #[test]
