@@ -36,9 +36,9 @@ The [launch record](public-source-activation.md) links the runs and lists the pl
 The dispatch-only [`quick.yml`](https://github.com/slowchop/rustia/issues/98)
 and `bulk.yml` workflows are the hosted checks dispatched by the CI controller.
 Both use protected `main` policy, read-only hosted runners and exact candidate
-commits. Quick runs the early checks. Bulk stops after each failed stage: Quick
-first, portable, dependency and differential checks second, then the full
-platform and preflight suite. Bulk uses protected license policy and the RustSec
+commits. Quick runs the early checks. Bulk runs Quick and the dependency audit
+together, then runs portable and differential checks if both pass. The full
+platform, corpus and preflight suite follows. Bulk uses protected license policy and the RustSec
 database to check the candidate's Cargo dependencies. The main ruleset requires
 the `Rustia Bulk` status through the merge queue.
 

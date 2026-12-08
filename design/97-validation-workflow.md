@@ -43,10 +43,11 @@ for the side-effect-free plan listing. It consumes the override before commands
 run. Both local push guards remove it from their environment, so they always
 validate the checkout whose exact commit they push.
 
-Bulk runs cheap checks first. A gate stops later work after Quick fails. Portable
-target builds and differential checks run next. Only then do the full preflight,
-native macOS, Node/Wasm and WebKit jobs start. Every candidate job checks the
-requested commit before running candidate code.
+Bulk runs Quick and the dependency audit in parallel. Both must pass before the
+Luau comparison and portable target builds start. The portable matrix runs up to
+four targets at once. Once every comparison and portable build passes, Bulk starts
+the full preflight, native macOS, Node/Wasm, compiled corpus and WebKit jobs.
+Every candidate job checks the requested commit before running candidate code.
 
 Before building the differential oracle, Bulk builds pinned `cargo-deny` in
 the development profile and runs it from the protected checkout against the
@@ -70,12 +71,12 @@ Release checks also exercise the external gameplay Cargo consumer, including its
 
 Hosted CI runs the general release checks, AOT coverage, and compiled corpus
 on separate standard runners. Bulk uses its existing Linux Node job for AOT
-coverage and its WebKit job for both compiled corpus runs. The expected Bulk
-job names remain stable, and the same stage gate requires all their results.
+coverage. The full and optimized compiled corpus checks use separate jobs, and
+WebKit runs its browser tests in parallel. The final gate requires every result.
 The AOT coverage command optimizes its development profile and retains the
 debug-assertion-dependent limited-stack harness and exact coverage baseline.
-The compiled corpus keeps its full and optimized runs in order. The local release stage still runs all release commands
-in their original order. Each hosted stage fetches pinned lockfile dependencies,
+The combined compiled-corpus partition still runs its full and optimized checks
+in order, and the local release stage retains the complete release inventory. Each hosted stage fetches pinned lockfile dependencies,
 including those used by offline package consumers. The compiled corpus uses four
 workers on GitHub-hosted runners and two in local preflight. The required status
 `Release preflight` succeeds only when all stages succeed;
