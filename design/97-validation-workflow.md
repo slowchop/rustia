@@ -76,7 +76,8 @@ The AOT coverage command optimizes its development profile and retains the
 debug-assertion-dependent limited-stack harness and exact coverage baseline.
 The compiled corpus keeps its full and optimized runs in order. The local release stage still runs all release commands
 in their original order. Each hosted stage fetches pinned lockfile dependencies,
-including those used by offline package consumers. The required status
+including those used by offline package consumers. The compiled corpus uses four
+workers on GitHub-hosted runners and two in local preflight. The required status
 `Release preflight` succeeds only when all stages succeed;
 failure, cancellation or a skipped stage cannot pass it. The gate also requires
 the headless WebKit browser job; real Safari remains release-candidate
@@ -99,6 +100,11 @@ cost, a regression cause or performance acceptance. Ordinary builds keep the
 instrumentation disabled; timing comparisons still belong to private `ci-bench`.
 The counters describe this diagnostic build and do not recover exact paths from
 previous benchmark binaries or timed legs.
+
+The conformance package check uses optimization level 3 only for the tests
+run from the extracted archive. Cargo's test profile keeps debug assertions
+enabled. Package verification, corpus inventory and byte checks, and the
+locked offline test suite all run in the release partition.
 
 The full preflight retains the existing release checks, compiler unit tests,
 and self-tests for stage selection and push rejection. The one-shot push self-test covers clean first push

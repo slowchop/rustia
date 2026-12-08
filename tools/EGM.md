@@ -8,6 +8,7 @@ This directory contains internal Node and shell tools for benchmark validation, 
 
 - [check-luau-conformance-oracle.py](check-luau-conformance-oracle.py) runs the official Luau 0.709 C++ suites and exact provenance selectors, verifies the returned script sentinel and source bytes, and checks the 49-script receipt.
 - [check-compiled-corpus.py](check-compiled-corpus.py) builds production Rust entries in bounded shards, runs both optimizers against independent VM and manifest controls, and checks per-shard phases, positive opcode counts and negative controls. Its JSON receipt goes to stdout and scratch; [test-compiled-corpus.py](test-compiled-corpus.py) checks malformed, omitted and misplaced evidence in the quick stage.
+  Both hosted corpus runs use four workers. Local preflight uses two.
 
 - Release preflight runs the upstream calls fixture with the optimized conformance binary, exercises the generated Cargo game's AOT controls and audits the opt-in evidence API in the native facade inventory.
 
@@ -38,6 +39,10 @@ This directory contains internal Node and shell tools for benchmark validation, 
   [manual GitHub release workflow](../.github/workflows/github-release.yml).
   [`check-published-release.py`](check-published-release.py) exercises
   the verification gate with offline fixtures in Quick preflight.
+- [`verify-conformance-package.js`](verify-conformance-package.js) compares the
+  packaged corpus inventory and bytes to the source corpus, then runs the
+  extracted crate's locked offline tests with optimization level 3 in Cargo's
+  test profile.
 - Release preflight and `just check-examples` execute the introductory embedding, chunk-builder, mutable-object, and live-value examples, followed by game objects and the correctness-only [`hardened_decision` example](../crates/rustia/examples/hardened_decision.rs). [`check-preflight.js`](check-preflight.js) guards all six executions. Timing examples remain outside local execution.
 - The [browser embedding recipe](../demos/web-live/README.md) has standalone formatting and Wasm Clippy checks in preflight. The hosted WebKit job builds its documented artifact and executes [`browser/web-live-example.cjs`](browser/web-live-example.cjs); public workflow fixtures reject missing build or execution commands.
 - [`history-projection.js`](history-projection.js) validates the complete cleaned-history map and protected runtime-input fingerprints, resolves legacy source IDs without rewriting measurements, and checks projected metadata hashes. Its tests cover missing/duplicate mappings, unreachable commits and altered fingerprints. [`check-benchmark-commit-reachability.js`](check-benchmark-commit-reachability.js) refuses absent IDs and runs in the full preflight; its synthetic orphan-commit self-test supplies and verifies its own Git identity so CI runners need no global identity configuration.
