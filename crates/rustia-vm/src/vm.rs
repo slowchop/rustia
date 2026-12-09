@@ -10395,10 +10395,7 @@ impl Vm {
         depth: usize,
         fuel: &mut Execution<'_>,
     ) -> Result<Vec<Value>> {
-        self.non_yieldable_depth = self.non_yieldable_depth.saturating_add(1);
-        let result = self.with_native_call(|vm| vm.call_value(program, callee, args, depth, fuel));
-        self.non_yieldable_depth = self.non_yieldable_depth.saturating_sub(1);
-        result
+        self.with_non_yieldable_native_call(|vm| vm.call_value(program, callee, args, depth, fuel))
     }
 
     fn call_value_with_traceback_snapshot(
@@ -19605,42 +19602,46 @@ impl Vm {
         )? {
             return Ok(CallIteratorStep::Complete(advanced));
         }
-        let flow = if let Some((handle, kind)) = function {
-            self.check_recursion_depth(depth)?;
-            // Builtin rejection does not execute guests or mutate the heap.
-            // Reuse its resolution, but keep ordinary non-iterator calls on
-            // their existing entry path. Both routes use the same executors.
-            if let Some(results) = self.try_leaf_bytecode_handle(kind, handle, depth, fuel)? {
-                VmFlow::Return(results)
+        // Luau's FORGLOOP calls the iterator through luaD_call. A
+        // deferred target retains this boundary in its IteratorStep caller.
+        let flow = self.with_non_yieldable_native_call(|vm| {
+            if let Some((handle, kind)) = function {
+                vm.check_recursion_depth(depth)?;
+                // Builtin rejection does not execute guests or mutate the heap.
+                // Reuse its resolution, but keep ordinary non-iterator calls on
+                // their existing entry path. Both routes use the same executors.
+                if let Some(results) = vm.try_leaf_bytecode_handle(kind, handle, depth, fuel)? {
+                    Ok(VmFlow::Return(results))
+                } else {
+                    let (kind, bytecode_data) =
+                        vm.heap.function_dispatch_data(handle).ok_or_else(|| {
+                            Error::new(ErrorKind::InvalidProgram {
+                                reason: "function handle is missing",
+                            })
+                        })?;
+                    vm.call_function_kind_with_site_resumable(
+                        program,
+                        iterator,
+                        handle,
+                        kind,
+                        bytecode_data,
+                        &[state, control],
+                        depth,
+                        vm.iterator_call_site(program),
+                        fuel,
+                    )
+                }
             } else {
-                let (kind, bytecode_data) =
-                    self.heap.function_dispatch_data(handle).ok_or_else(|| {
-                        Error::new(ErrorKind::InvalidProgram {
-                            reason: "function handle is missing",
-                        })
-                    })?;
-                self.call_function_kind_with_site_resumable(
+                vm.call_value_with_site_resumable(
                     program,
                     iterator,
-                    handle,
-                    kind,
-                    bytecode_data,
                     &[state, control],
                     depth,
-                    self.iterator_call_site(program),
+                    vm.iterator_call_site(program),
                     fuel,
-                )?
+                )
             }
-        } else {
-            self.call_value_with_site_resumable(
-                program,
-                iterator,
-                &[state, control],
-                depth,
-                self.iterator_call_site(program),
-                fuel,
-            )?
-        };
+        })?;
         let results = match flow {
             VmFlow::Call(request) => return Ok(CallIteratorStep::Call(request)),
             VmFlow::Return(results) => results,
@@ -19672,60 +19673,66 @@ impl Vm {
         else {
             return Ok(None);
         };
-        self.check_recursion_depth(depth)?;
-        let args = [state, control];
-        let extra_fuel = self.native_extra_fuel_cost(handle, native, &args);
-        charge_fuel(&mut fuel.state.fuel, fuel.state.fuel_limit, extra_fuel)?;
+        // These are still callable iterators. Only the specialized table
+        // and array loop paths bypass the native call boundary.
+        self.with_non_yieldable_native_call(|vm| {
+            vm.check_recursion_depth(depth)?;
+            let args = [state, control];
+            let extra_fuel = vm.native_extra_fuel_cost(handle, native, &args);
+            charge_fuel(&mut fuel.state.fuel, fuel.state.fuel_limit, extra_fuel)?;
 
-        let table = state
-            .as_table()
-            .ok_or_else(|| Error::new(ErrorKind::TypeError { expected: "table" }))?;
-        let entry = match native {
-            NativeFunction::Next => {
-                match self.table_next_after(table, control).ok_or_else(|| {
-                    Error::new(ErrorKind::InvalidProgram {
-                        reason: "next table handle is missing",
-                    })
-                })? {
-                    TableNext::Entry(key, value) => Some((key, value)),
-                    TableNext::End => None,
-                    TableNext::InvalidKey => return Err(Error::new(ErrorKind::InvalidKeyToNext)),
+            let table = state
+                .as_table()
+                .ok_or_else(|| Error::new(ErrorKind::TypeError { expected: "table" }))?;
+            let entry = match native {
+                NativeFunction::Next => {
+                    match vm.table_next_after(table, control).ok_or_else(|| {
+                        Error::new(ErrorKind::InvalidProgram {
+                            reason: "next table handle is missing",
+                        })
+                    })? {
+                        TableNext::Entry(key, value) => Some((key, value)),
+                        TableNext::End => None,
+                        TableNext::InvalidKey => {
+                            return Err(Error::new(ErrorKind::InvalidKeyToNext))
+                        }
+                    }
                 }
-            }
-            NativeFunction::INext => {
-                if !self.heap.has_table(table) {
-                    return Err(Error::new(ErrorKind::InvalidProgram {
-                        reason: "inext table handle is missing",
-                    }));
+                NativeFunction::INext => {
+                    if !vm.heap.has_table(table) {
+                        return Err(Error::new(ErrorKind::InvalidProgram {
+                            reason: "inext table handle is missing",
+                        }));
+                    }
+                    let index = number_arg(control)?;
+                    let next_index = binary(NumericOp::Add, index, 1.0);
+                    let Some(one_based_index) = array_iterator_index(next_index) else {
+                        return Ok(Some(false));
+                    };
+                    let value = vm
+                        .heap
+                        .array_get(table, one_based_index)
+                        .unwrap_or_else(Value::nil);
+                    (value.kind() != ValueKind::Nil).then_some((Value::number(next_index), value))
                 }
-                let index = number_arg(control)?;
-                let next_index = binary(NumericOp::Add, index, 1.0);
-                let Some(one_based_index) = array_iterator_index(next_index) else {
-                    return Ok(Some(false));
-                };
-                let value = self
-                    .heap
-                    .array_get(table, one_based_index)
-                    .unwrap_or_else(Value::nil);
-                (value.kind() != ValueKind::Nil).then_some((Value::number(next_index), value))
-            }
-            _ => unreachable!("builtin iterator fast path only accepts next and inext"),
-        };
-        let Some((key, value)) = entry else {
-            return Ok(Some(false));
-        };
-        set_register(registers, window.control, key)?;
-        for index in 0..window.visible_count {
-            let visible = window.visible_register(index)?;
-            let value = match index {
-                0 => key,
-                1 => value,
-                _ => Value::nil(),
+                _ => unreachable!("builtin iterator fast path only accepts next and inext"),
             };
-            set_register(registers, visible, value)?;
-            clear_register_cell(register_cells, visible)?;
-        }
-        Ok(Some(true))
+            let Some((key, value)) = entry else {
+                return Ok(Some(false));
+            };
+            set_register(registers, window.control, key)?;
+            for index in 0..window.visible_count {
+                let visible = window.visible_register(index)?;
+                let value = match index {
+                    0 => key,
+                    1 => value,
+                    _ => Value::nil(),
+                };
+                set_register(registers, visible, value)?;
+                clear_register_cell(register_cells, visible)?;
+            }
+            Ok(Some(true))
+        })
     }
 
     fn iterator_is_callable(&mut self, iterator: Value) -> Result<bool> {
@@ -29042,6 +29049,42 @@ mod inline_cache_tests {
                 vm.heap.upvalue_get(cell).and_then(Value::as_number),
                 Some(7.0)
             );
+        }
+    }
+
+    #[test]
+    fn dynamically_resolved_builtin_iterators_obey_the_native_call_limit() {
+        let program = Program::new(
+            Function::new(vec![Instruction::new(Opcode::Halt, 0, 0, 0)], 1),
+            vec![],
+        );
+        let mut vm = Vm::new(Profile::ReproducibleStandard);
+        let table = vm.heap.alloc_array_table(&[Value::number(7.0)]);
+        for (native, control) in [
+            (NativeFunction::Next, Value::nil()),
+            (NativeFunction::INext, Value::number(0.0)),
+        ] {
+            let iterator = native_function_value(&mut vm.heap, native, vm.globals);
+            let mut registers = [iterator, Value::table(table), control, Value::nil()];
+            let mut cells = [None; 4];
+            vm.active_native_calls = LUAU_NATIVE_CALL_LIMIT - 2;
+            test_execution!(fuel = None);
+
+            let error = vm
+                .generic_call_iterator_step(
+                    &program,
+                    &mut registers,
+                    &mut cells,
+                    Instruction::new(Opcode::GenericCallPrep, 0, 0, 1),
+                    0,
+                    &mut fuel,
+                )
+                .err()
+                .expect("callable builtin must hit the native-call limit");
+            assert_eq!(error.to_string(), "C stack overflow");
+            assert_eq!(error.native_call_depth, LUAU_NATIVE_CALL_LIMIT);
+            assert_eq!(vm.active_native_calls, LUAU_NATIVE_CALL_LIMIT - 2);
+            assert_eq!(vm.non_yieldable_depth, 0);
         }
     }
 
