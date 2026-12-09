@@ -14,3 +14,5 @@ cp verify.html verify.mjs "$BROWSER_OUTPUT/"
 ```
 
 Serve the staged directory with a local static server and open `verify.html`. Wait for the page to report a pass. [Gameplay demo map](../EGM.md)
+
+[The lazy bundle](scripts/lazy.luau) loads the edited helper on its first hit. An accepted edit can prepare a separate initializer or selected prototype request. Each request keeps its target, its exact revision and its own entry count. The fixture checks first-load execution, early and late rejection, crossed requests and two compiled bodies sharing the same captured value.
