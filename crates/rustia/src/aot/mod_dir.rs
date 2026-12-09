@@ -94,7 +94,18 @@ impl ModDirectory {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+// Calling openat2 inside an Android app can terminate the process via seccomp.
+// Use the existing single-component directory-handle fallback on this target.
+#[cfg(target_os = "android")]
+fn confined_open(
+    _root: &File,
+    _path: &str,
+    _flags: OFlags,
+) -> rustix::io::Result<rustix::fd::OwnedFd> {
+    Err(Errno::NOSYS)
+}
+
+#[cfg(target_os = "linux")]
 fn confined_open(
     root: &File,
     path: &str,

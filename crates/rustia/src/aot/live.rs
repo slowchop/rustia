@@ -422,7 +422,8 @@ impl LiveAotMount {
     ///
     /// Directories are searched in the order added. Only declared editable
     /// paths may be granted. The mount keeps the opened directory handle.
-    /// Hosts without confined directory lookup can supply bytes with [Self::stage].
+    /// Android permits one path component per grant. A host can supply bytes
+    /// for nested modules with [Self::stage].
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
     pub fn add_mod_directory(&mut self, path: &Path, replacements: &[&str]) -> Result<()> {
         let grants = replacements
