@@ -20,7 +20,7 @@ The `round` strict bundle and [chunk host](src/chunk_main.rs) exercise compiled 
 
 The [suspension bundle](counter/suspension.luau) and [tests](tests/suspension.rs) check resumed guest frames, host effects, errors and calls through runtime-compiled source in two independent VMs.
 
-The [data fixture](counter/data.luau) checks table identity, mutation, metamethods and iterator suspension in strict chunk mode. The [data tests](src/data_tests.rs) compare the public generated and interpreter-only execution modes. The [library fixture](counter/library.luau) and [public API test](tests/library_operations.rs) check math, binary strings, buffers, vectors, a sort comparator and userdata metamethods, including their guest-visible side effects.
+The [data fixture](counter/data.luau) checks table identity, mutation, metamethods, iterator yield boundaries and constructor resumption in strict chunk mode. The [data tests](src/data_tests.rs) compare the public generated and interpreter-only execution modes. The [library fixture](counter/library.luau) and [public API test](tests/library_operations.rs) check math, binary strings, buffers, vectors, a sort comparator and userdata metamethods, including their guest-visible side effects.
 
 [Module fixtures](modules/EGM.md) exercise computed selection, installation-scoped dependencies, runtime-source reentry and resumed module initializers. The package check launches a separate executable that runs two VMs and their selected initializers after its source directory is removed.
 
