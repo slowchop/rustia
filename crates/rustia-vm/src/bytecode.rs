@@ -450,6 +450,10 @@ impl Opcode {
 /// synchronizes its register cells after a guest iterator call.
 pub const ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS: u8 = 1;
 
+/// A compact generalized loop uses the adjusted iterator/state/control at A..=A+2.
+/// Prep keeps the callable in A or replaces it with nil for raw table iteration.
+pub const GENERALIZED_ITERATOR_HAS_TRIPLE: u8 = 2;
+
 pub const ASSERT_MESSAGE_NONE: i32 = -1;
 pub const ASSERT_MESSAGE_MISSING_ARGUMENT: i32 = -2;
 

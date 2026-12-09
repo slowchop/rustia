@@ -507,11 +507,17 @@ pub fn instruction_facts(
             .conditionally_writes_window(a, 3usize.saturating_add(usize::from(c)))
             .branch(aux)
             .guest(),
-        Opcode::GeneralizedIterPrep | Opcode::GeneralizedIterLoop => base
-            .reads_window(a, 4)
-            .conditionally_writes_window(a, 4usize.saturating_add(usize::from(c)))
-            .branch(aux)
-            .guest(),
+        Opcode::GeneralizedIterPrep | Opcode::GeneralizedIterLoop => {
+            let slots = if b & crate::bytecode::GENERALIZED_ITERATOR_HAS_TRIPLE != 0 {
+                3
+            } else {
+                4
+            };
+            base.reads_window(a, slots)
+                .conditionally_writes_window(a, slots + usize::from(c))
+                .branch(aux)
+                .guest()
+        }
         Opcode::NewArray => base.reads_window(b, usize::from(c)).writes(a).allocates(),
         Opcode::GetIndex => base.reads(b).reads(c).writes(a).guest(),
         Opcode::SetIndex => base.reads(a).reads(b).reads(c).guest(),
