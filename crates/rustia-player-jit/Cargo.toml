@@ -25,9 +25,6 @@ cranelift-jit = "=0.135.10"
 cranelift-module = "=0.135.10"
 region = "3"
 
-[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
-rustia-parser.workspace = true
-
 [target.'cfg(all(any(target_arch = "aarch64", target_arch = "x86_64"), any(target_os = "linux", target_os = "macos")))'.dev-dependencies]
 rustia-vm = { workspace = true, features = ["aot-evidence"] }
 rustia-conformance = { version = "0.0.1", path = "../rustia-conformance", features = ["compiled-corpus"] }

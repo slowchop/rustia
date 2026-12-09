@@ -90,11 +90,6 @@
           "optional": false
         },
         {
-          "name": "rustia-parser",
-          "requirement": "^0.0.1",
-          "optional": false
-        },
-        {
           "name": "rustia-vm",
           "requirement": "^0.0.1",
           "optional": false
@@ -128,7 +123,7 @@
         },
         {
           "code": "internal_dependencies_unpublished",
-          "detail": "Requires published or removed internal crates first: rustia-parser, rustia-parser, rustia-vm, rustia-vm, rustia-compiler, rustia, rustia-conformance."
+          "detail": "Requires published or removed internal crates first: rustia-parser, rustia-vm, rustia-vm, rustia-compiler, rustia, rustia-conformance."
         }
       ]
     },
