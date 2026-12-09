@@ -1,12 +1,15 @@
-//! Live scalar edits in a browser-hosted Rustia VM.
+//! Live compiled edits in a browser-hosted Rustia VM.
 #![forbid(unsafe_code)]
 
-use rustia::{LiveActivation, LiveAotEdit, LiveAotMount, LiveApply, Rustia, RustiaBuilder};
+use rustia::{
+    GeneratedExit, GeneratedFrame, GeneratedResult, LiveActivation, LiveAotEdit, LiveAotMount,
+    LiveApply, RuntimeStep, Rustia, RustiaBuilder,
+};
 use std::sync::{
     atomic::{AtomicU32, Ordering},
     Arc, Mutex,
 };
-use wasm_bindgen::prelude::*;
+use wasm_bindgen::{closure::ScopedClosure, prelude::*};
 
 rustia::bundles!(scripts);
 
@@ -16,9 +19,9 @@ const results = new WeakMap();
 const callbacks = new Map();
 let next = 0;
 
-export function newCompileRequest(bytes) {
+export function newCompileRequest(bytes, continuation) {
     const request = Object.freeze({});
-    edits.set(request, bytes.slice());
+    edits.set(request, { bytes: bytes.slice(), continuation });
     return request;
 }
 
@@ -52,20 +55,34 @@ async function compileInWorker(bytes) {
 }
 
 export async function compileRequest(request) {
-    const bytes = edits.get(request);
-    if (!bytes?.length) throw new WebAssembly.CompileError('unsupported scalar edit');
-    // Only this path can create a result. Its module is compiled from the
-    // immutable Rust emitter bytes for the one (f64) -> f64 export.
-    const module = await compileInWorker(bytes);
+    const input = edits.get(request);
+    if (!input?.bytes.length) throw new WebAssembly.CompileError('unsupported edit');
+    const module = await compileInWorker(input.bytes);
     const exports = WebAssembly.Module.exports(module);
-    if (WebAssembly.Module.imports(module).length !== 0 || exports.length !== 1
+    const imports = WebAssembly.Module.imports(module);
+    const expectedImport = input.continuation
+        ? imports.length === 1 && imports[0].module === 'vm'
+          && imports[0].name === 'step' && imports[0].kind === 'function'
+        : imports.length === 0;
+    if (!expectedImport || exports.length !== 1
         || exports[0].name !== 'call' || exports[0].kind !== 'function') {
         throw new WebAssembly.CompileError('invalid generated module');
     }
-    const call = new WebAssembly.Instance(module).exports.call;
-    if (call.length !== 1) throw new WebAssembly.CompileError('invalid scalar export');
+    let activeStep;
+    const vm = { step(pc, low, high) {
+        return activeStep(pc >>> 0, low >>> 0, high >>> 0);
+    } };
+    const call = new WebAssembly.Instance(module, { vm }).exports.call;
+    if (call.length !== 1) throw new WebAssembly.CompileError('invalid generated export');
+    const invoke = input.continuation ? (pc, step) => {
+        // A VM step can synchronously call a metamethod that re-enters here.
+        const previousStep = activeStep;
+        activeStep = step;
+        try { return call(pc); }
+        finally { activeStep = previousStep; }
+    } : call;
     const result = Object.freeze({});
-    results.set(result, { request, call });
+    results.set(result, { request, call: invoke });
     return result;
 }
 
@@ -78,30 +95,69 @@ export function bindCompiled(request, result) {
     return next;
 }
 export function callCompiled(id, argument) { return callbacks.get(id)(argument); }
+export function callContinuation(id, pc, step) { return callbacks.get(id)(pc, step); }
 export function dropCompiled(id) { callbacks.delete(id); }
 ")]
 extern "C" {
     #[wasm_bindgen(js_name = newCompileRequest)]
-    fn new_compile_request(bytes: Vec<u8>) -> JsValue;
+    fn new_compile_request(bytes: Vec<u8>, continuation: bool) -> JsValue;
     #[wasm_bindgen(js_name = compileRequest)]
     fn compile_request(request: &JsValue) -> JsValue;
     #[wasm_bindgen(catch, js_name = bindCompiled)]
     fn bind_compiled(request: &JsValue, result: &JsValue) -> Result<u32, JsValue>;
     #[wasm_bindgen(js_name = callCompiled)]
     fn call_compiled(id: u32, argument: f64) -> f64;
+    #[wasm_bindgen(catch, js_name = callContinuation)]
+    fn call_continuation(
+        id: u32,
+        pc: u32,
+        step: &ScopedClosure<'_, dyn FnMut(u32, u32, u32) -> u32>,
+    ) -> Result<u32, JsValue>;
     #[wasm_bindgen(js_name = dropCompiled)]
     fn drop_compiled(id: u32);
 }
 
-struct CompiledLeaf(u32);
+struct CompiledBody(u32);
 
-impl CompiledLeaf {
+impl CompiledBody {
     fn call(&self, argument: f64) -> f64 {
         call_compiled(self.0, argument)
     }
+
+    fn execute(
+        &self,
+        frame: &mut GeneratedFrame<'_, '_, '_>,
+        pc: usize,
+    ) -> GeneratedResult<GeneratedExit> {
+        let start = u32::try_from(pc).map_err(|_| frame.invalid_pc(pc))?;
+        let mut exit = None;
+        let result = {
+            let mut step = |pc: u32, low: u32, high: u32| {
+                let operands = u64::from(low) | (u64::from(high) << 32);
+                match frame.execute_runtime_instruction(pc as usize, operands) {
+                    Ok(RuntimeStep::Next) => 0,
+                    Ok(RuntimeStep::Branch) => 1,
+                    Ok(RuntimeStep::Exit(value)) => {
+                        exit = Some(Ok(value));
+                        2
+                    }
+                    Err(error) => {
+                        exit = Some(Err(error));
+                        2
+                    }
+                }
+            };
+            let callback = ScopedClosure::borrow_mut_aborting(&mut step);
+            call_continuation(self.0, start, &callback)
+        };
+        match result {
+            Ok(0) => exit.unwrap_or_else(|| Err(frame.invalid_pc(pc))),
+            _ => Err(frame.invalid_pc(pc)),
+        }
+    }
 }
 
-impl Drop for CompiledLeaf {
+impl Drop for CompiledBody {
     fn drop(&mut self) {
         drop_compiled(self.0);
     }
@@ -111,6 +167,7 @@ impl Drop for CompiledLeaf {
 pub struct Edit {
     accepted: LiveAotEdit,
     request: JsValue,
+    continuation: bool,
 }
 
 #[wasm_bindgen]
@@ -166,11 +223,21 @@ impl BrowserGame {
         self.mount
             .accepted_edit("damage.luau")
             .map(|accepted| {
-                let bytes =
-                    rustia_player_jit::wasm::compile_scalar(accepted.source()).unwrap_or_default();
+                let (bytes, continuation) =
+                    rustia_player_jit::wasm::compile_scalar(accepted.source()).map_or_else(
+                        || {
+                            (
+                                rustia_player_jit::wasm::compile_continuation(accepted.source())
+                                    .unwrap_or_default(),
+                                true,
+                            )
+                        },
+                        |scalar| (scalar, false),
+                    );
                 Edit {
                     accepted,
-                    request: new_compile_request(bytes),
+                    request: new_compile_request(bytes, continuation),
+                    continuation,
                 }
             })
             .ok_or_else(|| JsValue::from_str("missing accepted edit"))
@@ -178,15 +245,22 @@ impl BrowserGame {
 
     /// Install the opaque result of compiling this edit's generated bytes.
     pub fn promote(&mut self, edit: &Edit, result: &JsValue) -> Result<bool, JsValue> {
-        let leaf = CompiledLeaf(bind_compiled(&edit.request, result)?);
+        let body = CompiledBody(bind_compiled(&edit.request, result)?);
         let entries = Arc::clone(&self.compiled_entries);
-        let result = self
-            .mount
-            .activate_scalar(&mut self.vm, &edit.accepted, move |argument| {
-                entries.fetch_add(1, Ordering::Relaxed);
-                leaf.call(argument)
-            })
-            .map_err(js_error)?;
+        let result = if edit.continuation {
+            self.mount
+                .activate_generated(&mut self.vm, &edit.accepted, move |frame, pc| {
+                    entries.fetch_add(1, Ordering::Relaxed);
+                    body.execute(frame, pc)
+                })
+        } else {
+            self.mount
+                .activate_scalar(&mut self.vm, &edit.accepted, move |argument| {
+                    entries.fetch_add(1, Ordering::Relaxed);
+                    body.call(argument)
+                })
+        }
+        .map_err(js_error)?;
         Ok(result == LiveActivation::Activated)
     }
 
