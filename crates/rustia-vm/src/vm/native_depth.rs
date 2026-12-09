@@ -12,6 +12,14 @@ impl SavedNativeCalls {
     fn contribution(frame: &CoroutineFrame) -> (usize, usize) {
         match frame {
             CoroutineFrame::Native(_) => (1, 1),
+            CoroutineFrame::Bytecode(frame)
+                if matches!(
+                    frame.continuation,
+                    BytecodeContinuation::IteratorStep { .. }
+                ) =>
+            {
+                (1, 1)
+            }
             CoroutineFrame::PCall { native } => (usize::from(*native), 0),
             CoroutineFrame::XPCall(frame) => (usize::from(frame.native), 0),
             _ => (0, 0),
@@ -75,6 +83,16 @@ impl Vm {
         let result = call(self);
         self.active_native_calls -= 1;
         result.map_err(|error| error.at_native_depth(depth))
+    }
+
+    pub(super) fn with_non_yieldable_native_call<T>(
+        &mut self,
+        call: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        self.non_yieldable_depth += 1;
+        let result = self.with_native_call(call);
+        self.non_yieldable_depth -= 1;
+        result
     }
 
     pub(super) fn begin_protected_call(
