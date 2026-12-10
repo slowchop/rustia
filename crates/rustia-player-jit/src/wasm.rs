@@ -39,10 +39,18 @@ pub fn compile_continuation_target(
     source: &[u8],
     target: crate::CompileTarget,
 ) -> Result<Vec<u8>, crate::CompileError> {
-    use crate::{lowering, CompileError};
+    use crate::lowering;
 
     let (chunk, program) = lowering::compile_program(source)?;
     let function = lowering::select_body(&chunk, &program, target)?;
+    compile_body(function)
+}
+
+/// Emit a Wasm module for a trusted, already compiled guest body.
+#[doc(hidden)]
+pub fn compile_body(function: &rustia_vm::Function) -> Result<Vec<u8>, crate::CompileError> {
+    use crate::CompileError;
+
     let count = function.code.len();
     if count == 0 || count >= i32::MAX as usize {
         return Err(CompileError::Unsupported);

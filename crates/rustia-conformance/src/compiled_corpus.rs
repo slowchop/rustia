@@ -408,26 +408,55 @@ pub fn run_runtime_corpus(
     repo: &Path,
     mode: &str,
     select: Option<&str>,
+    link: impl FnMut(Program) -> std::result::Result<Program, String>,
+) -> Result<RuntimeCorpusReport> {
+    let manifest = load_manifest_text(repo)?;
+    let phases_path = repo.join("conformance/compiled-error-phases.tsv");
+    let phases = fs::read_to_string(&phases_path).map_err(|e| Error::io(&phases_path, e))?;
+    let refs_path = repo.join("conformance/REFS.tsv");
+    let refs = fs::read_to_string(&refs_path).map_err(|e| Error::io(&refs_path, e))?;
+    run_runtime_corpus_with_sources(
+        [&manifest, &refs, &phases],
+        mode,
+        select,
+        |manifest_path| {
+            let path =
+                resolve_manifest_source_path(repo, manifest_path).map_err(|e| e.to_string())?;
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(manifest_path)
+                .to_owned();
+            let bytes = fs::read(&path).map_err(|e| Error::io(&path, e).to_string())?;
+            Ok((name, bytes))
+        },
+        link,
+    )
+}
+
+/// Run the same runtime comparison when the host supplies fixture bytes.
+///
+/// Metadata is the pinned manifest, reference catalog, and error-phase table
+/// in that order. The resolver receives the canonical manifest path.
+pub fn run_runtime_corpus_with_sources(
+    [manifest, refs, phases]: [&str; 3],
+    mode: &str,
+    select: Option<&str>,
+    mut source: impl FnMut(&str) -> std::result::Result<(String, Vec<u8>), String>,
     mut link: impl FnMut(Program) -> std::result::Result<Program, String>,
 ) -> Result<RuntimeCorpusReport> {
     let opts = optimize(mode)?;
-    let manifest = load_manifest_text(repo)?;
-    let rows = parse_manifest_cases(&manifest)?;
-    let phases = ErrorPhases::load(repo, &rows)?;
-    let refs = load_ref_catalog(repo)?;
+    let rows = parse_manifest_cases(manifest)?;
+    let phases = ErrorPhases::parse(phases, &rows)?;
+    let refs = parse_ref_catalog(refs)?;
     let mut report = RuntimeCorpusReport::default();
     for case in rows.iter().filter(|case| {
         case.oracle == OracleStatus::Luau0709 && select.is_none_or(|id| id == case.id)
     }) {
         let outcome = (|| {
             case.validate_metadata(&refs)?;
-            let path = resolve_manifest_source_path(repo, case.path)?;
-            let source = fs::read(&path).map_err(|error| Error::io(&path, error))?;
-            let source_name = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or(case.path);
-            let reference = compile_fixture(&source, source_name, case.profile, opts);
+            let (source_name, source) = source(case.path).map_err(Error::new)?;
+            let reference = compile_fixture(&source, &source_name, case.profile, opts);
             phases.check_frontend(case, &reference)?;
             let Ok(reference) = reference else {
                 return Ok(false);

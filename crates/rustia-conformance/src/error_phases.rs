@@ -16,7 +16,7 @@ impl ErrorPhases {
         Self::parse(&text, cases)
     }
 
-    fn parse(text: &str, cases: &[Case<'_>]) -> Result<Self> {
+    pub(super) fn parse(text: &str, cases: &[Case<'_>]) -> Result<Self> {
         let mut phases = BTreeMap::new();
         for line in text
             .lines()
