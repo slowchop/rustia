@@ -154,7 +154,11 @@ fn run<I, T, E>(
 
 #[cfg(all(
     test,
-    any(target_os = "linux", target_os = "macos"),
+    any(
+        target_os = "linux",
+        target_os = "macos",
+        all(target_os = "android", target_arch = "aarch64")
+    ),
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 pub(crate) fn compile_program_bodies(
