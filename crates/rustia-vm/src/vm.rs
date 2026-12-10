@@ -45,7 +45,8 @@ use crate::byte_string::{
 use crate::bytecode::InstructionSource;
 use crate::bytecode::{
     Constant, Function, Instruction, Opcode, Program, RuntimeType, UpvalueDescriptor,
-    ASSERT_MESSAGE_MISSING_ARGUMENT, ASSERT_MESSAGE_NONE, ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS,
+    ASSERT_MESSAGE_MISSING_ARGUMENT, ASSERT_MESSAGE_NONE, GENERALIZED_ITERATOR_HAS_TRIPLE,
+    ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS,
 };
 use crate::error::{Error, ErrorKind, ErrorLocation, Result};
 use crate::extension::{
@@ -637,6 +638,7 @@ pub struct Vm {
     extensions: ExtensionRegistry,
     host_function_bindings: Vec<HostFunctionBinding>,
     host_object_types: Vec<HostObjectTypeBinding>,
+    host_definition_memory: Option<MemoryUsage>,
     dynamic_programs: LoadedPrograms,
     #[cfg(feature = "aot-evidence")]
     aot_evidence: Option<AotEvidence>,
@@ -2709,6 +2711,7 @@ impl Vm {
             extensions: ExtensionRegistry::default(),
             host_function_bindings: Vec::new(),
             host_object_types: Vec::new(),
+            host_definition_memory: None,
             dynamic_programs: LoadedPrograms::default(),
             #[cfg(feature = "aot-evidence")]
             aot_evidence: None,
@@ -3240,6 +3243,14 @@ impl Vm {
         add_vm_control_memory(self, &mut usage);
         #[cfg(test)]
         {
+            let exact = host_definition_memory(self);
+            let cached = self
+                .host_definition_memory
+                .expect("control memory was synced");
+            assert_eq!(
+                (cached.live_bytes, cached.reserved_bytes),
+                (exact.live_bytes, exact.reserved_bytes)
+            );
             let mut cached_control = MemoryUsage::default();
             add_vm_cached_control_memory(self, &mut cached_control);
             assert_eq!(
@@ -3265,10 +3276,18 @@ impl Vm {
         if !self.control_memory_dirty {
             return;
         }
+        if self.host_definition_memory.is_none() {
+            self.host_definition_memory = Some(host_definition_memory(self));
+        }
         let mut usage = MemoryUsage::default();
         add_vm_cached_control_memory(self, &mut usage);
         self.control_live_bytes = usage.live_bytes;
         self.control_memory_dirty = false;
+    }
+
+    fn mark_host_definitions_changed(&mut self) {
+        self.host_definition_memory = None;
+        self.mark_control_memory_dirty();
     }
 
     #[inline]
@@ -4894,11 +4913,7 @@ impl Vm {
                             }
                             let next = (|| -> Result<BytecodeContinuation> {
                                 Ok(BytecodeContinuation::IteratorStep {
-                                    window: GeneralizedIteratorRegisters::new(
-                                        instruction.a,
-                                        instruction.c,
-                                    )?
-                                    .call,
+                                    window: GeneralizedIteratorRegisters::new(instruction)?.call,
                                     jump_target: checked_jump(instruction.aux)?,
                                     jump_if_advanced: false,
                                     error_pc: pc.saturating_sub(1),
@@ -6290,12 +6305,9 @@ impl Vm {
                                     CallIteratorStep::Complete(true) => {}
                                     CallIteratorStep::Call(request) => {
                                         let continuation = BytecodeContinuation::IteratorStep {
-                                            window: GeneralizedIteratorRegisters::new(
-                                                instruction.a,
-                                                instruction.c,
-                                            )
-                                            .map_err(|e| e.at_pc(pc - 1))?
-                                            .call,
+                                            window: GeneralizedIteratorRegisters::new(instruction)
+                                                .map_err(|e| e.at_pc(pc - 1))?
+                                                .call,
                                             jump_target: checked_jump(instruction.aux)
                                                 .map_err(|e| e.at_pc(pc - 1))?,
                                             jump_if_advanced: false,
@@ -6317,12 +6329,9 @@ impl Vm {
                                     }
                                     CallIteratorStep::Yield(suspension) => {
                                         let continuation = BytecodeContinuation::IteratorStep {
-                                            window: GeneralizedIteratorRegisters::new(
-                                                instruction.a,
-                                                instruction.c,
-                                            )
-                                            .map_err(|e| e.at_pc(pc - 1))?
-                                            .call,
+                                            window: GeneralizedIteratorRegisters::new(instruction)
+                                                .map_err(|e| e.at_pc(pc - 1))?
+                                                .call,
                                             jump_target: checked_jump(instruction.aux)
                                                 .map_err(|e| e.at_pc(pc - 1))?,
                                             jump_if_advanced: false,
@@ -6362,12 +6371,9 @@ impl Vm {
                                     CallIteratorStep::Complete(false) => {}
                                     CallIteratorStep::Call(request) => {
                                         let continuation = BytecodeContinuation::IteratorStep {
-                                            window: GeneralizedIteratorRegisters::new(
-                                                instruction.a,
-                                                instruction.c,
-                                            )
-                                            .map_err(|e| e.at_pc(pc - 1))?
-                                            .call,
+                                            window: GeneralizedIteratorRegisters::new(instruction)
+                                                .map_err(|e| e.at_pc(pc - 1))?
+                                                .call,
                                             jump_target: checked_jump(instruction.aux)
                                                 .map_err(|e| e.at_pc(pc - 1))?,
                                             jump_if_advanced: true,
@@ -6389,12 +6395,9 @@ impl Vm {
                                     }
                                     CallIteratorStep::Yield(suspension) => {
                                         let continuation = BytecodeContinuation::IteratorStep {
-                                            window: GeneralizedIteratorRegisters::new(
-                                                instruction.a,
-                                                instruction.c,
-                                            )
-                                            .map_err(|e| e.at_pc(pc - 1))?
-                                            .call,
+                                            window: GeneralizedIteratorRegisters::new(instruction)
+                                                .map_err(|e| e.at_pc(pc - 1))?
+                                                .call,
                                             jump_target: checked_jump(instruction.aux)
                                                 .map_err(|e| e.at_pc(pc - 1))?,
                                             jump_if_advanced: true,
@@ -10392,10 +10395,7 @@ impl Vm {
         depth: usize,
         fuel: &mut Execution<'_>,
     ) -> Result<Vec<Value>> {
-        self.non_yieldable_depth = self.non_yieldable_depth.saturating_add(1);
-        let result = self.with_native_call(|vm| vm.call_value(program, callee, args, depth, fuel));
-        self.non_yieldable_depth = self.non_yieldable_depth.saturating_sub(1);
-        result
+        self.with_non_yieldable_native_call(|vm| vm.call_value(program, callee, args, depth, fuel))
     }
 
     fn call_value_with_traceback_snapshot(
@@ -19403,68 +19403,71 @@ impl Vm {
         depth: usize,
         fuel: &mut Execution<'_>,
     ) -> Result<ImplicitStep<CallIteratorStep>> {
-        let window = GeneralizedIteratorRegisters::new(instruction.a, instruction.c)?;
+        let window = GeneralizedIteratorRegisters::new(instruction)?;
         window.validate(registers.len())?;
 
-        let subject = get_register(registers, window.mode)?;
-        match subject.kind() {
-            ValueKind::Table | ValueKind::Userdata => {
-                if let Some(method) = self.metamethod_for_value(subject, "__iter")? {
-                    let results =
-                        match self.implicit_call(program, method, &[subject], depth, fuel)? {
-                            ImplicitStep::Ready(results) => results,
-                            ImplicitStep::Call(request) => return Ok(ImplicitStep::Call(request)),
-                        };
-                    return self
-                        .generalized_iterator_after_method(
-                            program,
-                            registers,
-                            register_cells,
-                            instruction,
-                            results,
-                            depth,
-                            fuel,
-                        )
-                        .map(ImplicitStep::Ready);
-                }
-                if subject.kind() == ValueKind::Table {
-                    set_register(
+        let triple = instruction.b & GENERALIZED_ITERATOR_HAS_TRIPLE != 0;
+        let subject = get_register(registers, instruction.a)?;
+        if matches!(subject.kind(), ValueKind::Table | ValueKind::Userdata) {
+            if let Some(method) = self.metamethod_for_value(subject, "__iter")? {
+                let results = match self.implicit_call(program, method, &[subject], depth, fuel)? {
+                    ImplicitStep::Ready(results) => results,
+                    ImplicitStep::Call(request) => return Ok(ImplicitStep::Call(request)),
+                };
+                return self
+                    .generalized_iterator_after_method(
+                        program,
                         registers,
-                        window.mode,
-                        Value::number(GENERALIZED_ITERATOR_MODE_TABLE),
-                    )?;
-                    set_register(registers, window.call.state, subject)?;
-                    set_register(registers, window.call.control, Value::nil())?;
-                    return self
-                        .table_iterator_step(registers, register_cells, window.call)
-                        .map(CallIteratorStep::Complete)
-                        .map(ImplicitStep::Ready);
-                }
-                Err(iteration_error(subject))
+                        register_cells,
+                        instruction,
+                        results,
+                        depth,
+                        fuel,
+                    )
+                    .map(ImplicitStep::Ready);
             }
-            ValueKind::Function => {
-                set_register(
-                    registers,
-                    window.mode,
-                    Value::number(GENERALIZED_ITERATOR_MODE_CALL),
-                )?;
-                set_register(registers, window.call.iterator, subject)?;
-                set_register(registers, window.call.state, Value::nil())?;
-                set_register(registers, window.call.control, Value::nil())?;
-                self.call_iterator_step(CallIteratorStepContext {
-                    program,
-                    registers,
-                    register_cells,
-                    window: window.call,
-                    depth,
-                    fuel,
-                    invalid_callee: InvalidIteratorCallee::Call,
-                    sync_caller_cells: instruction.b != ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS,
-                })
-                .map(ImplicitStep::Ready)
-            }
-            _ => Err(iteration_error(subject)),
         }
+        if !self.iterator_is_callable(subject)? {
+            if subject.kind() != ValueKind::Table {
+                return Err(iteration_error(subject));
+            }
+            set_register(
+                registers,
+                window.mode,
+                if triple {
+                    Value::nil()
+                } else {
+                    Value::number(GENERALIZED_ITERATOR_MODE_TABLE)
+                },
+            )?;
+            set_register(registers, window.call.state, subject)?;
+            set_register(registers, window.call.control, Value::nil())?;
+            return self
+                .table_iterator_step(registers, register_cells, window.call)
+                .map(CallIteratorStep::Complete)
+                .map(ImplicitStep::Ready);
+        }
+        if !triple {
+            set_register(
+                registers,
+                window.mode,
+                Value::number(GENERALIZED_ITERATOR_MODE_CALL),
+            )?;
+            set_register(registers, window.call.iterator, subject)?;
+            set_register(registers, window.call.state, Value::nil())?;
+            set_register(registers, window.call.control, Value::nil())?;
+        }
+        self.call_iterator_step(CallIteratorStepContext {
+            program,
+            registers,
+            register_cells,
+            window: window.call,
+            depth,
+            fuel,
+            invalid_callee: InvalidIteratorCallee::Call,
+            sync_caller_cells: instruction.b & ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS == 0,
+        })
+        .map(ImplicitStep::Ready)
     }
 
     fn generalized_iterator_after_method(
@@ -19477,8 +19480,8 @@ impl Vm {
         depth: usize,
         fuel: &mut Execution<'_>,
     ) -> Result<CallIteratorStep> {
-        let window = GeneralizedIteratorRegisters::new(instruction.a, instruction.c)?;
-        if instruction.b != ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS {
+        let window = GeneralizedIteratorRegisters::new(instruction)?;
+        if instruction.b & ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS == 0 {
             self.sync_register_cells(registers, register_cells)?;
         }
         self.prepare_call_iterator_from_results(registers, window.call, results)?;
@@ -19490,7 +19493,7 @@ impl Vm {
             depth,
             fuel,
             invalid_callee: InvalidIteratorCallee::Call,
-            sync_caller_cells: instruction.b != ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS,
+            sync_caller_cells: instruction.b & ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS == 0,
         })
     }
 
@@ -19503,10 +19506,24 @@ impl Vm {
         depth: usize,
         fuel: &mut Execution<'_>,
     ) -> Result<CallIteratorStep> {
-        let window = GeneralizedIteratorRegisters::new(instruction.a, instruction.c)?;
+        let window = GeneralizedIteratorRegisters::new(instruction)?;
         window.validate(registers.len())?;
-        let mode = get_number(registers, window.mode)?;
-        if mode == GENERALIZED_ITERATOR_MODE_CALL {
+        let table_iteration = if instruction.b & GENERALIZED_ITERATOR_HAS_TRIPLE != 0 {
+            // Preparation leaves the callable here, or nil for raw table iteration.
+            get_register(registers, window.mode)?.is_nil()
+        } else {
+            let mode = get_number(registers, window.mode)?;
+            if mode != GENERALIZED_ITERATOR_MODE_CALL && mode != GENERALIZED_ITERATOR_MODE_TABLE {
+                return Err(Error::new(ErrorKind::InvalidProgram {
+                    reason: "generalized iterator mode is invalid",
+                }));
+            }
+            mode == GENERALIZED_ITERATOR_MODE_TABLE
+        };
+        if table_iteration {
+            self.table_iterator_step(registers, register_cells, window.call)
+                .map(CallIteratorStep::Complete)
+        } else {
             self.call_iterator_step(CallIteratorStepContext {
                 program,
                 registers,
@@ -19515,15 +19532,8 @@ impl Vm {
                 depth,
                 fuel,
                 invalid_callee: InvalidIteratorCallee::Call,
-                sync_caller_cells: instruction.b != ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS,
+                sync_caller_cells: instruction.b & ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS == 0,
             })
-        } else if mode == GENERALIZED_ITERATOR_MODE_TABLE {
-            self.table_iterator_step(registers, register_cells, window.call)
-                .map(CallIteratorStep::Complete)
-        } else {
-            Err(Error::new(ErrorKind::InvalidProgram {
-                reason: "generalized iterator mode is invalid",
-            }))
         }
     }
 
@@ -19592,42 +19602,46 @@ impl Vm {
         )? {
             return Ok(CallIteratorStep::Complete(advanced));
         }
-        let flow = if let Some((handle, kind)) = function {
-            self.check_recursion_depth(depth)?;
-            // Builtin rejection does not execute guests or mutate the heap.
-            // Reuse its resolution, but keep ordinary non-iterator calls on
-            // their existing entry path. Both routes use the same executors.
-            if let Some(results) = self.try_leaf_bytecode_handle(kind, handle, depth, fuel)? {
-                VmFlow::Return(results)
+        // Luau's FORGLOOP calls the iterator through luaD_call. A
+        // deferred target retains this boundary in its IteratorStep caller.
+        let flow = self.with_non_yieldable_native_call(|vm| {
+            if let Some((handle, kind)) = function {
+                vm.check_recursion_depth(depth)?;
+                // Builtin rejection does not execute guests or mutate the heap.
+                // Reuse its resolution, but keep ordinary non-iterator calls on
+                // their existing entry path. Both routes use the same executors.
+                if let Some(results) = vm.try_leaf_bytecode_handle(kind, handle, depth, fuel)? {
+                    Ok(VmFlow::Return(results))
+                } else {
+                    let (kind, bytecode_data) =
+                        vm.heap.function_dispatch_data(handle).ok_or_else(|| {
+                            Error::new(ErrorKind::InvalidProgram {
+                                reason: "function handle is missing",
+                            })
+                        })?;
+                    vm.call_function_kind_with_site_resumable(
+                        program,
+                        iterator,
+                        handle,
+                        kind,
+                        bytecode_data,
+                        &[state, control],
+                        depth,
+                        vm.iterator_call_site(program),
+                        fuel,
+                    )
+                }
             } else {
-                let (kind, bytecode_data) =
-                    self.heap.function_dispatch_data(handle).ok_or_else(|| {
-                        Error::new(ErrorKind::InvalidProgram {
-                            reason: "function handle is missing",
-                        })
-                    })?;
-                self.call_function_kind_with_site_resumable(
+                vm.call_value_with_site_resumable(
                     program,
                     iterator,
-                    handle,
-                    kind,
-                    bytecode_data,
                     &[state, control],
                     depth,
-                    self.iterator_call_site(program),
+                    vm.iterator_call_site(program),
                     fuel,
-                )?
+                )
             }
-        } else {
-            self.call_value_with_site_resumable(
-                program,
-                iterator,
-                &[state, control],
-                depth,
-                self.iterator_call_site(program),
-                fuel,
-            )?
-        };
+        })?;
         let results = match flow {
             VmFlow::Call(request) => return Ok(CallIteratorStep::Call(request)),
             VmFlow::Return(results) => results,
@@ -19659,60 +19673,66 @@ impl Vm {
         else {
             return Ok(None);
         };
-        self.check_recursion_depth(depth)?;
-        let args = [state, control];
-        let extra_fuel = self.native_extra_fuel_cost(handle, native, &args);
-        charge_fuel(&mut fuel.state.fuel, fuel.state.fuel_limit, extra_fuel)?;
+        // These are still callable iterators. Only the specialized table
+        // and array loop paths bypass the native call boundary.
+        self.with_non_yieldable_native_call(|vm| {
+            vm.check_recursion_depth(depth)?;
+            let args = [state, control];
+            let extra_fuel = vm.native_extra_fuel_cost(handle, native, &args);
+            charge_fuel(&mut fuel.state.fuel, fuel.state.fuel_limit, extra_fuel)?;
 
-        let table = state
-            .as_table()
-            .ok_or_else(|| Error::new(ErrorKind::TypeError { expected: "table" }))?;
-        let entry = match native {
-            NativeFunction::Next => {
-                match self.table_next_after(table, control).ok_or_else(|| {
-                    Error::new(ErrorKind::InvalidProgram {
-                        reason: "next table handle is missing",
-                    })
-                })? {
-                    TableNext::Entry(key, value) => Some((key, value)),
-                    TableNext::End => None,
-                    TableNext::InvalidKey => return Err(Error::new(ErrorKind::InvalidKeyToNext)),
+            let table = state
+                .as_table()
+                .ok_or_else(|| Error::new(ErrorKind::TypeError { expected: "table" }))?;
+            let entry = match native {
+                NativeFunction::Next => {
+                    match vm.table_next_after(table, control).ok_or_else(|| {
+                        Error::new(ErrorKind::InvalidProgram {
+                            reason: "next table handle is missing",
+                        })
+                    })? {
+                        TableNext::Entry(key, value) => Some((key, value)),
+                        TableNext::End => None,
+                        TableNext::InvalidKey => {
+                            return Err(Error::new(ErrorKind::InvalidKeyToNext))
+                        }
+                    }
                 }
-            }
-            NativeFunction::INext => {
-                if !self.heap.has_table(table) {
-                    return Err(Error::new(ErrorKind::InvalidProgram {
-                        reason: "inext table handle is missing",
-                    }));
+                NativeFunction::INext => {
+                    if !vm.heap.has_table(table) {
+                        return Err(Error::new(ErrorKind::InvalidProgram {
+                            reason: "inext table handle is missing",
+                        }));
+                    }
+                    let index = number_arg(control)?;
+                    let next_index = binary(NumericOp::Add, index, 1.0);
+                    let Some(one_based_index) = array_iterator_index(next_index) else {
+                        return Ok(Some(false));
+                    };
+                    let value = vm
+                        .heap
+                        .array_get(table, one_based_index)
+                        .unwrap_or_else(Value::nil);
+                    (value.kind() != ValueKind::Nil).then_some((Value::number(next_index), value))
                 }
-                let index = number_arg(control)?;
-                let next_index = binary(NumericOp::Add, index, 1.0);
-                let Some(one_based_index) = array_iterator_index(next_index) else {
-                    return Ok(Some(false));
-                };
-                let value = self
-                    .heap
-                    .array_get(table, one_based_index)
-                    .unwrap_or_else(Value::nil);
-                (value.kind() != ValueKind::Nil).then_some((Value::number(next_index), value))
-            }
-            _ => unreachable!("builtin iterator fast path only accepts next and inext"),
-        };
-        let Some((key, value)) = entry else {
-            return Ok(Some(false));
-        };
-        set_register(registers, window.control, key)?;
-        for index in 0..window.visible_count {
-            let visible = window.visible_register(index)?;
-            let value = match index {
-                0 => key,
-                1 => value,
-                _ => Value::nil(),
+                _ => unreachable!("builtin iterator fast path only accepts next and inext"),
             };
-            set_register(registers, visible, value)?;
-            clear_register_cell(register_cells, visible)?;
-        }
-        Ok(Some(true))
+            let Some((key, value)) = entry else {
+                return Ok(Some(false));
+            };
+            set_register(registers, window.control, key)?;
+            for index in 0..window.visible_count {
+                let visible = window.visible_register(index)?;
+                let value = match index {
+                    0 => key,
+                    1 => value,
+                    _ => Value::nil(),
+                };
+                set_register(registers, visible, value)?;
+                clear_register_cell(register_cells, visible)?;
+            }
+            Ok(Some(true))
+        })
     }
 
     fn iterator_is_callable(&mut self, iterator: Value) -> Result<bool> {
@@ -22748,11 +22768,10 @@ fn add_vm_control_memory(vm: &Vm, usage: &mut MemoryUsage) {
     add_vm_dynamic_map_memory(vm, usage);
 }
 
-fn add_vm_cached_control_memory(vm: &Vm, usage: &mut MemoryUsage) {
-    let (extension_live, extension_reserved) = vm.extensions.memory_usage();
-    usage.add(extension_live, extension_reserved);
-    usage.add_vec(&vm.host_function_bindings);
-    usage.add_vec(&vm.host_object_types);
+// The outer binding vectors can reserve capacity before installation succeeds.
+// Count those directly. Only the immutable contents are cached.
+fn host_definition_memory(vm: &Vm) -> MemoryUsage {
+    let mut usage = MemoryUsage::default();
     for binding in &vm.host_object_types {
         let definition = &binding.definition;
         usage.add(definition.name.len(), definition.name.capacity());
@@ -22798,6 +22817,18 @@ fn add_vm_cached_control_memory(vm: &Vm, usage: &mut MemoryUsage) {
             }
         }
     }
+    usage
+}
+
+fn add_vm_cached_control_memory(vm: &Vm, usage: &mut MemoryUsage) {
+    let (extension_live, extension_reserved) = vm.extensions.memory_usage();
+    usage.add(extension_live, extension_reserved);
+    usage.add_vec(&vm.host_function_bindings);
+    usage.add_vec(&vm.host_object_types);
+    let definitions = vm
+        .host_definition_memory
+        .unwrap_or_else(|| host_definition_memory(vm));
+    usage.add(definitions.live_bytes, definitions.reserved_bytes);
     let module_cache_node_overhead = size_of::<usize>().saturating_mul(4);
     for cohort in vm.module_cohorts.values() {
         usage.add(
@@ -24228,7 +24259,15 @@ struct GeneralizedIteratorRegisters {
 }
 
 impl GeneralizedIteratorRegisters {
-    fn new(mode: u8, visible_count: u8) -> Result<Self> {
+    fn new(instruction: Instruction) -> Result<Self> {
+        let mode = instruction.a;
+        let visible_count = instruction.c;
+        if instruction.b & GENERALIZED_ITERATOR_HAS_TRIPLE != 0 {
+            return Ok(Self {
+                mode,
+                call: CallIteratorRegisters::generic(mode, visible_count)?,
+            });
+        }
         if visible_count == 0 {
             return Err(Error::new(ErrorKind::InvalidProgram {
                 reason: "generalized iterator requires at least one visible variable",
@@ -29010,6 +29049,42 @@ mod inline_cache_tests {
                 vm.heap.upvalue_get(cell).and_then(Value::as_number),
                 Some(7.0)
             );
+        }
+    }
+
+    #[test]
+    fn dynamically_resolved_builtin_iterators_obey_the_native_call_limit() {
+        let program = Program::new(
+            Function::new(vec![Instruction::new(Opcode::Halt, 0, 0, 0)], 1),
+            vec![],
+        );
+        let mut vm = Vm::new(Profile::ReproducibleStandard);
+        let table = vm.heap.alloc_array_table(&[Value::number(7.0)]);
+        for (native, control) in [
+            (NativeFunction::Next, Value::nil()),
+            (NativeFunction::INext, Value::number(0.0)),
+        ] {
+            let iterator = native_function_value(&mut vm.heap, native, vm.globals);
+            let mut registers = [iterator, Value::table(table), control, Value::nil()];
+            let mut cells = [None; 4];
+            vm.active_native_calls = LUAU_NATIVE_CALL_LIMIT - 2;
+            test_execution!(fuel = None);
+
+            let error = vm
+                .generic_call_iterator_step(
+                    &program,
+                    &mut registers,
+                    &mut cells,
+                    Instruction::new(Opcode::GenericCallPrep, 0, 0, 1),
+                    0,
+                    &mut fuel,
+                )
+                .err()
+                .expect("callable builtin must hit the native-call limit");
+            assert_eq!(error.to_string(), "C stack overflow");
+            assert_eq!(error.native_call_depth, LUAU_NATIVE_CALL_LIMIT);
+            assert_eq!(vm.active_native_calls, LUAU_NATIVE_CALL_LIMIT - 2);
+            assert_eq!(vm.non_yieldable_depth, 0);
         }
     }
 

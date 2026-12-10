@@ -12,7 +12,7 @@ The [live attack fixture](live-effects/EGM.md) verifies that guest failure prese
 
 With `player-jit,aot-evidence`, [live_reload.rs](tests/live_reload.rs) requires the edited helper's exact prototype to enter runtime-generated code under ordinary VM fuel and memory limits. It replays the same input with interpreter-only observation and checks the strict diagnostic, damage and score. Loop cases compare native and interpreted nested numeric loops and generic iterators. They check short-circuit branches, native resumption after iterator calls and source spans at fuel exhaustion. A lazy chunk bundle checks actual Cranelift initializer entry on first require, cache reuse, stale rejection and late activation after bytecode initialization. [live_edit_effects.rs](tests/live_edit_effects.rs) requires runtime-generated entries for the attack and its continuation after the damage event.
 
-The [desktop package check](../../tools/check-player-package.py) copies the built live-edit game and attack tests into an isolated install. The game checks a blocked loopback connection, then verifies the two VM execution tiers, state, stale reply and code retirement. The installer test runs the interpreted and compiled attack cases as separate exact test invocations.
+The [desktop package check](../../tools/check-player-package.py) copies the built live-edit game and attack tests into an isolated install. The game checks a blocked loopback connection, then verifies the two VM execution tiers, state, stale reply and code retirement. The installer runs the interpreted attack, compiled attack and suspended compiled revision cases as separate exact test invocations.
 
 The [live edit fixture](live-edit/EGM.md) checks a real mod-directory edit through the downstream Cargo bundle and public staged API. Run `cargo test --locked --test live_reload` on Linux or macOS.
 
@@ -20,7 +20,7 @@ The `round` strict bundle and [chunk host](src/chunk_main.rs) exercise compiled 
 
 The [suspension bundle](counter/suspension.luau) and [tests](tests/suspension.rs) check resumed guest frames, host effects, errors and calls through runtime-compiled source in two independent VMs.
 
-The [data fixture](counter/data.luau) checks table identity, mutation, metamethods and iterator suspension in strict chunk mode. The [data tests](src/data_tests.rs) compare the public generated and interpreter-only execution modes. The [library fixture](counter/library.luau) and [public API test](tests/library_operations.rs) check math, binary strings, buffers, vectors, a sort comparator and userdata metamethods, including their guest-visible side effects.
+The [data fixture](counter/data.luau) checks table identity, mutation, metamethods, iterator yield boundaries and constructor resumption in strict chunk mode. The [data tests](src/data_tests.rs) compare the public generated and interpreter-only execution modes. The [library fixture](counter/library.luau) and [public API test](tests/library_operations.rs) check math, binary strings, buffers, vectors, a sort comparator and userdata metamethods, including their guest-visible side effects.
 
 [Module fixtures](modules/EGM.md) exercise computed selection, installation-scoped dependencies, runtime-source reentry and resumed module initializers. The package check launches a separate executable that runs two VMs and their selected initializers after its source directory is removed.
 
