@@ -54,3 +54,5 @@ Call paths execute guest and host callbacks, charge fuel, and mutate VM state. `
 ## Verification
 
 From the repository root, run `cargo test --locked -p rustia-vm` and `cargo test --locked -p rustia --test yieldable_require`.
+
+GC tracing uses the heap-backed roots of saved bytecode frames and their pending calls. The frames still retain their complete register and argument values for resumption. [Pinned deep-call fixture](../../../../conformance/upstream/luau-0.709/tests/conformance/calls.luau)
