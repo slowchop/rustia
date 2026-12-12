@@ -36,9 +36,9 @@ The [launch record](public-source-activation.md) links the runs and lists the pl
 The dispatch-only [`quick.yml`](https://github.com/slowchop/rustia/issues/98)
 and `bulk.yml` workflows are the hosted checks dispatched by the CI controller.
 Both use protected `main` policy, read-only hosted runners and exact candidate
-commits. Quick runs the early checks. Bulk stops after each failed stage: Quick
-first, portable, dependency and differential checks second, then the full
-platform and preflight suite. Bulk uses protected license policy and the RustSec
+commits. Quick runs the early checks. Bulk runs Quick and the dependency audit
+together, then runs portable and differential checks if both pass. The full
+platform, corpus and preflight suite follows. Bulk uses protected license policy and the RustSec
 database to check the candidate's Cargo dependencies. The main ruleset requires
 the `Rustia Bulk` status through the merge queue.
 
@@ -258,6 +258,8 @@ Cargo also writes `rustia-aot-inventory.json` to `OUT_DIR`. It lists packaged in
 Cargo bundles may set `mode = "chunk"` or `"strict-chunk"` to build ordinary Luau initializers and nested functions. Generated Rust handles supported branches, loops and returns, and reenters the same VM frame after a helper call. Strict builds reject a missing operation even in an uncalled function. `AotBundle::run` returns every value from a fresh installation. The [round example](../demos/gameplay-aot/src/chunk_main.rs) runs its compiled initializer and returned function with its Luau files removed. [Chunk compiler scope](https://github.com/slowchop/rustia/issues/166)
 
 Generated chunks charge the VM's logical instructions, use its collector and follow the active service policy. The downstream game compares the same compiled and interpreted functions across fuel failure, collection during suspension, memory exhaustion, rollback and recovery. A host can pass a validated `bundle.stateless_entry()?` to `invoke_entry_into` for a hardened decision with the same record limits and reset lifecycle. [Execution policy tests](../demos/gameplay-aot/tests/execution_policies.rs) · [Hardened stateless entries](77-hardened-leaf-environment.md#stateless-compiled-entries)
+
+Generalized loops prepare a single call or vararg expression from its first three results. A returned table follows the same iteration rules as a local table. A returned iterator function receives its state and initial control. See [generic for conformance](50-conformance.md).
 
 Generated chunks use the VM's table operations, captured values, library calls and iterator continuations. The [data fixture](../demos/gameplay-aot/counter/data.luau) checks all four constructor append forms, suspended iterators, read-only writes and instruction accounting. The [library fixture](../demos/gameplay-aot/counter/library.luau) checks a packaged sort comparator and userdata metamethods alongside numeric, binary-string, vector and buffer operations. The [linked corpus gate](../conformance/README.md#linked-native-corpus) checks the applicable pinned fixtures in both optimizer configurations. The report checks each [expected error phase](../conformance/compiled-error-phases.tsv) and requires shard zero to record execution of the five host opcode controls in both VMs. It also checks that strict mode detects a missing uncalled prototype and a fallback to interpreted code. The [module lifecycle tests](../demos/gameplay-aot/src/modules_main.rs) compare cache identity, failed and cancelled loads, suspended module and importer reentry, and packaged calls through runtime-supplied code. Remaining target acceptance is tracked under [whole-program AOT](https://github.com/slowchop/rustia/issues/164).
 

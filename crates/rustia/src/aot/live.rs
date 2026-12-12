@@ -10,7 +10,7 @@ use rustia_compiler::{
 };
 use rustia_parser::parse_source_bytes;
 use rustia_vm::{vm::AotCallback, ModuleResolver, Program, ResolvedModule, RetainedValue, Vm};
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
 use std::path::Path;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -20,10 +20,10 @@ use std::{
     },
 };
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
 #[path = "mod_dir.rs"]
 mod mod_dir;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
 use mod_dir::ModDirectory;
 
 type Sources = BTreeMap<&'static str, Arc<[u8]>>;
@@ -109,7 +109,7 @@ pub struct LiveAotMount {
     pending: BTreeMap<&'static str, Option<Arc<[u8]>>>,
     pending_error: Option<String>,
     revision: u64,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
     directories: Vec<ModDirectory>,
 }
 
@@ -133,7 +133,7 @@ impl AotBundle {
             pending: BTreeMap::new(),
             pending_error: None,
             revision: 0,
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
             directories: Vec::new(),
         })
     }
@@ -422,8 +422,9 @@ impl LiveAotMount {
     ///
     /// Directories are searched in the order added. Only declared editable
     /// paths may be granted. The mount keeps the opened directory handle.
-    /// Hosts without confined directory lookup can supply bytes with [Self::stage].
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    /// Android permits one path component per grant. A host can supply bytes
+    /// for nested modules with [Self::stage].
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
     pub fn add_mod_directory(&mut self, path: &Path, replacements: &[&str]) -> Result<()> {
         let grants = replacements
             .iter()
@@ -447,7 +448,7 @@ impl LiveAotMount {
     /// cannot be read rejects the scan. Apply stays blocked until a successful
     /// scan or an explicit discard. Call this before the first gameplay entry
     /// to pick up overrides already present on disk.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
     pub fn stage_mod_files(&mut self) -> Result<()> {
         self.pending.clear();
         let outcome = (|| {
