@@ -115,44 +115,10 @@ fn interpreted_partial_failure() -> Result<()> {
 ))]
 #[test]
 fn compiled_partial_failure() -> Result<()> {
-    use rustia::LiveActivation;
-    use rustia_player_jit::{Dispatch, NativeCode, PlayerCompiler};
-    use std::time::{Duration, Instant};
-
     let mut game = Match::new()?;
     let attack = game.publish(FAILING_ATTACK, 1)?;
-    let edit = game.mount.accepted_edit(ATTACK).expect("published attack");
-    let mut compiler = PlayerCompiler::new(256 * 1024, 256 * 1024).unwrap();
-    let mount = compiler.register().unwrap();
-    compiler.queue(mount);
-    assert_eq!(
-        compiler
-            .dispatch(|_| Some((edit.clone(), edit.shared_source())))
-            .unwrap(),
-        Dispatch::Submitted(mount)
-    );
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let reply = loop {
-        if let Some(reply) = compiler.try_reply().unwrap() {
-            break reply;
-        }
-        assert!(Instant::now() < deadline, "compiler did not reply");
-        std::thread::yield_now();
-    };
-    assert_eq!(reply.mount, mount);
-    let NativeCode::Trace(code) = reply.code.unwrap() else {
-        panic!("expected the compiled attack body");
-    };
-    let pcs = Arc::new(Mutex::new(Vec::new()));
-    let compiled_pcs = pcs.clone();
-    assert_eq!(
-        game.mount
-            .activate_generated(&mut game.vm, &reply.input, move |frame, pc| {
-                compiled_pcs.lock().unwrap().push(pc);
-                code.execute(frame, pc)
-            },)?,
-        LiveActivation::Activated
-    );
+    let mut compiler = AttackCompiler::new();
+    let pcs = compiler.promote(&mut game)?;
 
     game.assert_enemy(100, &[]);
     #[cfg(feature = "aot-evidence")]
@@ -187,4 +153,135 @@ fn compiled_partial_failure() -> Result<()> {
         evidence.require_runtime_generated(rows[0].module, Some(0))?;
     }
     game.assert_recovery()
+}
+
+#[cfg(all(
+    feature = "player-jit",
+    any(target_os = "linux", target_os = "macos"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+struct AttackCompiler {
+    worker: rustia_player_jit::PlayerCompiler<rustia::LiveAotEdit>,
+    mount: rustia_player_jit::MountId,
+}
+
+#[cfg(all(
+    feature = "player-jit",
+    any(target_os = "linux", target_os = "macos"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+impl AttackCompiler {
+    fn new() -> Self {
+        let mut worker = rustia_player_jit::PlayerCompiler::new(256 * 1024, 256 * 1024).unwrap();
+        let mount = worker.register().unwrap();
+        Self { worker, mount }
+    }
+
+    fn promote(&mut self, game: &mut Match) -> Result<Arc<Mutex<Vec<usize>>>> {
+        use rustia::LiveActivation;
+        use rustia_player_jit::{Dispatch, NativeCode};
+        use std::time::{Duration, Instant};
+
+        let edit = game.mount.accepted_edit(ATTACK).expect("published attack");
+        self.worker.queue(self.mount);
+        assert_eq!(
+            self.worker
+                .dispatch(|_| Some((edit.clone(), edit.shared_source())))
+                .unwrap(),
+            Dispatch::Submitted(self.mount)
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let reply = loop {
+            if let Some(reply) = self.worker.try_reply().unwrap() {
+                break reply;
+            }
+            assert!(Instant::now() < deadline, "compiler did not reply");
+            std::thread::yield_now();
+        };
+        assert_eq!(reply.mount, self.mount);
+        let NativeCode::Trace(code) = reply.code.unwrap() else {
+            panic!("expected the compiled attack body");
+        };
+        let pcs = Arc::new(Mutex::new(Vec::new()));
+        let compiled_pcs = pcs.clone();
+        assert_eq!(
+            game.mount
+                .activate_generated(&mut game.vm, &reply.input, move |frame, pc| {
+                    compiled_pcs.lock().unwrap().push(pc);
+                    code.execute(frame, pc)
+                })?,
+            LiveActivation::Activated
+        );
+        Ok(pcs)
+    }
+}
+
+#[cfg(all(
+    feature = "player-jit",
+    any(target_os = "linux", target_os = "macos"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn compiled_suspended_attack_finishes_its_original_revision() -> Result<()> {
+    let mut game = Match::new()?;
+    let mut compiler = AttackCompiler::new();
+    let attack = game.publish(
+        br#"return function(enemy_id)
+            apply_damage(enemy_id, 20)
+            coroutine.yield("winding up")
+            apply_damage(enemy_id, 5)
+            error("old attack failed")
+        end"#,
+        1,
+    )?;
+    let old_pcs = compiler.promote(&mut game)?;
+    let old_bytes = compiler.worker.code_bytes();
+    assert!(old_bytes > 0);
+
+    let globals = game.vm.globals()?;
+    globals.set_live(&mut game.vm, "attack", &attack.as_value())?;
+    drop(attack);
+    game.vm.exec(
+        r#"
+        sleeping = coroutine.create(function() return attack(7) end)
+        local ok, phase = coroutine.resume(sleeping)
+        assert(ok and phase == "winding up")
+        attack = nil
+        "#,
+    )?;
+    game.assert_enemy(80, &[(7, 20)]);
+    let parked_entries = old_pcs.lock().unwrap().len();
+    assert!(parked_entries > 1);
+
+    let replacement = game.publish(
+        b"return function(enemy_id) apply_damage(enemy_id, 30) end",
+        2,
+    )?;
+    replacement.call::<_, ()>(&mut game.vm, 7)?;
+    game.assert_enemy(50, &[(7, 20), (7, 30)]);
+
+    let new_pcs = compiler.promote(&mut game)?;
+    replacement.call::<_, ()>(&mut game.vm, 7)?;
+    game.assert_enemy(20, &[(7, 20), (7, 30), (7, 30)]);
+    assert_eq!(new_pcs.lock().unwrap().first().copied(), Some(0));
+    assert_eq!(old_pcs.lock().unwrap().len(), parked_entries);
+    let combined_bytes = compiler.worker.code_bytes();
+    assert!(combined_bytes > old_bytes);
+
+    game.vm.exec("collectgarbage('collect')")?;
+    assert_eq!(compiler.worker.code_bytes(), combined_bytes);
+    game.vm.exec(
+        r#"
+        local ok, message = coroutine.resume(sleeping)
+        sleeping = nil
+        assert(not ok and string.find(message, "old attack failed", 1, true))
+        "#,
+    )?;
+    game.assert_enemy(15, &[(7, 20), (7, 30), (7, 30), (7, 5)]);
+    let pcs = old_pcs.lock().unwrap();
+    assert!(pcs.len() > parked_entries);
+    assert!(pcs[parked_entries..].iter().all(|&pc| pc > 0));
+    game.vm.exec("collectgarbage('collect')")?;
+    assert_eq!(compiler.worker.code_bytes(), combined_bytes - old_bytes);
+    Ok(())
 }

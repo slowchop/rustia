@@ -11,7 +11,11 @@ pub use portable::{PortableEdit, PortableEntries};
 #[cfg(any(
     all(
         any(target_arch = "aarch64", target_arch = "x86_64"),
-        any(target_os = "linux", target_os = "macos")
+        any(
+            target_os = "linux",
+            target_os = "macos",
+            all(target_os = "android", target_arch = "aarch64")
+        )
     ),
     all(target_arch = "wasm32", target_os = "unknown")
 ))]
@@ -20,7 +24,11 @@ mod scalar_shape;
 #[cfg(any(
     all(
         any(target_arch = "aarch64", target_arch = "x86_64"),
-        any(target_os = "linux", target_os = "macos")
+        any(
+            target_os = "linux",
+            target_os = "macos",
+            all(target_os = "android", target_arch = "aarch64")
+        )
     ),
     all(target_arch = "wasm32", target_os = "unknown")
 ))]
@@ -28,50 +36,82 @@ pub mod wasm;
 
 #[cfg(all(
     any(target_arch = "aarch64", target_arch = "x86_64"),
-    any(target_os = "linux", target_os = "macos")
+    any(
+        target_os = "linux",
+        target_os = "macos",
+        all(target_os = "android", target_arch = "aarch64")
+    )
 ))]
 #[allow(unsafe_code)]
 mod native;
 
 #[cfg(all(
     any(target_arch = "aarch64", target_arch = "x86_64"),
-    any(target_os = "linux", target_os = "macos")
+    any(
+        target_os = "linux",
+        target_os = "macos",
+        all(target_os = "android", target_arch = "aarch64")
+    )
 ))]
 pub use native::NativeScalar;
 
 #[cfg(all(
     any(target_arch = "aarch64", target_arch = "x86_64"),
-    any(target_os = "linux", target_os = "macos")
+    any(
+        target_os = "linux",
+        target_os = "macos",
+        all(target_os = "android", target_arch = "aarch64")
+    )
 ))]
 mod scalar;
 
 #[cfg(all(
     any(target_arch = "aarch64", target_arch = "x86_64"),
-    any(target_os = "linux", target_os = "macos")
+    any(
+        target_os = "linux",
+        target_os = "macos",
+        all(target_os = "android", target_arch = "aarch64")
+    )
 ))]
 pub use scalar::compile;
 
 #[cfg(all(
     any(target_arch = "aarch64", target_arch = "x86_64"),
-    any(target_os = "linux", target_os = "macos")
+    any(
+        target_os = "linux",
+        target_os = "macos",
+        all(target_os = "android", target_arch = "aarch64")
+    )
 ))]
 mod trace;
 
 #[cfg(all(
     any(target_arch = "aarch64", target_arch = "x86_64"),
-    any(target_os = "linux", target_os = "macos")
+    any(
+        target_os = "linux",
+        target_os = "macos",
+        all(target_os = "android", target_arch = "aarch64")
+    )
 ))]
 pub use trace::{NativeCode, NativeTrace};
 
 #[cfg(all(
     any(target_arch = "aarch64", target_arch = "x86_64"),
-    any(target_os = "linux", target_os = "macos")
+    any(
+        target_os = "linux",
+        target_os = "macos",
+        all(target_os = "android", target_arch = "aarch64")
+    )
 ))]
 mod worker;
 
 #[cfg(all(
     any(target_arch = "aarch64", target_arch = "x86_64"),
-    any(target_os = "linux", target_os = "macos")
+    any(
+        target_os = "linux",
+        target_os = "macos",
+        all(target_os = "android", target_arch = "aarch64")
+    )
 ))]
 pub use worker::{CompileReply, Dispatch, MountId, PlayerCompiler};
 
