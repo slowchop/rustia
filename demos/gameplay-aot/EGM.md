@@ -20,7 +20,7 @@ The `round` strict bundle and [chunk host](src/chunk_main.rs) exercise compiled 
 
 The [suspension bundle](counter/suspension.luau) and [tests](tests/suspension.rs) check resumed guest frames, host effects, errors and calls through runtime-compiled source in two independent VMs.
 
-The [data fixture](counter/data.luau) checks table identity, mutation, metamethods, iterator yield boundaries and constructor resumption in strict chunk mode. The [data tests](src/data_tests.rs) compare the public generated and interpreter-only execution modes. The [library fixture](counter/library.luau) and [public API test](tests/library_operations.rs) check math, binary strings, buffers, vectors, a sort comparator and userdata metamethods, including their guest-visible side effects.
+The [data fixture](counter/data.luau) checks table identity, mutation, metamethods and iterator suspension in strict chunk mode. The [data tests](src/data_tests.rs) compare the public generated and interpreter-only execution modes. The [library fixture](counter/library.luau) and [public API test](tests/library_operations.rs) check math, binary strings, buffers, vectors, a sort comparator and userdata metamethods, including their guest-visible side effects.
 
 [Module fixtures](modules/EGM.md) exercise computed selection, installation-scoped dependencies, runtime-source reentry and resumed module initializers. The package check launches a separate executable that runs two VMs and their selected initializers after its source directory is removed.
 
@@ -35,3 +35,15 @@ The [offline match](match/EGM.md) exercises two host-selected rulesets from one 
 The portable initializer test verifies one first require, rejects a late initializer and enters two promoted prototypes sharing the loaded revision's captured value.
 
 The standalone player also builds for Arm64 Android with the NDK linker. Running it from an isolated directory checks the same bundled stock rules, confined editable directory, interpreter-to-native promotion and executable retirement. Android emulator execution and physical-device qualification are recorded separately in #236.
+
+## iOS portable player acceptance
+
+Build the portable test executable from a clean checkout with the iOS SDK and an external Cargo target directory:
+
+```sh
+cargo test --locked --release --target aarch64-apple-ios \
+  --manifest-path demos/gameplay-aot/Cargo.toml --features player-jit \
+  --test portable_player --no-run --message-format=json
+```
+
+Select the single `portable_player` executable from Cargo's artifact output and record its SHA-256. Use the existing [mobile signing and launch procedure](../../design/96-browser-platform-acceptance.md#reproduce-native-mobile-contracts) to build and verify a development app with no loose Luau files. Require the physical device's connectivity check before and during the offline launch. Run `packaged_portable_edit_preserves_two_matches_and_a_suspended_call` as an exact test. Its host writes the test's embedded edit into the temporary app sandbox, reads and stages that file, and verifies immediate execution, portable promotion and continued execution of a suspended old revision. The second VM keeps the shipped rules and its own damage log. Packaging or simulator builds do not qualify physical-device execution.
