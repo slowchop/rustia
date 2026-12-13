@@ -159,7 +159,7 @@ fn run<I, T, E>(
             any(target_arch = "aarch64", target_arch = "x86_64"),
             any(target_os = "linux", target_os = "macos")
         ),
-        all(target_arch = "aarch64", target_os = "android"),
+        all(target_arch = "aarch64", any(target_os = "android", target_os = "ios")),
         all(
             any(target_arch = "aarch64", target_arch = "x86_64"),
             target_os = "windows"
