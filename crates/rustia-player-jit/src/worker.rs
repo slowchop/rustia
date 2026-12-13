@@ -313,9 +313,14 @@ mod tests {
         let (phase, observed) = mpsc::channel();
         let mut worker = PlayerCompiler::with_compiler(16, 64 * 1024, move |_, _| {
             let started = Instant::now();
-            let code = Err(CompileError::Unsupported);
-            phase.send(started.elapsed()).unwrap();
-            code
+            thread::sleep(Duration::from_millis(1));
+            let elapsed = started.elapsed();
+            assert!(
+                !elapsed.is_zero(),
+                "the test must exercise a nonzero interval"
+            );
+            phase.send(elapsed).unwrap();
+            Err(CompileError::Unsupported)
         })
         .unwrap();
         let mount = worker.register().unwrap();
