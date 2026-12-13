@@ -7,6 +7,8 @@ import json
 import os
 from pathlib import Path
 import platform
+import plistlib
+import re
 import shutil
 import socket
 import subprocess
@@ -18,7 +20,12 @@ MANIFEST = ROOT / "demos/gameplay-aot/Cargo.toml"
 FEATURES = "player-jit,aot-evidence"
 HOSTS = {
     "aarch64-apple-darwin": ("Darwin", "arm64", "macos aarch64"),
+    "x86_64-apple-darwin": ("Darwin", "x86_64", "macos x86_64"),
     "x86_64-unknown-linux-gnu": ("Linux", "x86_64", "linux x86_64"),
+}
+ARM64_JIT_ENTITLEMENTS = {
+    "com.apple.security.cs.allow-jit": True,
+    "com.apple.security.cs.jit-write-allowlist": True,
 }
 RECEIPT = (
     "interpreted=20 sleeping=10 compiled=20 edited_score=80 stock_score=50 "
@@ -26,9 +33,10 @@ RECEIPT = (
 )
 
 
-def build(target, target_dir):
+def build(target, target_dir, hardened):
+    features = FEATURES + ",macos-hardened-jit" if hardened else FEATURES
     common = ["--locked", "--release", "--manifest-path", MANIFEST,
-              "--target", target, "--target-dir", target_dir, "--features", FEATURES]
+              "--target", target, "--target-dir", target_dir, "--features", features]
     subprocess.run(["cargo", "build", *common, "--bin", "rustia-player-live"], check=True)
     result = subprocess.run(
         ["cargo", "test", *common, "--test", "live_edit_effects", "--no-run",
@@ -86,7 +94,52 @@ def run(system, package, name, args):
     return output
 
 
-def verify(system, label, copies, scratch):
+def sign_hardened(executable, entitlements):
+    command = ["/usr/bin/codesign", "--force", "--sign", "-", "--options", "runtime"]
+    if entitlements:
+        with tempfile.NamedTemporaryFile(dir=executable.parent) as plist:
+            plistlib.dump(entitlements, plist)
+            plist.flush()
+            subprocess.run([*command, "--entitlements", plist.name, executable], check=True)
+    else:
+        subprocess.run([*command, executable], check=True)
+    subprocess.run(["/usr/bin/codesign", "--verify", "--strict", executable], check=True)
+    verify_hardened_signature(executable, entitlements)
+
+
+def verify_hardened_signature(executable, entitlements):
+    result = subprocess.run(
+        ["/usr/bin/codesign", "--display", "--verbose=2", "--xml", "--entitlements", "-", executable],
+        check=True,
+        capture_output=True,
+    )
+    if not re.search(rb"^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*\bruntime\b", result.stderr, re.M):
+        raise RuntimeError(f"{executable.name} is missing the Hardened Runtime flag")
+    actual = plistlib.loads(result.stdout) if result.stdout else {}
+    if plistlib.dumps(actual) != plistlib.dumps(entitlements):
+        raise RuntimeError(f"{executable.name} has unexpected signing entitlements")
+
+
+def verify_hardened_denial(system, package, game, address):
+    for name, entitlements in (
+        ("no-jit-entitlement", {}),
+        ("no-jit-write-allowlist", {"com.apple.security.cs.allow-jit": True}),
+    ):
+        executable = package / name
+        shutil.copy2(game, executable)
+        sign_hardened(executable, entitlements)
+        result = subprocess.run(
+            command(system, package, name, [str(package / "data" / name), address]),
+            cwd=package / "data", env={"PATH": "/unavailable", "HOME": str(package / "data")},
+            text=True, capture_output=True, timeout=30,
+        )
+        if (result.returncode != 1 or result.stdout.strip() != "network probe blocked"
+                or "macOS Hardened Runtime JIT arena is unavailable" not in result.stderr):
+            raise RuntimeError(f"{name} did not return the closed JIT error: {result}")
+        print(f"{name}: native publication rejected")
+
+
+def verify(system, label, copies, scratch, entitlements):
     game, attack_tests = copies
     with tempfile.TemporaryDirectory(prefix="rustia-player-package-", dir=scratch) as folder:
         package = Path(folder).resolve()
@@ -96,6 +149,8 @@ def verify(system, label, copies, scratch):
         for source, name in ((game, "game"), (attack_tests, "attack-tests")):
             destination = package / name
             shutil.copy2(source, destination)
+            if entitlements is not None:
+                sign_hardened(destination, entitlements)
             if system == "Linux":
                 linux_libraries(destination, package)
             with destination.open("rb") as handle:
@@ -110,7 +165,10 @@ def verify(system, label, copies, scratch):
                 control, _ = listener.accept()
                 control.close()
             mods = str(package / "data/mods") if system == "Darwin" else "/data/mods"
-            output = run(system, package, "game", [mods, f"{address[0]}:{address[1]}"])
+            probe = f"{address[0]}:{address[1]}"
+            if entitlements:
+                verify_hardened_denial(system, package, game, probe)
+            output = run(system, package, "game", [mods, probe])
             assert output.splitlines() == ["network probe blocked", f"{label}: {RECEIPT}"]
 
         for test in (
@@ -126,8 +184,11 @@ def verify(system, label, copies, scratch):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", choices=HOSTS, required=True)
+    parser.add_argument("--macos-hardened-jit", action="store_true")
     args = parser.parse_args()
     system, machine, label = HOSTS[args.target]
+    if args.macos_hardened_jit and system != "Darwin":
+        parser.error("--macos-hardened-jit requires a macOS target")
     if (platform.system(), platform.machine()) != (system, machine):
         raise RuntimeError(f"requires native {system} {machine}")
     if system == "Darwin" and subprocess.run(
@@ -140,7 +201,11 @@ def main():
     target_dir = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
     scratch = os.environ.get("RUSTIA_PACKAGE_SCRATCH", os.environ.get("RUNNER_TEMP"))
     print("revision=" + subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip())
-    verify(system, label, build(args.target, target_dir), scratch)
+    copies = build(args.target, target_dir, args.macos_hardened_jit)
+    entitlements = None
+    if args.macos_hardened_jit:
+        entitlements = ARM64_JIT_ENTITLEMENTS if machine == "arm64" else {}
+    verify(system, label, copies, scratch, entitlements)
 
 
 if __name__ == "__main__":

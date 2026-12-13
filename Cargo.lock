@@ -2696,6 +2696,7 @@ dependencies = [
 name = "rustia-player-jit"
 version = "0.0.1"
 dependencies = [
+ "cc",
  "cranelift-codegen 0.135.10",
  "cranelift-frontend 0.135.10",
  "cranelift-jit 0.135.10",
