@@ -251,6 +251,13 @@ The source workspace's `rustia-build` crate and opt-in `rustia/aot` feature supp
 
 An attached allocation-free live JIT scalar body can enter under ordinary VM fuel and memory limits. The VM charges the admitted bytecode's exact fuel cost and logical instruction count. It uses the original interpreter checkpoints when the available budget cannot cover the body or execution would reach collection. [Scalar metering](https://github.com/slowchop/rustia/issues/229)
 
+On targets using the portable player tier, `PortableEdit` predecodes a bounded
+instruction array for the accepted body. Its observation handle reports retained
+instruction bytes without retaining the array itself. The count includes branch
+targets and clears after the last callable owner drops. A suspended old revision
+can therefore continue to contribute to the count until its work drains.
+[Portable tier qualification](https://github.com/slowchop/rustia/issues/235).
+
 The [standalone Cargo game](../demos/gameplay-aot/README.md) calls a Rust damage operation from a Luau combat tick and checks the same score closure through interpreted edits, native activation and restoration. The surrounding combat tick executes as bytecode. Eligible arithmetic helpers and bounded numeric entries can execute natively. Profile, budget and collection guards retain the interpreter at observably sensitive boundaries. The published 0.2.0 preview has a separate API surface. [V1 tracking issue](https://github.com/slowchop/rustia/issues/155)
 
 Cargo also writes `rustia-aot-inventory.json` to `OUT_DIR`. It lists packaged initializers, nested prototypes and emitted opcodes. For chunk bundles it identifies linked bodies and any unsupported instruction by program counter and reason. For V1 numeric callbacks it records the eligible instruction prefix. The optional `aot-evidence` feature observes which packaged or runtime-supplied bodies actually entered generated code or the interpreter. A strict report requires a positive generated entry and rejects an interpreted packaged body. The [input census](../conformance/aot-coverage.tsv) records emitted instructions and fallback when the VM receives bytecode alone. The [linked corpus](../conformance/README.md#linked-native-corpus) runs the generated functions and checks whole-program AOT.

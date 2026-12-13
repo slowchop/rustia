@@ -31,10 +31,10 @@ fn portable_loop_reuses_live_state_and_rejects_a_superseded_plan() -> Result<()>
     mount.stage("damage.luau", Some(source))?;
     assert_eq!(mount.apply(&mut vm)?, LiveApply::Applied(1));
     let edit = mount.accepted_edit("damage.luau").unwrap();
-    assert!(matches!(
-        PortableEdit::compile(edit.clone(), 1),
-        Err(CompileError::PortableLimit { .. })
-    ));
+    let size = match PortableEdit::compile(edit.clone(), 1) {
+        Err(CompileError::PortableLimit { bytes, limit: 1 }) => bytes,
+        _ => panic!("expected the portable instruction payload to exceed one byte"),
+    };
     let stale = PortableEdit::compile(edit, 4096).unwrap();
     mount.stage(
         "damage.luau",
@@ -47,6 +47,7 @@ fn portable_loop_reuses_live_state_and_rejects_a_superseded_plan() -> Result<()>
     let (outcome, old_entries) = stale.activate(&mut vm, &mut mount)?;
     assert_eq!(outcome, LiveActivation::Stale);
     assert_eq!(old_entries.count(), 0);
+    assert_eq!(old_entries.retained_instruction_bytes(), 0);
     let entry = mount.entry().clone();
     assert_eq!(entry.call::<_, i32>(&mut vm, 8)?, 20);
 
@@ -55,10 +56,16 @@ fn portable_loop_reuses_live_state_and_rejects_a_superseded_plan() -> Result<()>
     let (outcome, entries) = prepared.activate(&mut vm, &mut mount)?;
     assert_eq!(outcome, LiveActivation::Activated);
     assert_eq!(entries.count(), 0);
+    assert_eq!(entries.retained_instruction_bytes(), size);
     assert_eq!(entry.call::<_, i32>(&mut vm, 8)?, 20);
     assert_eq!(entries.count(), 1);
     assert_eq!(old_entries.count(), 0);
     assert_eq!(*hits.lock().unwrap(), [(7, 20), (7, 20)]);
+    drop(entry);
+    drop(mount);
+    drop(vm);
+    assert_eq!(entries.retained_instruction_bytes(), 0);
+    assert_eq!(entries.count(), 1);
     Ok(())
 }
 
@@ -108,6 +115,7 @@ fn portable_initializer_and_nested_body_share_the_loaded_revision() -> Result<()
     assert_eq!(mount.entry().call::<_, i32>(&mut vm, 20)?, 23);
     assert_eq!(loaded.count(), 1);
     assert_eq!(late.count(), 0);
+    assert_eq!(late.retained_instruction_bytes(), 0);
     assert!(prototypes.iter().all(|entries| entries.count() > 0));
     Ok(())
 }
@@ -166,20 +174,34 @@ fn packaged_portable_edit_preserves_two_matches_and_a_suspended_call(
         "#,
     )?;
     let before_resume = entered.count();
+    let suspended_bytes = entered.retained_instruction_bytes();
     assert!(before_resume > 1);
+    assert!(suspended_bytes > 0);
 
     let second = imported_edit(b"return function(base) return base * 3 end")?;
     mount.stage("damage.luau", Some(&second))?;
     assert_eq!(mount.apply(&mut edited)?, LiveApply::Applied(2));
     assert_eq!(mount.entry().call::<_, i32>(&mut edited, 10)?, 30);
+    let replacement = PortableEdit::compile(mount.accepted_edit("damage.luau").unwrap(), 4096)?;
+    let (outcome, replacement_entries) = replacement.activate(&mut edited, &mut mount)?;
+    assert_eq!(outcome, LiveActivation::Activated);
+    let replacement_bytes = replacement_entries.retained_instruction_bytes();
+    assert!(replacement_bytes > 0);
     assert_eq!(entered.count(), before_resume);
+    assert_eq!(entered.retained_instruction_bytes(), suspended_bytes);
     assert_eq!(
         edited.eval::<i32>(
-            "local ok, value = coroutine.resume(parked); assert(ok, value); return value",
+            "local ok, value = coroutine.resume(parked); parked = nil; assert(ok, value); return value",
         )?,
         6
     );
     assert!(entered.count() > before_resume);
+    edited.exec("collectgarbage('collect')")?;
+    assert_eq!(entered.retained_instruction_bytes(), 0);
+    assert_eq!(
+        replacement_entries.retained_instruction_bytes(),
+        replacement_bytes
+    );
     assert_eq!(stock_mount.entry().call::<_, i32>(&mut stock, 10)?, 10);
     assert_eq!(*hits.lock().unwrap(), [(7, 14), (7, 14), (7, 30), (7, 6)]);
     assert_eq!(*stock_hits.lock().unwrap(), [(7, 10)]);
