@@ -2,8 +2,27 @@
 "use strict";
 // Cargo runner: serve the pinned wasm-bindgen page, then execute it in headless WebKit.
 const { spawn } = require("node:child_process");
-const { webkit } = require("playwright");
+const { errors, webkit } = require("playwright");
 const { requirePassed } = require("./result.cjs");
+
+async function openTestPage(browser, url, retry = true) {
+  const page = await browser.newPage();
+  const logs = [];
+  page.on("console", message => logs.push(message.text()));
+  page.on("pageerror", error => process.stderr.write(`${error}\n`));
+  let response;
+  try {
+    response = await page.goto(url, { waitUntil: "commit", timeout: 30000 });
+  } catch (error) {
+    if (!retry || !(error instanceof errors.TimeoutError)) throw error;
+    console.warn("WebKit test page did not commit within 30 seconds. Retrying once in a fresh page.");
+    await page.close();
+    return openTestPage(browser, url, false);
+  }
+  if (!response?.ok()) throw new Error(`Wasm test page returned HTTP ${response?.status() ?? "no response"}`);
+  return { page, logs };
+}
+
 async function main() {
   let browser;
   let readyResolve, readyReject;
@@ -30,11 +49,7 @@ async function main() {
     clearTimeout(timeout);
     browser = await webkit.launch({ headless: true, timeout: 30000 });
     console.log(`Playwright WebKit ${browser.version()} (headless; not Safari)`);
-    const page = await browser.newPage();
-    const logs = [];
-    page.on("console", message => logs.push(message.text()));
-    page.on("pageerror", error => process.stderr.write(`${error}\n`));
-    await page.goto(url, { timeout: 30000 });
+    const { page, logs } = await openTestPage(browser, url);
     await page.waitForFunction(() => /test result:/.test(document.querySelector("#output")?.textContent ?? ""), undefined, { timeout: 120000 });
     const output = await page.locator("#output").textContent();
     process.stdout.write(output + "\n");

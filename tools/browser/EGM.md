@@ -20,6 +20,7 @@ Pinned Playwright WebKit support for the shared WebAssembly correctness suite. H
 
 - A successful result requires exactly one successful test summary with at least one passing test and zero failures. A launched browser alone is not execution evidence.
 - The test server binds to loopback on an ephemeral port. Server startup, browser launch, navigation, and test completion have bounded waits.
+- Navigation waits for the test document to commit, then waits separately for the test summary. A navigation timeout before commit gets one fresh-page retry. HTTP errors, missing summaries, and failed tests fail the run.
 - Browser and server cleanup runs even when execution or result validation fails.
 
 ## Side Effects
