@@ -289,63 +289,7 @@ jobs:
 
       - name: Execute the installed Windows two-VM player
         shell: powershell
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $target = 'x86_64-pc-windows-msvc'
-          $manifest = 'demos/gameplay-aot/Cargo.toml'
-          $build = Join-Path $env:RUNNER_TEMP 'rustia-player-target'
-          $features = 'player-jit,aot-evidence'
-          cargo build --locked --release --manifest-path $manifest --target-dir $build --target $target --features $features --bin rustia-player-live
-          if ($LASTEXITCODE -ne 0) { throw 'Player build failed' }
-          cargo test --locked --release --manifest-path $manifest --target-dir $build --target $target --features $features --test live_edit_effects
-          if ($LASTEXITCODE -ne 0) { throw 'Player effect tests failed' }
-          $install = Join-Path $env:RUNNER_TEMP ("rustia-player-" + [Guid]::NewGuid().ToString('N'))
-          $firewallRule = Split-Path -Leaf $install
-          New-Item -ItemType Directory -Path $install | Out-Null
-          try {
-            $game = Join-Path $install 'game.exe'
-            Copy-Item -LiteralPath (Join-Path $build "$target/release/rustia-player-live.exe") -Destination $game
-            Get-FileHash -LiteralPath $game -Algorithm SHA256
-            # Windows program firewall rules can allow loopback connections.
-            # Use the hosted runner's existing GitHub connection as the control.
-            $address = Resolve-DnsName github.com -Type A | Where-Object Type -eq A | Select-Object -First 1 -ExpandProperty IPAddress
-            if (-not $address) { throw 'GitHub network control has no IPv4 address' }
-            $probe = "${address}:443"
-            $mods = Join-Path $install 'mods'
-            Push-Location -LiteralPath $install
-            try {
-              $control = & $game $mods $probe --probe-reachable
-              if ($LASTEXITCODE -ne 0 -or ($control -join "`n") -ne 'network probe reachable') {
-                throw "Installed player could not reach the network control before isolation: $control"
-              }
-              $control
-              try {
-                New-NetFirewallRule -Name $firewallRule -DisplayName $firewallRule -Direction Outbound -Action Block -Program $game -Profile Any | Out-Null
-                $output = & $game $mods $probe
-                $expected = @(
-                  'network probe blocked'
-                  'windows x86_64: interpreted=20 sleeping=10 compiled=20 edited_score=80 stock_score=50 listeners=1,1 stale=rejected retired_bytes=0'
-                )
-                if ($LASTEXITCODE -ne 0 -or ($output -join "`n") -ne ($expected -join "`n")) {
-                  throw "Installed player produced an unexpected receipt: $output"
-                }
-                $output
-              } finally {
-                if (Get-NetFirewallRule -Name $firewallRule -ErrorAction SilentlyContinue) {
-                  Remove-NetFirewallRule -Name $firewallRule
-                }
-              }
-              $control = & $game $mods $probe --probe-reachable
-              if ($LASTEXITCODE -ne 0 -or ($control -join "`n") -ne 'network probe reachable') {
-                throw "Installed player could not reach the network control after isolation: $control"
-              }
-              $control
-            } finally {
-              Pop-Location
-            }
-          } finally {
-            Remove-Item -LiteralPath $install -Recurse -Force
-          }
+        run: .\tools\check-windows-player-package.ps1 -Target x86_64-pc-windows-msvc
 
       - name: Verify the full Windows native JIT corpus
         shell: powershell
@@ -354,6 +298,63 @@ jobs:
           foreach ($mode in @('default', 'reachability-exact')) {
             $env:RUSTIA_JIT_CORPUS_MODE = $mode
             cargo test --locked --release -p rustia-player-jit --target x86_64-pc-windows-msvc strict_runtime_corpus -- --ignored --nocapture
+            if ($LASTEXITCODE -ne 0) { throw "Strict Windows JIT corpus failed in $mode mode" }
+          }
+
+  windows-arm64-runtime:
+    if: github.event.repository.private == false && github.event_name == 'workflow_dispatch'
+    name: Native runtime (Windows Arm64)
+    runs-on: windows-11-arm
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: powershell
+    env:
+      RUSTUP_TOOLCHAIN: 1.95.0
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust and verify native host
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'ARM64') { throw 'Expected native Windows Arm64' }
+          # Keep the job independent of shared Rust shims and installations.
+          $toolRoot = Join-Path $env:RUNNER_TEMP 'rustia-windows-toolchain'
+          $env:CARGO_HOME = Join-Path $toolRoot 'cargo'
+          $env:RUSTUP_HOME = Join-Path $toolRoot 'rustup'
+          New-Item -ItemType Directory -Force -Path $toolRoot | Out-Null
+          $installer = Join-Path $toolRoot 'rustup-init.exe'
+          Invoke-WebRequest -UseBasicParsing -Uri 'https://static.rust-lang.org/rustup/archive/1.28.2/aarch64-pc-windows-msvc/rustup-init.exe' -OutFile $installer
+          $expected = 'de9f7d29ccd39efa59a3dda3ec363b396e09b92681229b9b8f6aaa4c84285e9c'
+          if ((Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw 'Rust installer checksum mismatch' }
+          & $installer -y --no-modify-path --profile minimal --default-host aarch64-pc-windows-msvc --default-toolchain 1.95.0
+          if ($LASTEXITCODE -ne 0) { throw "Pinned Rust installation failed with exit code $LASTEXITCODE" }
+          $cargoBin = Join-Path $env:CARGO_HOME 'bin'
+          $env:PATH = "$cargoBin;$env:PATH"
+          $cargoBin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "CARGO_HOME=$env:CARGO_HOME" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RUSTUP_HOME=$env:RUSTUP_HOME" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $version = & (Join-Path $cargoBin 'rustc.exe') -vV
+          if ($LASTEXITCODE -ne 0 -or $version -notcontains 'host: aarch64-pc-windows-msvc') { throw 'Rust compiler host does not match Windows Arm64' }
+      - name: Execute native player JIT contracts
+        run: |
+          cargo test --locked -p rustia-player-jit --target aarch64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Windows Arm64 player JIT contracts failed' }
+
+      - name: Execute the installed Windows two-VM player
+        shell: powershell
+        run: .\tools\check-windows-player-package.ps1 -Target aarch64-pc-windows-msvc
+
+      - name: Verify the full Windows native JIT corpus
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($mode in @('default', 'reachability-exact')) {
+            $env:RUSTIA_JIT_CORPUS_MODE = $mode
+            cargo test --locked --release -p rustia-player-jit --target aarch64-pc-windows-msvc strict_runtime_corpus -- --ignored --nocapture
             if ($LASTEXITCODE -ne 0) { throw "Strict Windows JIT corpus failed in $mode mode" }
           }
 
