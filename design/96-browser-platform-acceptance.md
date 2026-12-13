@@ -800,7 +800,8 @@ python3 tools/package-android-player-test.py --sdk "$ANDROID_HOME" \
   --corpus "$RUSTIA_CORPUS_TESTS" --output "$RUSTIA_TEST_APK"
 ```
 
-The APK uses a temporary test key and requests no network permission. Install it
+The APK requires Android API 35 or later, uses a temporary test key, and
+requests no network permission. Install it
 with `adb -s "$RUSTIA_ANDROID_DEVICE" install "$RUSTIA_TEST_APK"`. Compare the
 installed APK's SHA-256 with the packaged hash and record whether the selected
 Arm64 target is a physical device or emulator. Keep the USB connection active and
