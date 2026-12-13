@@ -778,6 +778,59 @@ never rewrite guest payload bytes. Compare all payloads byte-for-byte with the
 same-candidate native reference. Recheck clean HEAD/source after all runs and
 remove only the generated test app/files when no longer needed.
 
+### Reproduce Android player package qualification
+
+Use the NDK linker described above and Cargo's locked release builds from one
+clean revision. Set an external Cargo target directory. Read the executable
+paths from `--message-format=json`, selecting the named artifacts.
+
+| Cargo command options | Executable |
+| --- | --- |
+| `build --manifest-path demos/gameplay-aot/Cargo.toml --features player-jit,aot-evidence --bin rustia-player-live` | `rustia-player-live` |
+| `test --manifest-path demos/gameplay-aot/Cargo.toml --features player-jit,aot-evidence --test live_edit_effects --no-run` | `live_edit_effects` |
+| `test -p rustia-player-jit --lib --no-run` | `rustia_player_jit` |
+
+Use `--locked --release --target aarch64-linux-android --message-format=json`
+with each command. Then build and verify the development APK with Android
+SDK 35, build-tools 35.0.0 and JDK 17.
+
+```bash
+python3 tools/package-android-player-test.py --sdk "$ANDROID_HOME" \
+  --player "$RUSTIA_PLAYER" --effects "$RUSTIA_EFFECT_TESTS" \
+  --corpus "$RUSTIA_CORPUS_TESTS" --output "$RUSTIA_TEST_APK"
+```
+
+The APK uses a temporary test key and requests no network permission. Install it
+with `adb -s "$RUSTIA_ANDROID_DEVICE" install "$RUSTIA_TEST_APK"`. Compare the
+installed APK's SHA-256 with the packaged hash and record whether the selected
+Arm64 target is a physical device or emulator. Keep the USB connection active and
+verify Airplane Mode is on with Wi-Fi and mobile data off. Use an active TCP
+listener and an ADB reverse mapping to a device loopback port. Check that a
+device shell can reach the listener before using the same port as the app's
+negative control.
+
+```bash
+adb -s "$RUSTIA_ANDROID_DEVICE" shell am start -W \
+  -n org.rustia.playerqualification/.RustiaAndroidTestActivity \
+  --ei mode 0 --ei port "$RUSTIA_PROBE_PORT"
+adb -s "$RUSTIA_ANDROID_DEVICE" shell run-as org.rustia.playerqualification \
+  cat files/receipt.txt
+```
+
+Read the completed receipt and require the application sandbox domain,
+`network probe blocked`, the two-VM promotion and state receipt, all three
+effect tests and `exit=0`. Run this stage before transferring any Luau files.
+Then stage only `git archive "$RUSTIA_CANDIDATE_SHA" conformance/` under the
+test app's private `files/` directory. Verify the archive SHA-256 after transfer
+and extract it there. Launch mode 3 for the five supplemental opcode checks,
+then modes 1 and 2 for the strict default and reachability-exact runs.
+Force-stop the previous launch and remove its receipt before each new one.
+Require one successful test per corpus launch, 718 runtime passes, one expected
+frontend rejection, and zero failures in each frontend. Check all five opcode
+counts in both the interpreter and generated native receipts. Remove the test
+app and reverse mapping after collecting the evidence. A physical-device result
+and production distribution still require their respective acceptance runs.
+
 
 ## Physical iPad Safari execution — 2026-11-14
 
