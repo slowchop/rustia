@@ -1,11 +1,12 @@
 //! Bounded native code publication under macOS Hardened Runtime.
 use super::{backend, CompileError};
+use std::ffi::{c_char, CStr};
 use std::sync::{Mutex, OnceLock};
 
 const CAPACITY: usize = 64 * 1024 * 1024;
 
 unsafe extern "C" {
-    fn rustia_hardened_init(capacity: usize, page: usize) -> bool;
+    fn rustia_hardened_init(capacity: usize, page: usize) -> *const c_char;
     fn rustia_hardened_publish(
         start: usize,
         span: usize,
@@ -19,7 +20,7 @@ struct Arena {
     page: usize,
 }
 
-static ARENA: OnceLock<Option<Arena>> = OnceLock::new();
+static ARENA: OnceLock<Result<Arena, &'static str>> = OnceLock::new();
 
 pub(super) struct HardenedCode {
     arena: &'static Arena,
@@ -36,13 +37,23 @@ impl HardenedCode {
             .get_or_init(|| {
                 let page = region::page::size();
                 // SAFETY: OnceLock invokes the initializer at most once per process.
-                unsafe { rustia_hardened_init(CAPACITY, page) }.then(|| Arena {
+                let failure = unsafe { rustia_hardened_init(CAPACITY, page) };
+                if !failure.is_null() {
+                    // SAFETY: A non-null result points to an immutable, null-terminated C string literal.
+                    let reason = unsafe { CStr::from_ptr(failure) };
+                    return Err(reason.to_str().expect("the C shim returns ASCII"));
+                }
+                Ok(Arena {
                     occupied_pages: Mutex::new(vec![false; CAPACITY / page]),
                     page,
                 })
             })
             .as_ref()
-            .ok_or_else(|| backend("macOS Hardened Runtime JIT arena is unavailable"))?;
+            .map_err(|reason| {
+                backend(format!(
+                    "macOS Hardened Runtime JIT arena is unavailable: {reason}"
+                ))
+            })?;
         let pages = bytes.len().div_ceil(arena.page);
         let mut occupied = arena.occupied_pages.lock().unwrap();
         let start_page = occupied

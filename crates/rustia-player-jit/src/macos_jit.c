@@ -36,46 +36,49 @@ static bool has_entitlement(SecTaskRef task, CFStringRef name) {
     return enabled;
 }
 
-bool rustia_hardened_init(size_t capacity, size_t page) {
+// NULL denotes success. All failure messages are immutable string literals.
+const char *rustia_hardened_init(size_t capacity, size_t page) {
     if (arena != NULL || page < sizeof(struct publication) || capacity == 0 ||
         capacity % page != 0 || capacity > SIZE_MAX - page) {
-        return false;
+        return "invalid arena layout";
     }
     if (__builtin_available(macOS 11.4, *)) {
-        if (pthread_jit_write_with_callback_np == NULL ||
-            !pthread_jit_write_protect_supported_np()) {
-            return false;
+        if (pthread_jit_write_with_callback_np == NULL) {
+            return "the OS lacks the allowlisted JIT writer";
+        }
+        if (!pthread_jit_write_protect_supported_np()) {
+            return "the OS reports no per-thread JIT write protection";
         }
     } else {
-        return false;
+        return "the OS lacks the allowlisted JIT writer";
     }
     SecTaskRef task = SecTaskCreateFromSelf(NULL);
     if (task == NULL) {
-        return false;
+        return "the process signing task is unavailable";
     }
     bool entitled = has_entitlement(task, CFSTR("com.apple.security.cs.allow-jit")) &&
                     has_entitlement(task, CFSTR("com.apple.security.cs.jit-write-allowlist"));
     CFRelease(task);
     if (!entitled) {
-        return false;
+        return "both JIT entitlements are required";
     }
     size_t length = capacity + page;
     void *sealed = mmap(NULL, length, PROT_READ, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (sealed == MAP_FAILED) {
-        return false;
+        return "the non-executable staging mapping was denied";
     }
     void *mapping = mmap(NULL, capacity, PROT_READ | PROT_WRITE | PROT_EXEC,
                          MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
     if (mapping == MAP_FAILED) {
         munmap(sealed, length);
-        return false;
+        return "the MAP_JIT mapping was denied";
     }
     arena_size = capacity;
     staging_size = length;
     page_size = page;
     staging = sealed;
     arena = mapping;
-    return true;
+    return NULL;
 }
 
 static bool valid_span(size_t offset, size_t span, size_t length) {
