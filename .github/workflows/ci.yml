@@ -284,6 +284,9 @@ jobs:
               --test callable_continuations --test numeric_index_contract --test type_grammar
           done
 
+      - name: Execute native player JIT contracts
+        run: cargo test --locked -p rustia-player-jit --target x86_64-pc-windows-msvc
+
   webkit-runtime:
     name: Browser runtime (headless WebKit)
     if: github.event.repository.private == false

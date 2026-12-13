@@ -20,9 +20,10 @@ The separate [Quick](../workflows/quick.yml) and
 controller's typed inputs into stable run titles, use read-only hosted runners
 and verify the exact requested checkout before candidate commands. Quick runs
 the canonical early partition from protected `main`. Bulk runs
-[staged correctness](../workflows/staged-correctness.yml): Quick first, portable
-and differential checks second, then the full platform and preflight suite.
-A failed gate stops later stages. These workflows do not activate the private
+[staged correctness](../workflows/staged-correctness.yml). Quick and the
+dependency audit run in parallel. Both must pass before the portable and
+differential checks start. The full platform, corpus and preflight suite
+follows. A failed gate skips later validation. These workflows do not activate the private
 controller or replace the existing pull-request workflows.
 
 The required checks use standard Ubuntu and macOS VMs. They cover the preflight
