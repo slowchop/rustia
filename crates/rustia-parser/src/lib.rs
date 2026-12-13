@@ -1138,6 +1138,14 @@ impl Parser {
     }
 }
 
+struct OpenBlock {
+    opener: Token,
+    start: usize,
+    condition: Option<Expr>,
+    statements: Vec<Stmt>,
+    locals: usize,
+}
+
 struct SourceParser<'source> {
     tokens: Vec<Token>,
     source: &'source [u8],
@@ -1244,28 +1252,87 @@ impl<'source> SourceParser<'source> {
     }
 
     fn parse_block(&mut self) -> Result<Vec<Stmt>> {
+        let depth = self.active_parse_frames;
+        let loop_depth = self.loop_depth;
+        let mut open_blocks = Vec::new();
+        let result = self.parse_block_statements(&mut open_blocks);
+        if let Some(first) = open_blocks.first() {
+            self.type_function_locals.restore(first.locals);
+        }
+        self.active_parse_frames = depth;
+        self.loop_depth = loop_depth;
+        result
+    }
+
+    fn parse_block_statements(&mut self, open_blocks: &mut Vec<OpenBlock>) -> Result<Vec<Stmt>> {
         let mut statements = Vec::new();
-        while !self.at_any(&[
-            SimpleToken::Eof,
-            SimpleToken::End,
-            SimpleToken::Else,
-            SimpleToken::ElseIf,
-            SimpleToken::Until,
-        ]) {
-            let mut statement = self.parse_statement()?;
+        let mut terminal = false;
+        loop {
+            let mut statement = if terminal
+                || self.at_any(&[
+                    SimpleToken::Eof,
+                    SimpleToken::End,
+                    SimpleToken::Else,
+                    SimpleToken::ElseIf,
+                    SimpleToken::Until,
+                ]) {
+                let Some(block) = open_blocks.last() else {
+                    return Ok(statements);
+                };
+                self.check_block_end(&[SimpleToken::End], &block.opener, "end")?;
+                let end = self.advance().span.end;
+                let block = open_blocks.pop().expect("current block");
+                self.type_function_locals.restore(block.locals);
+                self.active_parse_frames -= 2;
+                let body = std::mem::replace(&mut statements, block.statements);
+                let span = Span::new(block.start, end);
+                if let Some(condition) = block.condition {
+                    self.loop_depth -= 1;
+                    Stmt::While {
+                        condition,
+                        body,
+                        span,
+                    }
+                } else {
+                    Stmt::Do { body, span }
+                }
+            } else if self.at_any(&[SimpleToken::Do, SimpleToken::While]) {
+                // Keep the logical statement and delimited-body frames.
+                self.check_depth(self.active_parse_frames + 1)?;
+                let statement = self.advance().clone();
+                let start = statement.span.start;
+                self.active_parse_frames += 1;
+                let (opener, condition) = if matches!(statement.kind, TokenKind::While) {
+                    let condition = self.parse_expr(0, 0)?;
+                    let opener =
+                        self.expect_simple(SimpleToken::Do, "expected 'do' after while condition")?;
+                    self.loop_depth += 1;
+                    (opener, Some(condition))
+                } else {
+                    (statement, None)
+                };
+                self.check_depth(self.active_parse_frames + 1)?;
+                self.active_parse_frames += 1;
+                open_blocks.push(OpenBlock {
+                    opener,
+                    start,
+                    condition,
+                    statements: std::mem::take(&mut statements),
+                    locals: self.type_function_locals.bindings.len(),
+                });
+                continue;
+            } else {
+                self.parse_statement()?
+            };
             if let Some(semicolon) = self.eat_simple(SimpleToken::Semicolon) {
                 statement.span_mut().end = semicolon.span.end;
             }
-            let terminal = matches!(
+            terminal = matches!(
                 statement,
                 Stmt::Return { .. } | Stmt::Break { .. } | Stmt::Continue { .. }
             );
             statements.push(statement);
-            if terminal {
-                break;
-            }
         }
-        Ok(statements)
     }
 
     fn parse_delimited_block(
@@ -1275,9 +1342,19 @@ impl<'source> SourceParser<'source> {
         expected: &'static str,
     ) -> Result<Vec<Stmt>> {
         let body = self.with_parse_frame(|parser| parser.parse_block())?;
+        self.check_block_end(terminators, &open, expected)?;
+        Ok(body)
+    }
+
+    fn check_block_end(
+        &mut self,
+        terminators: &[SimpleToken],
+        open: &Token,
+        expected: &'static str,
+    ) -> Result<()> {
         let line = self.line_feeds.partition_point(|&lf| lf < open.span.start);
         if !self.at_any(terminators) {
-            let mut error = self.expected_match(&open, expected);
+            let mut error = self.expected_match(open, expected);
             if self.at_simple(SimpleToken::Eof) {
                 error.unclosed_block = Some(Box::new(UnclosedBlock {
                     start: open.span.start,
@@ -1317,7 +1394,7 @@ impl<'source> SourceParser<'source> {
                 self.end_mismatch_suspect = Some((line, name));
             }
         }
-        Ok(body)
+        Ok(())
     }
 
     fn parse_statement(&mut self) -> Result<Stmt> {
@@ -1331,17 +1408,11 @@ impl<'source> SourceParser<'source> {
         if let Some(if_token) = self.eat_simple(SimpleToken::If) {
             return self.parse_if(if_token.span.start);
         }
-        if let Some(while_token) = self.eat_simple(SimpleToken::While) {
-            return self.with_local_scope(|parser| parser.parse_while(while_token.span.start));
-        }
         if let Some(for_token) = self.eat_simple(SimpleToken::For) {
             return self.with_local_scope(|parser| parser.parse_for(for_token.span.start));
         }
         if let Some(repeat_token) = self.eat_simple(SimpleToken::Repeat) {
             return self.with_local_scope(|parser| parser.parse_repeat(repeat_token));
-        }
-        if let Some(do_token) = self.eat_simple(SimpleToken::Do) {
-            return self.with_local_scope(|parser| parser.parse_do(do_token));
         }
         self.parse_non_control_statement()
     }
@@ -1663,18 +1734,6 @@ impl<'source> SourceParser<'source> {
         ))
     }
 
-    fn parse_while(&mut self, start: usize) -> Result<Stmt> {
-        let condition = self.parse_expr(0, 0)?;
-        let open = self.expect_simple(SimpleToken::Do, "expected 'do' after while condition")?;
-        let body = self.parse_loop_body(&[SimpleToken::End], open, "end")?;
-        let end_token = self.expect_simple(SimpleToken::End, "expected 'end' after while block")?;
-        Ok(Stmt::While {
-            condition,
-            body,
-            span: Span::new(start, end_token.span.end),
-        })
-    }
-
     fn parse_for_binding(&mut self, expected: &'static str) -> Result<IdentToken> {
         let name = self.expect_name(expected)?;
         self.parse_binding_annotation()?;
@@ -1749,16 +1808,6 @@ impl<'source> SourceParser<'source> {
             body,
             condition,
             span: Span::new(start, end),
-        })
-    }
-
-    fn parse_do(&mut self, open: Token) -> Result<Stmt> {
-        let start = open.span.start;
-        let body = self.parse_delimited_block(&[SimpleToken::End], open, "end")?;
-        let end_token = self.expect_simple(SimpleToken::End, "expected 'end' after do block")?;
-        Ok(Stmt::Do {
-            body,
-            span: Span::new(start, end_token.span.end),
         })
     }
 
@@ -3957,6 +4006,39 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("parser recursion limit exceeded"));
+    }
+
+    #[test]
+    fn do_blocks_preserve_nesting_and_semicolon_spans_at_the_depth_limit() {
+        let count = super::MAX_PARSE_DEPTH / 2;
+        let source = format!("{}{}", "do ".repeat(count), "end; ".repeat(count));
+        let chunk = parse_source(&source).unwrap();
+        let mut statements = chunk.statements.as_slice();
+        for index in 0..count {
+            let [Stmt::Do { body, span }] = statements else {
+                panic!("expected one do block at depth {index}");
+            };
+            assert_eq!(span.start, index * 3);
+            assert_eq!(span.end, source.len() - index * 5 - 1);
+            statements = body;
+        }
+        assert!(statements.is_empty());
+    }
+
+    #[test]
+    fn nested_while_and_do_blocks_keep_their_loop_context() {
+        let count = super::MAX_PARSE_DEPTH / 4 - 4;
+        let source = format!(
+            "type T = typeof(function() {} break; {} end)",
+            "while true do do ".repeat(count),
+            "end; end; ".repeat(count),
+        );
+        assert!(parse_source(&source).is_ok());
+        let invalid = source.replace(" end)", " break; end)");
+        assert!(parse_source(&invalid)
+            .unwrap_err()
+            .to_string()
+            .contains("break statement must be inside a loop"));
     }
 
     #[test]
