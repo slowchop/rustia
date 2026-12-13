@@ -110,8 +110,14 @@ fn interpreted_partial_failure() -> Result<()> {
 
 #[cfg(all(
     feature = "player-jit",
-    any(target_os = "linux", target_os = "macos"),
-    any(target_arch = "aarch64", target_arch = "x86_64")
+    any(
+        all(
+            any(target_os = "linux", target_os = "macos"),
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
+        all(target_os = "android", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    )
 ))]
 #[test]
 fn compiled_partial_failure() -> Result<()> {
@@ -157,8 +163,14 @@ fn compiled_partial_failure() -> Result<()> {
 
 #[cfg(all(
     feature = "player-jit",
-    any(target_os = "linux", target_os = "macos"),
-    any(target_arch = "aarch64", target_arch = "x86_64")
+    any(
+        all(
+            any(target_os = "linux", target_os = "macos"),
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
+        all(target_os = "android", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    )
 ))]
 struct AttackCompiler {
     worker: rustia_player_jit::PlayerCompiler<rustia::LiveAotEdit>,
@@ -167,8 +179,14 @@ struct AttackCompiler {
 
 #[cfg(all(
     feature = "player-jit",
-    any(target_os = "linux", target_os = "macos"),
-    any(target_arch = "aarch64", target_arch = "x86_64")
+    any(
+        all(
+            any(target_os = "linux", target_os = "macos"),
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
+        all(target_os = "android", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    )
 ))]
 impl AttackCompiler {
     fn new() -> Self {
@@ -218,8 +236,14 @@ impl AttackCompiler {
 
 #[cfg(all(
     feature = "player-jit",
-    any(target_os = "linux", target_os = "macos"),
-    any(target_arch = "aarch64", target_arch = "x86_64")
+    any(
+        all(
+            any(target_os = "linux", target_os = "macos"),
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
+        all(target_os = "android", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    )
 ))]
 #[test]
 fn compiled_suspended_attack_finishes_its_original_revision() -> Result<()> {
