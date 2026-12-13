@@ -9,7 +9,7 @@ use rustia::{
 };
 use rustia_vm::{Function, Instruction};
 use std::{
-    mem::size_of,
+    mem::{size_of, size_of_val},
     sync::{
         atomic::{AtomicUsize, Ordering},
         Arc,
@@ -31,15 +31,49 @@ struct PortableInstruction<T> {
     branch_target: Option<usize>,
 }
 
-/// Counts entries to an installed portable body, including continuation entries.
-///
-/// The counter records portable execution separately from the VM's aggregate
-/// runtime-generated entry count. Holding it does not retain compiled code.
-pub struct PortableEntries(Arc<AtomicUsize>);
+struct PortableStatistics {
+    entries: AtomicUsize,
+    retained_instruction_bytes: AtomicUsize,
+}
+
+struct ActivePortableBody {
+    instructions: Box<[PortableInstruction<GeneratedInstruction>]>,
+    statistics: Arc<PortableStatistics>,
+}
+
+impl ActivePortableBody {
+    fn enter(&self) -> &[PortableInstruction<GeneratedInstruction>] {
+        self.statistics.entries.fetch_add(1, Ordering::Relaxed);
+        &self.instructions
+    }
+}
+
+impl Drop for ActivePortableBody {
+    fn drop(&mut self) {
+        drop(std::mem::take(&mut self.instructions));
+        self.statistics
+            .retained_instruction_bytes
+            .store(0, Ordering::Release);
+    }
+}
+
+/// Observes an installed portable body without retaining its instructions.
+pub struct PortableEntries(Arc<PortableStatistics>);
 
 impl PortableEntries {
+    /// Count entries to the body, including entries after a continuation.
     pub fn count(&self) -> usize {
-        self.0.load(Ordering::Relaxed)
+        self.0.entries.load(Ordering::Relaxed)
+    }
+
+    /// Bytes in this body's retained instruction array, including branch targets.
+    ///
+    /// This measures the same payload as the compile byte limit. Allocator
+    /// overhead, VM state and executable pages are outside the count. A stale
+    /// or ineligible activation returns zero. A live body remains counted while
+    /// any active or suspended call retains it.
+    pub fn retained_instruction_bytes(&self) -> usize {
+        self.0.retained_instruction_bytes.load(Ordering::Acquire)
     }
 }
 
@@ -73,11 +107,16 @@ impl PortableEdit {
         mount: &mut LiveAotMount,
     ) -> rustia::Result<(LiveActivation, PortableEntries)> {
         let Self { edit, target, body } = self;
-        let entries = Arc::new(AtomicUsize::new(0));
-        let recorded = Arc::clone(&entries);
+        let statistics = Arc::new(PortableStatistics {
+            entries: AtomicUsize::new(0),
+            retained_instruction_bytes: AtomicUsize::new(size_of_val(body.as_ref())),
+        });
+        let active = ActivePortableBody {
+            instructions: body,
+            statistics: Arc::clone(&statistics),
+        };
         let execute = move |frame: &mut GeneratedFrame<'_, '_, '_>, pc| {
-            recorded.fetch_add(1, Ordering::Relaxed);
-            run(&body, pc, |pc, operands| {
+            run(active.enter(), pc, |pc, operands| {
                 frame
                     .execute_lowered_instruction(pc, operands)
                     .map(|step| match step {
@@ -95,7 +134,7 @@ impl PortableEdit {
                 mount.activate_generated_prototype(vm, &edit, index, execute)
             }
         }?;
-        Ok((activation, PortableEntries(entries)))
+        Ok((activation, PortableEntries(statistics)))
     }
 }
 
