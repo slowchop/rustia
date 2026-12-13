@@ -116,7 +116,10 @@ fn interpreted_partial_failure() -> Result<()> {
             any(target_arch = "aarch64", target_arch = "x86_64")
         ),
         all(target_os = "android", target_arch = "aarch64"),
-        all(target_os = "windows", target_arch = "x86_64")
+        all(
+            target_os = "windows",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        )
     )
 ))]
 #[test]
@@ -169,7 +172,10 @@ fn compiled_partial_failure() -> Result<()> {
             any(target_arch = "aarch64", target_arch = "x86_64")
         ),
         all(target_os = "android", target_arch = "aarch64"),
-        all(target_os = "windows", target_arch = "x86_64")
+        all(
+            target_os = "windows",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        )
     )
 ))]
 struct AttackCompiler {
@@ -185,7 +191,10 @@ struct AttackCompiler {
             any(target_arch = "aarch64", target_arch = "x86_64")
         ),
         all(target_os = "android", target_arch = "aarch64"),
-        all(target_os = "windows", target_arch = "x86_64")
+        all(
+            target_os = "windows",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        )
     )
 ))]
 impl AttackCompiler {
@@ -242,7 +251,10 @@ impl AttackCompiler {
             any(target_arch = "aarch64", target_arch = "x86_64")
         ),
         all(target_os = "android", target_arch = "aarch64"),
-        all(target_os = "windows", target_arch = "x86_64")
+        all(
+            target_os = "windows",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        )
     )
 ))]
 #[test]
