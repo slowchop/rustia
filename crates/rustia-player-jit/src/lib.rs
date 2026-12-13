@@ -5,6 +5,18 @@ mod compile_error;
 mod lowering;
 mod portable;
 
+#[cfg(all(
+    test,
+    any(
+        all(
+            any(target_arch = "aarch64", target_arch = "x86_64"),
+            any(target_os = "linux", target_os = "macos", target_os = "windows")
+        ),
+        all(target_arch = "aarch64", any(target_os = "android", target_os = "ios"))
+    )
+))]
+mod corpus_tests;
+
 pub use compile_error::CompileError;
 pub use portable::{PortableEdit, PortableEntries};
 

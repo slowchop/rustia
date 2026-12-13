@@ -1503,7 +1503,7 @@
       "version": "0.0.1",
       "manifest": "crates/rustia-player-jit/Cargo.toml",
       "publish": false,
-      "file_count": 22,
+      "file_count": 23,
       "files": [
         ".cargo_vcs_info.json",
         "Cargo.lock",
@@ -1515,6 +1515,7 @@
         "README.md",
         "build.rs",
         "src/compile_error.rs",
+        "src/corpus_tests.rs",
         "src/coverage_tests.rs",
         "src/lib.rs",
         "src/lowering.rs",

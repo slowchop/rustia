@@ -3,11 +3,13 @@
 import argparse
 import datetime
 import hashlib
+import io
 import plistlib
 import re
 import shutil
 import subprocess
-from pathlib import Path
+import tarfile
+from pathlib import Path, PurePosixPath
 
 
 def checked(command, stage):
@@ -18,6 +20,25 @@ def checked(command, stage):
         raise SystemExit(stage + ": failed; inspect signing prerequisites privately") from None
 
 
+def stage_corpus(bundle, archive_bytes):
+    corpus = bundle / 'corpus'
+    corpus.mkdir()
+    with tarfile.open(fileobj=io.BytesIO(archive_bytes)) as archive:
+        for member in archive:
+            relative = PurePosixPath(member.name)
+            if not relative.parts or relative.parts[0] != 'conformance' or '..' in relative.parts:
+                raise ValueError('invalid corpus archive path')
+            path = corpus.joinpath(*relative.parts)
+            if member.isdir():
+                path.mkdir(parents=True, exist_ok=True)
+            elif member.isfile():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with archive.extractfile(member) as source, path.open('xb') as target:
+                    shutil.copyfileobj(source, target)
+            else:
+                raise ValueError('unexpected corpus archive entry')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--executable', required=True, type=Path)
@@ -26,6 +47,7 @@ def main():
     parser.add_argument('--device-udid', required=True)
     parser.add_argument('--bundle-id', required=True)
     parser.add_argument('--output', required=True, type=Path)
+    parser.add_argument('--corpus-revision', help='stage the tracked conformance tree at this Git commit')
     args = parser.parse_args()
     if not re.fullmatch(r'[A-Fa-f0-9]{40}', args.identity):
         parser.error('identity must be an existing certificate SHA-1 fingerprint')
@@ -33,6 +55,8 @@ def main():
         parser.error('invalid bundle identifier')
     if args.output.suffix != '.app' or args.output.exists():
         parser.error('output must be a new .app directory')
+    if args.corpus_revision and not re.fullmatch(r'[0-9a-f]{40}', args.corpus_revision):
+        parser.error('corpus revision must be a full Git commit SHA')
     profile = plistlib.loads(checked(
         ['security', 'cms', '-D', '-i', str(args.profile)], 'Read development profile'))
     certificates = {hashlib.sha1(cert).hexdigest().upper()
@@ -55,6 +79,10 @@ def main():
     entitlements = args.output.parent / (args.output.name + '.entitlements.plist')
     if entitlements.exists():
         parser.error('adjacent scratch entitlements must also be new')
+    corpus = None
+    if args.corpus_revision:
+        corpus = checked(['git', 'archive', '--format=tar', args.corpus_revision + '^{commit}',
+                          '--', 'conformance'], 'Read tracked corpus')
     # Only this new scratch bundle is written. No key, certificate or profile is created.
     args.output.mkdir()
     shutil.copy2(args.executable, args.output / 'RustiaTests')
@@ -69,6 +97,8 @@ def main():
         'UILaunchScreen': {},
     }
     (args.output / 'Info.plist').write_bytes(plistlib.dumps(info))
+    if corpus is not None:
+        stage_corpus(args.output, corpus)
     with entitlements.open('xb') as output:
         output.write(plistlib.dumps({
             'application-identifier': identifier,
@@ -77,11 +107,13 @@ def main():
     checked(['codesign', '--force', '--sign', args.identity, '--entitlements',
                     str(entitlements), '--timestamp=none', str(args.output)], 'Sign scratch app')
     checked(['codesign', '--verify', '--strict', str(args.output)], 'Verify scratch app')
+    if corpus is not None:
+        print('Corpus archive SHA-256: ' + hashlib.sha256(corpus).hexdigest())
     print('Packaged and verified existing development signing in scratch app.')
 
 
 if __name__ == '__main__':
     try:
         main()
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, tarfile.TarError):
         raise SystemExit('iOS test packaging failed; inspect local inputs privately') from None
