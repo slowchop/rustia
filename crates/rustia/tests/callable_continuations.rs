@@ -289,3 +289,48 @@ fn transferred_setfenv_updates_the_resumed_main_frame() -> rustia::Result<()> {
     }
     Ok(())
 }
+
+#[cfg_attr(
+    all(target_arch = "wasm32", target_os = "unknown"),
+    wasm_bindgen_test::wasm_bindgen_test
+)]
+#[cfg_attr(not(all(target_arch = "wasm32", target_os = "unknown")), test)]
+fn nested_coroutine_calls_keep_suspended_threads_and_their_arguments() -> rustia::Result<()> {
+    let mut vm = RustiaBuilder::standard()
+        .fuel(100_000)
+        .recursion_limit(512)
+        .memory_limit_bytes(8 * 1024 * 1024)
+        .build()?;
+    assert!(vm
+        .load(
+            r#"
+            local function callable(f, wrapped)
+                if wrapped then return coroutine.wrap(f) end
+                local thread = coroutine.create(f)
+                return function(...)
+                    local ok, value = coroutine.resume(thread, ...)
+                    assert(ok, value)
+                    return value
+                end
+            end
+            local function make(n, wrapped)
+                return callable(function()
+                    if n == 0 then return coroutine.yield(1) + 1 end
+                    local child = make(n - 1, wrapped)
+                    local resumed = coroutine.yield(child())
+                    return child(resumed) + 1
+                end, wrapped)
+            end
+            for _, wrapped in {true, false} do
+                local outer = make(80, wrapped)
+                assert(outer() == 1)
+                collectgarbage('collect')
+                assert(outer(7) == 88)
+            end
+            return true
+            "#,
+        )
+        .eval::<bool>()?);
+    assert_eq!(vm.load("return 42").eval::<i64>()?, 42);
+    Ok(())
+}
