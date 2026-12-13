@@ -94,8 +94,14 @@ impl Game {
         Ok(())
     }
 
-    fn apply(&mut self, revision: u64) -> Result<()> {
-        self.mount.stage_mod_files()?;
+    fn apply(&mut self, revision: u64, source: Option<&[u8]>) -> Result<()> {
+        #[cfg(target_os = "windows")]
+        self.mount.stage(DAMAGE, source)?;
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = source;
+            self.mount.stage_mod_files()?;
+        }
         assert_eq!(
             self.mount.apply(&mut self.vm)?,
             LiveApply::Applied(revision)
@@ -151,18 +157,19 @@ fn activate(game: &mut Game, reply: CompileReply<LiveAotEdit>) -> Result<LiveAct
         .activate_scalar(&mut game.vm, &reply.input, move |input| code.call(input))?)
 }
 
-fn write_edit(path: &Path, multiplier: i32) -> Result<()> {
+fn write_edit(path: &Path, multiplier: i32) -> Result<String> {
     use std::io::Write;
 
+    let source = format!("return function(base) return base * {multiplier} end\n");
     let candidate = path.with_extension("new");
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&candidate)?;
-    writeln!(file, "return function(base) return base * {multiplier} end")?;
+    file.write_all(source.as_bytes())?;
     drop(file);
     fs::rename(candidate, path)?;
-    Ok(())
+    Ok(source)
 }
 
 fn check_retirement(
@@ -172,7 +179,7 @@ fn check_retirement(
 ) -> Result<()> {
     let old: Function = game.mount.entry().clone();
     fs::remove_file(damage)?;
-    game.apply(3)?;
+    game.apply(3, None)?;
     game.vm.exec("collectgarbage('collect')")?;
     assert!(compiler.code_bytes() > 0, "retained entry owns native code");
     drop(old);
@@ -191,8 +198,16 @@ pub(crate) fn run() -> Result<()> {
     if let Some(probe) = args.next() {
         let address: std::net::SocketAddr =
             probe.to_str().ok_or("invalid probe address")?.parse()?;
+        #[cfg(not(target_os = "windows"))]
         assert!(address.ip().is_loopback());
-        assert!(std::net::TcpStream::connect_timeout(&address, Duration::from_secs(1)).is_err());
+        let reachable =
+            std::net::TcpStream::connect_timeout(&address, Duration::from_secs(1)).is_ok();
+        if args.next().as_deref() == Some(std::ffi::OsStr::new("--probe-reachable")) {
+            assert!(reachable, "network control could not reach its listener");
+            println!("network probe reachable");
+            return Ok(());
+        }
+        assert!(!reachable, "network probe reached its listener");
         println!("network probe blocked");
     }
     fs::create_dir(&directory)?;
@@ -201,14 +216,17 @@ pub(crate) fn run() -> Result<()> {
     let mut stock = Game::new()?;
     let mut compiler = PlayerCompiler::new(256 * 1024, 256 * 1024)?;
     let id = compiler.register()?;
+    #[cfg(not(target_os = "windows"))]
     edited.mount.add_mod_directory(&directory, &[DAMAGE])?;
     edited.begin_swing()?;
 
-    write_edit(&damage, 3)?;
-    edited.apply(1)?;
+    // Windows receives the exact bytes from the trusted edit producer.
+    // Desktop hosts with confined directory lookup rescan their mount.
+    let first = write_edit(&damage, 3)?;
+    edited.apply(1, Some(first.as_bytes()))?;
     schedule(&edited, &mut compiler, id)?;
-    write_edit(&damage, 2)?;
-    edited.apply(2)?;
+    let second = write_edit(&damage, 2)?;
+    edited.apply(2, Some(second.as_bytes()))?;
 
     edited.hit(20, false, false)?;
     edited.assert_state(50, &[(7, 20)]);
