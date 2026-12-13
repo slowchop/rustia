@@ -13,6 +13,7 @@ publish.workspace = true
 description = "Optional native and WebAssembly code generation for Rustia live edits"
 
 [features]
+compile-timing = []
 macos-hardened-jit = ["dep:cc"]
 
 [build-dependencies]
