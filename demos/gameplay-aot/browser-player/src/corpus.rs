@@ -90,3 +90,11 @@ fn link(program: Program) -> Result<Program, String> {
         .with_runtime_generated_bodies(Some(main), functions)
         .map_err(|error| error.to_string())
 }
+
+#[wasm_bindgen]
+pub fn run_opcode_control() -> Result<String, JsValue> {
+    let [interpreted, generated] =
+        rustia_conformance::compiled_corpus::run_runtime_opcode_control(link)
+            .map_err(|error| JsValue::from_str(&error.to_string()))?;
+    Ok(format!("interpreter={interpreted}; generated={generated}"))
+}
