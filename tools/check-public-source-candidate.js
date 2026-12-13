@@ -147,7 +147,7 @@ function selfTest(root) {
     (s) => `${s}\n# secrets.DEPLOY_KEY\n`,
     ...(hosted ? [
       (s) => s.replace("runs-on: macos-15-intel", "runs-on: macos-15"),
-      (s) => s.replace("coverage_tests::strict_runtime_corpus --ignored --nocapture", "coverage_tests::unrelated"),
+      (s) => s.replace("--exact trace::coverage_tests::strict_runtime_corpus --ignored --nocapture", "--exact trace::coverage_tests::unrelated"),
       (s) => s.replace("runs-on: windows-11-arm", "runs-on: windows-2025"),
       (s) => s.replace(/(  windows-arm64-runtime:\n    if: )[^\n]+/, "$1true"),
       (s) => s.replace("host: aarch64-pc-windows-msvc", "host: x86_64-pc-windows-msvc"),

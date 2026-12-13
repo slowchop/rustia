@@ -743,7 +743,7 @@ function checkCi(text, mode = "private", dormant = false) {
       'codesign --force --sign - --options runtime --timestamp=none "$corpus_dir/corpus"',
       'codesign --verify --strict "$corpus_dir/corpus"',
       "for mode in default reachability-exact; do",
-      "coverage_tests::strict_runtime_corpus --ignored --nocapture",
+      "--exact trace::coverage_tests::strict_runtime_corpus --ignored --nocapture",
       "native $mode: 718 runtime passes, 1 expected frontend rejections, 0 failures",
     ]) requireText(intel, fragment, `${label} macos-intel-runtime`);
   }

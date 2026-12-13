@@ -179,11 +179,12 @@ jobs:
           cp "$executable" "$corpus_dir/corpus"
           codesign --force --sign - --options runtime --timestamp=none "$corpus_dir/corpus"
           codesign --verify --strict "$corpus_dir/corpus"
-          codesign -dvv "$corpus_dir/corpus" 2>&1 | grep -Eq 'flags=.*\(runtime\)'
+          signature="$(codesign -dvv "$corpus_dir/corpus" 2>&1)"
+          grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]+\(([^)]*,)?runtime[,)]' <<< "$signature"
           shasum -a 256 "$corpus_dir/corpus"
           unset RUSTIA_JIT_CORPUS_CASE RUSTIA_JIT_CORPUS_ROOT
           for mode in default reachability-exact; do
-            RUSTIA_JIT_CORPUS_MODE="$mode" "$corpus_dir/corpus" --exact coverage_tests::strict_runtime_corpus --ignored --nocapture | tee "$corpus_dir/$mode.log"
+            RUSTIA_JIT_CORPUS_MODE="$mode" "$corpus_dir/corpus" --exact trace::coverage_tests::strict_runtime_corpus --ignored --nocapture | tee "$corpus_dir/$mode.log"
             grep -Fq "native $mode: 718 runtime passes, 1 expected frontend rejections, 0 failures" "$corpus_dir/$mode.log"
           done
 
