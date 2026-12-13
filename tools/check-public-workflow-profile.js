@@ -731,9 +731,9 @@ function checkCi(text, mode = "private", dormant = false) {
   }
   if (mode === "public" && !dormant) {
     requireText(macos, [
-      "      - name: Verify the Hardened Runtime Arm64 player",
+      "      - name: Build the Hardened Runtime Arm64 player test",
       "        if: github.event_name == 'workflow_dispatch'",
-      "        run: python3 tools/check-player-package.py --target aarch64-apple-darwin --macos-hardened-jit",
+      "        run: cargo test --locked --manifest-path demos/gameplay-aot/Cargo.toml --target aarch64-apple-darwin --features player-jit,aot-evidence,macos-hardened-jit --test live_edit_effects --no-run",
     ].join("\n"), `${label} Hardened Runtime Arm64 player`);
     const intel = jobs.get("macos-intel-runtime");
     for (const fragment of [
