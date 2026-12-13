@@ -52,9 +52,9 @@
     "measured_commit": "90bc2ae4c397f6e2bbb1af687cc8e30688010123",
     "projected_measured_commit": "df240799de22ea8588865a7f594262053c2e92f1",
     "measured_at_unix": 1792952860,
-    "latest_relevant_commit": "2c8b8ac47781c23d6522a0d689d919a6166930cb",
-    "latest_relevant_committed_at_unix": 1797124834,
-    "pending_relevant_commit_count": 231,
+    "latest_relevant_commit": "e6d22311404457da9f47fabdf8d4257a4be9b16f",
+    "latest_relevant_committed_at_unix": 1797128269,
+    "pending_relevant_commit_count": 233,
     "next_action": "Public progress history remains paused; private benchmark bridge comparisons do not add rows."
   },
   "landscape": {
