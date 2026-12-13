@@ -22,6 +22,7 @@ This directory contains internal Node and shell tools for benchmark validation, 
 
 - [check-player-package.py](check-player-package.py) executes copies of the release game and attack tests outside the checkout. macOS denies network, child executables and source reads with a process sandbox. Linux uses a fresh network namespace and a chroot containing only the executables, their shared libraries and an empty data directory. A host loopback listener supplies a positive control for the isolated game's connectivity check. The optional macOS mode ad-hoc signs the copies, verifies the embedded Hardened Runtime flag and exact entitlements, and checks Arm64 refusal when either JIT entitlement is absent. The Intel copies run with the ordinary publisher and no JIT entitlements.
 - [check-windows-player-package.ps1](check-windows-player-package.ps1) verifies the installed two-VM player on native Windows x86-64 and Arm64. It checks that the network probe is reachable before isolation, blocked during gameplay, and reachable again after firewall cleanup.
+- [package-android-player-test.py](package-android-player-test.py) development-signs a source-free APK containing the existing Arm64 player, effect tests and strict-corpus executable. [The test activity](RustiaAndroidTestActivity.java) launches those binaries in the application sandbox and writes a receipt with the process exit status. The [Android qualification procedure](../design/96-browser-platform-acceptance.md#reproduce-android-player-package-qualification) supplies the offline network and corpus controls.
 
 - [`check-public-source-candidate.js`](check-public-source-candidate.js) checks
   hosted workflow parity and negative fixtures for the selected source profile.
@@ -91,6 +92,7 @@ This directory contains internal Node and shell tools for benchmark validation, 
 
 - `link-ios-corpus-test.sh` links `ios-corpus-test-host.m` into the iOS portable corpus test executable. UIKit starts on the main thread. The Rust test harness runs in the background after launch.
 - `package-ios-test.py` reads the supplied development profile, writes only a new scratch app and adjacent entitlements, and invokes existing `codesign` to sign/verify. Device execution is a separate explicit `devicectl` action.
+- `package-android-player-test.py` creates one new APK and discards its temporary signing key. It does not install the APK or change a device. The test activity writes its receipt and mod files to the installed app's sandbox.
 
 ## Verification
 
