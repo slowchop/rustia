@@ -143,7 +143,8 @@ jobs:
     name: Native runtime (macOS Intel)
     if: github.event.repository.private == false && github.event_name == 'workflow_dispatch'
     runs-on: macos-15-intel
-    timeout-minutes: 60
+    # Allow both signed strict corpus modes after a cold toolchain install.
+    timeout-minutes: 90
     env:
       RUSTUP_TOOLCHAIN: 1.95.0
       RUSTFLAGS: -D warnings

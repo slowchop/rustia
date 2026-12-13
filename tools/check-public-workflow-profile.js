@@ -587,8 +587,9 @@ function checkCi(text, mode = "private", dormant = false) {
     "        run: node tools/run-release-preflight.js --stage \"${{ matrix.stage }}\"",
   ].join("\n"), `${label} canonical preflight execution`);
   if (mode !== "private") {
+    const budgets = { "release-preflight": 180, "release-gate": 5, "macos-intel-runtime": 90 };
     for (const [name, block] of jobs) {
-      const budget = name === "release-preflight" ? 180 : name === "release-gate" ? 5 : 60;
+      const budget = budgets[name] ?? 60;
       const values = [...block.matchAll(/^    timeout-minutes:([^\n]*)$/gm)].map((match) => match[1].trim());
       if (JSON.stringify(values) !== JSON.stringify([String(budget)])) reject(`${label} ${name} needs its exact hosted budget`);
     }
