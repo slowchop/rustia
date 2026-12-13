@@ -53,21 +53,8 @@ jobs:
           RUSTIA_PREFLIGHT_ROOT: ${{ github.workspace }}/candidate
         run: node ../trusted/tools/run-release-preflight.js --stage quick
 
-  stage1-gate:
-    name: stage1-gate
-    needs: stage1-quick
-    if: always()
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Require Stage 1
-        env:
-          QUICK_RESULT: ${{ needs.stage1-quick.result }}
-        run: test "$QUICK_RESULT" = success
-
-  stage2-differential:
-    name: stage2-differential
-    needs: stage1-gate
+  stage1-audit:
+    name: stage1-audit
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     defaults:
@@ -99,10 +86,49 @@ jobs:
           cache: false
       - name: Install pinned cargo-deny
         working-directory: trusted
-        run: cargo install --locked cargo-deny --version 0.18.9
+        run: cargo install --locked cargo-deny --version 0.18.9 --profile dev
       - name: Check Cargo dependency licenses and advisories
         working-directory: trusted
         run: bash tools/check-cargo-dependencies.sh ../candidate
+
+  stage1-gate:
+    name: stage1-gate
+    needs: [stage1-quick, stage1-audit]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require Stage 1
+        env:
+          QUICK_RESULT: ${{ needs.stage1-quick.result }}
+          AUDIT_RESULT: ${{ needs.stage1-audit.result }}
+        run: test "$QUICK_RESULT" = success && test "$AUDIT_RESULT" = success
+
+  stage2-differential:
+    name: stage2-differential
+    needs: stage1-gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: candidate
+    steps:
+      - name: Checkout candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.checkout_sha }}
+          path: candidate
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Verify exact checkout
+        env:
+          EXPECTED_CHECKOUT_SHA: ${{ inputs.checkout_sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_CHECKOUT_SHA"
+      - name: Install pinned Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
+        with:
+          toolchain: 1.95.0
+          cache: false
       - name: Install Node
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -126,7 +152,7 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 4
       matrix:
         target:
           - aarch64-apple-darwin
@@ -277,6 +303,60 @@ jobs:
       - name: Install build dependencies
         working-directory: ${{ github.workspace }}
         run: apt-get update && apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev python3
+      - name: Checkout candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.checkout_sha }}
+          path: candidate
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Trust container checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE/candidate"
+      - name: Verify exact checkout
+        env:
+          EXPECTED_CHECKOUT_SHA: ${{ inputs.checkout_sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_CHECKOUT_SHA"
+      - name: Install pinned Rust toolchain and wasm target
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
+        with:
+          toolchain: 1.95.0
+          target: wasm32-unknown-unknown
+          cache: false
+      - name: Install Node
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "22"
+      - name: Install pinned browser tools
+        run: |
+          cargo install wasm-bindgen-cli --version 0.2.126 --locked
+          npm ci --prefix tools/browser --ignore-scripts
+      - name: Run headless WebKit correctness
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/candidate"
+          bash tools/run-browser-correctness.sh webkit 1.64.1
+      - name: Run documented browser example
+        run: |
+          cargo build --locked --manifest-path demos/web-live/Cargo.toml --target wasm32-unknown-unknown --release --target-dir demos/web-live/target
+          wasm-bindgen --target web --out-dir demos/web-live/pkg --out-name rustia_example demos/web-live/target/wasm32-unknown-unknown/release/rustia_web_live_example.wasm
+          node tools/browser/web-live-example.cjs
+
+  stage3-corpus-full:
+    name: stage3-corpus-full
+    needs: stage2-gate
+    runs-on: ubuntu-24.04
+    container:
+      image: mcr.microsoft.com/playwright:v1.64.1-noble@sha256:47b510dd9230bf0b9bfc9b20102241e577ea7a99334ab4c3ca19f19770e9b8ea
+    defaults:
+      run:
+        shell: bash
+        working-directory: candidate
+    timeout-minutes: 60
+    env:
+      RUSTUP_TOOLCHAIN: 1.95.0
+    steps:
+      - name: Install build dependencies
+        working-directory: ${{ github.workspace }}
+        run: apt-get update && apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev python3
       - name: Checkout protected policy
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -310,20 +390,59 @@ jobs:
       - name: Check compiled corpus
         env:
           RUSTIA_PREFLIGHT_ROOT: ${{ github.workspace }}/candidate
-        run: node ../trusted/tools/run-release-preflight.js --stage compiled-corpus
-      - name: Install pinned browser tools
-        run: |
-          cargo install wasm-bindgen-cli --version 0.2.126 --locked
-          npm ci --prefix tools/browser --ignore-scripts
-      - name: Run headless WebKit correctness
-        run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE/candidate"
-          bash tools/run-browser-correctness.sh webkit 1.64.1
-      - name: Run documented browser example
-        run: |
-          cargo build --locked --manifest-path demos/web-live/Cargo.toml --target wasm32-unknown-unknown --release --target-dir demos/web-live/target
-          wasm-bindgen --target web --out-dir demos/web-live/pkg --out-name rustia_example demos/web-live/target/wasm32-unknown-unknown/release/rustia_web_live_example.wasm
-          node tools/browser/web-live-example.cjs
+        run: node ../trusted/tools/run-release-preflight.js --stage compiled-corpus-full
+
+  stage3-corpus-optimized:
+    name: stage3-corpus-optimized
+    needs: stage2-gate
+    runs-on: ubuntu-24.04
+    container:
+      image: mcr.microsoft.com/playwright:v1.64.1-noble@sha256:47b510dd9230bf0b9bfc9b20102241e577ea7a99334ab4c3ca19f19770e9b8ea
+    defaults:
+      run:
+        shell: bash
+        working-directory: candidate
+    timeout-minutes: 60
+    env:
+      RUSTUP_TOOLCHAIN: 1.95.0
+    steps:
+      - name: Install build dependencies
+        working-directory: ${{ github.workspace }}
+        run: apt-get update && apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev python3
+      - name: Checkout protected policy
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: trusted
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Checkout candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.checkout_sha }}
+          path: candidate
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Trust container checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE/candidate"
+      - name: Verify exact checkout
+        env:
+          EXPECTED_CHECKOUT_SHA: ${{ inputs.checkout_sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_CHECKOUT_SHA"
+      - name: Install pinned Rust toolchain and wasm target
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
+        with:
+          toolchain: 1.95.0
+          target: wasm32-unknown-unknown
+          cache: false
+      - name: Install Node
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "22"
+      - name: Check compiled corpus
+        env:
+          RUSTIA_PREFLIGHT_ROOT: ${{ github.workspace }}/candidate
+        run: node ../trusted/tools/run-release-preflight.js --stage compiled-corpus-optimized
 
   stage3-preflight:
     # Bulk receipts use these stable job names.
@@ -386,7 +505,7 @@ jobs:
 
   stage3-gate:
     name: stage3-gate
-    needs: [stage3-macos, stage3-node, stage3-webkit, stage3-preflight]
+    needs: [stage3-macos, stage3-node, stage3-webkit, stage3-corpus-full, stage3-corpus-optimized, stage3-preflight]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -396,5 +515,7 @@ jobs:
           MACOS_RESULT: ${{ needs.stage3-macos.result }}
           NODE_RESULT: ${{ needs.stage3-node.result }}
           WEBKIT_RESULT: ${{ needs.stage3-webkit.result }}
+          CORPUS_FULL_RESULT: ${{ needs.stage3-corpus-full.result }}
+          CORPUS_OPTIMIZED_RESULT: ${{ needs.stage3-corpus-optimized.result }}
           PREFLIGHT_RESULT: ${{ needs.stage3-preflight.result }}
-        run: test "$MACOS_RESULT" = success && test "$NODE_RESULT" = success && test "$WEBKIT_RESULT" = success && test "$PREFLIGHT_RESULT" = success
+        run: test "$MACOS_RESULT" = success && test "$NODE_RESULT" = success && test "$WEBKIT_RESULT" = success && test "$CORPUS_FULL_RESULT" = success && test "$CORPUS_OPTIMIZED_RESULT" = success && test "$PREFLIGHT_RESULT" = success

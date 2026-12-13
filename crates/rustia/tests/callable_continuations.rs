@@ -169,7 +169,7 @@ fn resumed_callers_observe_mutated_capture_cells() -> rustia::Result<()> {
     wasm_bindgen_test::wasm_bindgen_test
 )]
 #[cfg_attr(not(all(target_arch = "wasm32", target_os = "unknown")), test)]
-fn iterator_calls_resume_and_synchronize_captured_callers() -> rustia::Result<()> {
+fn iterator_callers_resume_and_synchronize_captures() -> rustia::Result<()> {
     for profile in [
         rustia::Profile::LuauCompat,
         rustia::Profile::ReproducibleStandard,
@@ -187,7 +187,6 @@ fn iterator_calls_resume_and_synchronize_captured_callers() -> rustia::Result<()
                 local owner = coroutine.create(function()
                     local calls, total = 0, 0
                     local function step(state, control)
-                        coroutine.yield(control)
                         calls = calls + 1
                         if control < 2 then return control + 1, state[control + 1] end
                     end
@@ -197,12 +196,13 @@ fn iterator_calls_resume_and_synchronize_captured_callers() -> rustia::Result<()
                             return step(state, control)
                         end})
                     end
-                    for _, value in iterator, {10, 20}, 0 do
+                    for key, value in iterator, {10, 20}, 0 do
                         total = total + value
+                        coroutine.yield(key)
                     end
                     return total, calls
                 end)
-                for expected = 0, 2 do
+                for expected = 1, 2 do
                     local ok, control = coroutine.resume(owner)
                     assert(ok and control == expected)
                 end
