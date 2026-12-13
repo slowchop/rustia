@@ -1,10 +1,7 @@
 use super::*;
 use rustia_compiler::{aot_inventory::bodies, CompileOptions, ExperimentalO2Options};
 use std::collections::BTreeSet;
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{fs, path::Path};
 
 #[derive(Debug, PartialEq, Eq)]
 enum Admission {
@@ -235,50 +232,7 @@ fn whole_program_cranelift_execution_covers_initializer_and_nested_library_bodie
 #[test]
 #[ignore = "runs the strict pinned Luau corpus on a native host"]
 fn strict_runtime_corpus() {
-    strict_corpus_on_conformance_stack("native", compile_program_bodies);
-}
-
-#[test]
-#[ignore = "runs the strict pinned Luau corpus through the portable executor"]
-fn strict_portable_corpus() {
-    strict_corpus_on_conformance_stack("portable", crate::portable::compile_program_bodies);
-}
-
-fn strict_corpus_on_conformance_stack(
-    backend: &'static str,
-    link: fn(Program, usize) -> Result<Program, CompileError>,
-) {
-    std::thread::Builder::new()
-        .stack_size(rustia_conformance::CONFORMANCE_STACK_SIZE)
-        .spawn(move || run_strict_corpus(backend, link))
-        .unwrap()
-        .join()
-        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-}
-
-fn run_strict_corpus(backend: &str, link: fn(Program, usize) -> Result<Program, CompileError>) {
-    let repo = std::env::var_os("RUSTIA_JIT_CORPUS_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
-    let mode = std::env::var("RUSTIA_JIT_CORPUS_MODE").unwrap_or_else(|_| "default".into());
-    let selection = std::env::var("RUSTIA_JIT_CORPUS_CASE").ok();
-    let report = rustia_conformance::compiled_corpus::run_runtime_corpus(
-        &repo,
-        &mode,
-        selection.as_deref(),
-        |program| link(program, 8 * 1024 * 1024).map_err(|error| error.to_string()),
-    )
-    .unwrap();
-    for error in &report.failures {
-        eprintln!("FAIL\t{backend}\t{mode}\t{error}");
-    }
-    println!(
-        "{backend} {mode}: {} runtime passes, {} expected frontend rejections, {} failures",
-        report.passed,
-        report.frontend_rejections,
-        report.failures.len()
-    );
-    assert!(report.failures.is_empty());
+    crate::corpus_tests::strict_corpus_on_conformance_stack("native", compile_program_bodies);
 }
 
 #[test]

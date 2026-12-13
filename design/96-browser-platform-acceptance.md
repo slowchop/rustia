@@ -726,6 +726,35 @@ exactly one nonzero passing test summary. CoreDevice can report error 10004 afte
 very short process exits; retain the failed attempt and retry only that explicit
 terminal PID race, at most three launches. A failed launch is never accepted as a pass.
 
+For the portable JIT corpus, build the `rustia-player-jit` library tests in release
+mode and select its `rustia_player_jit` test executable. Use the test-only linker
+so UIKit can finish launching and stay responsive while libtest runs on a
+background thread.
+
+```sh
+CARGO_TARGET_AARCH64_APPLE_IOS_LINKER="$PWD/tools/link-ios-corpus-test.sh" \
+  cargo test --locked --release --target aarch64-apple-ios \
+  -p rustia-player-jit --lib --no-run
+```
+
+Run the packager from the exact candidate checkout with the additional
+`--corpus-revision "$RUSTIA_CANDIDATE_SHA"` argument. It stages only the tracked
+`conformance/` tree in the signed qualification app and records the archive
+SHA-256. Keep this test app separate from the source-free player package.
+Run `portable_runtime_opcode_control` once and require the interpreter and
+portable receipts to match for all five supplemental opcodes. Launch
+`strict_portable_corpus --ignored --test-threads=1 --nocapture` for each
+frontend with `devicectl --environment-variables`. Before disconnecting, run a
+single fixture with `RUSTIA_JIT_CORPUS_CASE=luau-0-709.assert.returns_first_arg`,
+an independently reachable TCP socket address in `RUSTIA_TEST_ENDPOINT`, and
+`RUSTIA_EXPECT_REACHABLE=1`. Require `network control: reachable`. Enable
+Airplane Mode, turn Wi-Fi off, and keep the USB cable connected. Clear the single
+fixture filter, keep the same endpoint, and set `RUSTIA_EXPECT_REACHABLE=0`.
+Set `RUSTIA_JIT_CORPUS_MODE` to `default` and then `reachability-exact`. For
+each full run on the same signed app, require `network control: blocked`,
+718 generated-runtime passes, one expected frontend rejection and zero
+failures on the pinned corpus.
+
 For Android, `RUSTIA_MOBILE_TARGET=aarch64-linux-android`. Set
 `CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER` to the existing NDK's
 `aarch64-linux-android35-clang` for this API-35 run. Select one exact `adb -s` device,
