@@ -194,7 +194,7 @@ impl cranelift_jit::JITMemoryProvider for WindowsCodeMemory {
             .ok_or_else(|| ModuleError::Allocation {
                 err: io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "expected unpublished x86-64 JIT code",
+                    "expected unpublished Windows JIT code",
                 ),
             })?;
         let address = allocation.as_ptr::<std::ffi::c_void>();

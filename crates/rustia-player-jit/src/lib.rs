@@ -14,7 +14,10 @@ pub use portable::{PortableEdit, PortableEntries};
         any(target_os = "linux", target_os = "macos")
     ),
     all(target_arch = "aarch64", target_os = "android"),
-    all(target_arch = "x86_64", target_os = "windows"),
+    all(
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        target_os = "windows"
+    ),
     all(target_arch = "wasm32", target_os = "unknown")
 ))]
 mod scalar_shape;
@@ -25,7 +28,10 @@ mod scalar_shape;
         any(target_os = "linux", target_os = "macos")
     ),
     all(target_arch = "aarch64", target_os = "android"),
-    all(target_arch = "x86_64", target_os = "windows"),
+    all(
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        target_os = "windows"
+    ),
     all(target_arch = "wasm32", target_os = "unknown")
 ))]
 pub mod wasm;
@@ -36,7 +42,10 @@ pub mod wasm;
         any(target_os = "linux", target_os = "macos")
     ),
     all(target_arch = "aarch64", target_os = "android"),
-    all(target_arch = "x86_64", target_os = "windows")
+    all(
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        target_os = "windows"
+    )
 ))]
 #[allow(unsafe_code)]
 mod native;
@@ -47,7 +56,10 @@ mod native;
         any(target_os = "linux", target_os = "macos")
     ),
     all(target_arch = "aarch64", target_os = "android"),
-    all(target_arch = "x86_64", target_os = "windows")
+    all(
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        target_os = "windows"
+    )
 ))]
 pub use native::NativeScalar;
 
@@ -57,7 +69,10 @@ pub use native::NativeScalar;
         any(target_os = "linux", target_os = "macos")
     ),
     all(target_arch = "aarch64", target_os = "android"),
-    all(target_arch = "x86_64", target_os = "windows")
+    all(
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        target_os = "windows"
+    )
 ))]
 mod scalar;
 
@@ -67,7 +82,10 @@ mod scalar;
         any(target_os = "linux", target_os = "macos")
     ),
     all(target_arch = "aarch64", target_os = "android"),
-    all(target_arch = "x86_64", target_os = "windows")
+    all(
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        target_os = "windows"
+    )
 ))]
 pub use scalar::compile;
 
@@ -77,7 +95,10 @@ pub use scalar::compile;
         any(target_os = "linux", target_os = "macos")
     ),
     all(target_arch = "aarch64", target_os = "android"),
-    all(target_arch = "x86_64", target_os = "windows")
+    all(
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        target_os = "windows"
+    )
 ))]
 mod trace;
 
@@ -87,7 +108,10 @@ mod trace;
         any(target_os = "linux", target_os = "macos")
     ),
     all(target_arch = "aarch64", target_os = "android"),
-    all(target_arch = "x86_64", target_os = "windows")
+    all(
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        target_os = "windows"
+    )
 ))]
 pub use trace::{NativeCode, NativeTrace};
 
@@ -97,7 +121,10 @@ pub use trace::{NativeCode, NativeTrace};
         any(target_os = "linux", target_os = "macos")
     ),
     all(target_arch = "aarch64", target_os = "android"),
-    all(target_arch = "x86_64", target_os = "windows")
+    all(
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        target_os = "windows"
+    )
 ))]
 mod worker;
 
@@ -107,7 +134,10 @@ mod worker;
         any(target_os = "linux", target_os = "macos")
     ),
     all(target_arch = "aarch64", target_os = "android"),
-    all(target_arch = "x86_64", target_os = "windows")
+    all(
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        target_os = "windows"
+    )
 ))]
 pub use worker::{CompileReply, Dispatch, MountId, PlayerCompiler};
 
