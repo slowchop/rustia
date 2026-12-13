@@ -12,7 +12,7 @@ The [live attack fixture](live-effects/EGM.md) verifies that guest failure prese
 
 With `player-jit,aot-evidence`, [live_reload.rs](tests/live_reload.rs) requires the edited helper's exact prototype to enter runtime-generated code under ordinary VM fuel and memory limits. It replays the same input with interpreter-only observation and checks the strict diagnostic, damage and score. Loop cases compare native and interpreted nested numeric loops and generic iterators. They check short-circuit branches, native resumption after iterator calls and source spans at fuel exhaustion. A lazy chunk bundle checks actual Cranelift initializer entry on first require, cache reuse, stale rejection and late activation after bytecode initialization. [live_edit_effects.rs](tests/live_edit_effects.rs) requires runtime-generated entries for the attack and its continuation after the damage event.
 
-The [desktop package check](../../tools/check-player-package.py) copies the built live-edit game and attack tests into an isolated install. The game checks a blocked loopback connection, then verifies the two VM execution tiers, state, stale reply and code retirement. The installer test runs the interpreted and compiled attack cases as separate exact test invocations.
+The [desktop package check](../../tools/check-player-package.py) copies the built live-edit game and attack tests into an isolated install. The game checks a blocked loopback connection, then verifies the two VM execution tiers, state, stale reply and code retirement. The installer runs the interpreted attack, compiled attack and suspended compiled revision cases as separate exact test invocations.
 
 The [live edit fixture](live-edit/EGM.md) checks a real mod-directory edit through the downstream Cargo bundle and public staged API. Run `cargo test --locked --test live_reload` on Linux or macOS.
 
@@ -33,3 +33,17 @@ The [offline match](match/EGM.md) exercises two host-selected rulesets from one 
 [The portable player test](tests/portable_player.rs) runs a live loop immediately, rejects a superseded portable result and promotes the exact new revision without replacing its VM state. It checks backend-specific entries and the same host damage listener.
 
 The portable initializer test verifies one first require, rejects a late initializer and enters two promoted prototypes sharing the loaded revision's captured value.
+
+The standalone player also builds for Arm64 Android with the NDK linker. Running it from an isolated directory checks the same bundled stock rules, confined editable directory, interpreter-to-native promotion and executable retirement. Android emulator execution and physical-device qualification are recorded separately in #236.
+
+## iOS portable player acceptance
+
+Build the portable test executable from a clean checkout with the iOS SDK and an external Cargo target directory:
+
+```sh
+cargo test --locked --release --target aarch64-apple-ios \
+  --manifest-path demos/gameplay-aot/Cargo.toml --features player-jit \
+  --test portable_player --no-run --message-format=json
+```
+
+Select the single `portable_player` executable from Cargo's artifact output and record its SHA-256. Use the existing [mobile signing and launch procedure](../../design/96-browser-platform-acceptance.md#reproduce-native-mobile-contracts) to build and verify a development app with no loose Luau files. Require the physical device's connectivity check before and during the offline launch. Run `packaged_portable_edit_preserves_two_matches_and_a_suspended_call` as an exact test. Its host writes the test's embedded edit into the temporary app sandbox, reads and stages that file, and verifies immediate execution, portable promotion and continued execution of a suspended old revision. The second VM keeps the shipped rules and its own damage log. Packaging or simulator builds do not qualify physical-device execution.

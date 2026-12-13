@@ -31,7 +31,7 @@ impl ModDirectory {
         let probe_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
         // Old kernels can reject or ignore the beneath flag. Verify the
         // kernel reports its confinement error for a parent lookup.
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         let confinement_error = Errno::XDEV.raw_os_error();
         #[cfg(target_os = "macos")]
         let confinement_error = 107; // Darwin sys/errno.h: ENOTCAPABLE.
@@ -92,6 +92,17 @@ impl ModDirectory {
         }
         Ok(Some(bytes))
     }
+}
+
+// Calling openat2 inside an Android app can terminate the process via seccomp.
+// Use the existing single-component directory-handle fallback on this target.
+#[cfg(target_os = "android")]
+fn confined_open(
+    _root: &File,
+    _path: &str,
+    _flags: OFlags,
+) -> rustix::io::Result<rustix::fd::OwnedFd> {
+    Err(Errno::NOSYS)
 }
 
 #[cfg(target_os = "linux")]

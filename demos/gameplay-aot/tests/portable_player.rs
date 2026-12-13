@@ -111,3 +111,106 @@ fn portable_initializer_and_nested_body_share_the_loaded_revision() -> Result<()
     assert!(prototypes.iter().all(|entries| entries.count() > 0));
     Ok(())
 }
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn packaged_portable_edit_preserves_two_matches_and_a_suspended_call(
+) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let bundle = &scripts::LIVE_EDIT;
+    let new_vm = || {
+        let hits = Arc::new(Mutex::new(Vec::new()));
+        let out = Arc::clone(&hits);
+        let mut vm = RustiaBuilder::standard()
+            .fuel(10_000_000)
+            .memory_limit_bytes(64 * 1024 * 1024)
+            .aot_bundle(bundle)
+            .build()?;
+        vm.add_effect_fn("apply_damage", move |enemy: i32, value: i32| {
+            out.lock().unwrap().push((enemy, value));
+        })?;
+        Ok::<_, rustia::Error>((vm, hits))
+    };
+    let (mut edited, hits) = new_vm()?;
+    let (mut stock, stock_hits) = new_vm()?;
+    let mut mount = bundle.mount_live(&mut edited)?;
+    let stock_mount = bundle.mount_live(&mut stock)?;
+
+    let first = imported_edit(
+        br#"return function(base)
+            if base == 0 then
+                coroutine.yield("portable winding up")
+                return 6
+            end
+            return base + 4
+        end"#,
+    )?;
+    mount.stage("damage.luau", Some(&first))?;
+    assert_eq!(mount.apply(&mut edited)?, LiveApply::Applied(1));
+    assert_eq!(mount.entry().call::<_, i32>(&mut edited, 10)?, 14);
+    let prepared = PortableEdit::compile(mount.accepted_edit("damage.luau").unwrap(), 4096)?;
+    let (outcome, entered) = prepared.activate(&mut edited, &mut mount)?;
+    assert_eq!(outcome, LiveActivation::Activated);
+    assert_eq!(entered.count(), 0);
+    assert_eq!(mount.entry().call::<_, i32>(&mut edited, 10)?, 14);
+    assert_eq!(entered.count(), 1);
+
+    edited
+        .globals()?
+        .set_live(&mut edited, "swing", &mount.entry().as_value())?;
+    edited.exec(
+        r#"
+        parked = coroutine.create(function() return swing(0) end)
+        local ok, phase = coroutine.resume(parked)
+        assert(ok and phase == "portable winding up")
+        swing = nil
+        "#,
+    )?;
+    let before_resume = entered.count();
+    assert!(before_resume > 1);
+
+    let second = imported_edit(b"return function(base) return base * 3 end")?;
+    mount.stage("damage.luau", Some(&second))?;
+    assert_eq!(mount.apply(&mut edited)?, LiveApply::Applied(2));
+    assert_eq!(mount.entry().call::<_, i32>(&mut edited, 10)?, 30);
+    assert_eq!(entered.count(), before_resume);
+    assert_eq!(
+        edited.eval::<i32>(
+            "local ok, value = coroutine.resume(parked); assert(ok, value); return value",
+        )?,
+        6
+    );
+    assert!(entered.count() > before_resume);
+    assert_eq!(stock_mount.entry().call::<_, i32>(&mut stock, 10)?, 10);
+    assert_eq!(*hits.lock().unwrap(), [(7, 14), (7, 14), (7, 30), (7, 6)]);
+    assert_eq!(*stock_hits.lock().unwrap(), [(7, 10)]);
+    Ok(())
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn imported_edit(source: &[u8]) -> std::io::Result<Vec<u8>> {
+    use std::{
+        fs::{self, OpenOptions},
+        io::Write,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!(
+        "rustia-mod-import-{}-{stamp}.luau",
+        std::process::id()
+    ));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)?;
+    let written = file.write_all(source);
+    drop(file);
+    let read = written.and_then(|()| fs::read(&path));
+    let removed = fs::remove_file(&path);
+    let bytes = read?;
+    removed?;
+    Ok(bytes)
+}
