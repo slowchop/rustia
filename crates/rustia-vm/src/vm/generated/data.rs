@@ -194,7 +194,7 @@ impl GeneratedFrame<'_, '_> {
         match step {
             ImplicitStep::Ready(step) => self.iterator_transfer(
                 step,
-                GeneralizedIteratorRegisters::new(base, vars)?.call,
+                GeneralizedIteratorRegisters::new(ins)?.call,
                 checked_jump(target)?,
                 false,
             ),
@@ -225,7 +225,7 @@ impl GeneratedFrame<'_, '_> {
         )?;
         self.iterator_transfer(
             step,
-            GeneralizedIteratorRegisters::new(base, vars)?.call,
+            GeneralizedIteratorRegisters::new(ins)?.call,
             target,
             true,
         )

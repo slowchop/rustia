@@ -45,7 +45,8 @@ use crate::byte_string::{
 use crate::bytecode::InstructionSource;
 use crate::bytecode::{
     Constant, Function, Instruction, Opcode, Program, RuntimeType, UpvalueDescriptor,
-    ASSERT_MESSAGE_MISSING_ARGUMENT, ASSERT_MESSAGE_NONE, ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS,
+    ASSERT_MESSAGE_MISSING_ARGUMENT, ASSERT_MESSAGE_NONE, GENERALIZED_ITERATOR_HAS_TRIPLE,
+    ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS,
 };
 use crate::error::{Error, ErrorKind, ErrorLocation, Result};
 use crate::extension::{
@@ -637,6 +638,7 @@ pub struct Vm {
     extensions: ExtensionRegistry,
     host_function_bindings: Vec<HostFunctionBinding>,
     host_object_types: Vec<HostObjectTypeBinding>,
+    host_definition_memory: Option<MemoryUsage>,
     dynamic_programs: LoadedPrograms,
     #[cfg(feature = "aot-evidence")]
     aot_evidence: Option<AotEvidence>,
@@ -647,6 +649,7 @@ pub struct Vm {
     running_coroutines: Vec<usize>,
     running_coroutine_stack_bases: Vec<usize>,
     running_coroutine_active_frame_bases: Vec<usize>,
+    coroutine_callers: Vec<Option<bytecode_calls::CoroutineCaller>>,
     active_coroutine_frames: Vec<Vec<CoroutineFrame>>,
     yield_collectors: Vec<Vec<Vec<Value>>>,
     last_error_traceback: Option<TracebackSnapshot>,
@@ -2463,6 +2466,17 @@ struct DeferredBytecodeCall {
     callers: Vec<CoroutineFrame>,
 }
 
+struct RunningCoroutine {
+    index: usize,
+    enclosing_non_yieldable_depth: usize,
+}
+
+#[derive(Clone, Copy)]
+enum CoroutineCallStyle {
+    Resume,
+    Wrap,
+}
+
 #[derive(Clone)]
 enum CoroutineFrame {
     Bytecode(SuspendedBytecodeFrameStorage),
@@ -2709,6 +2723,7 @@ impl Vm {
             extensions: ExtensionRegistry::default(),
             host_function_bindings: Vec::new(),
             host_object_types: Vec::new(),
+            host_definition_memory: None,
             dynamic_programs: LoadedPrograms::default(),
             #[cfg(feature = "aot-evidence")]
             aot_evidence: None,
@@ -2719,6 +2734,7 @@ impl Vm {
             running_coroutines: Vec::new(),
             running_coroutine_stack_bases: Vec::new(),
             running_coroutine_active_frame_bases: Vec::new(),
+            coroutine_callers: Vec::new(),
             active_coroutine_frames: Vec::new(),
             yield_collectors: Vec::new(),
             last_error_traceback: None,
@@ -2991,6 +3007,7 @@ impl Vm {
             || !self.running_coroutines.is_empty()
             || !self.running_coroutine_stack_bases.is_empty()
             || !self.running_coroutine_active_frame_bases.is_empty()
+            || !self.coroutine_callers.is_empty()
             || !self.active_coroutine_frames.is_empty()
             || !self.yield_collectors.is_empty()
             || !self.guest_transactions.is_empty()
@@ -3240,6 +3257,14 @@ impl Vm {
         add_vm_control_memory(self, &mut usage);
         #[cfg(test)]
         {
+            let exact = host_definition_memory(self);
+            let cached = self
+                .host_definition_memory
+                .expect("control memory was synced");
+            assert_eq!(
+                (cached.live_bytes, cached.reserved_bytes),
+                (exact.live_bytes, exact.reserved_bytes)
+            );
             let mut cached_control = MemoryUsage::default();
             add_vm_cached_control_memory(self, &mut cached_control);
             assert_eq!(
@@ -3265,10 +3290,18 @@ impl Vm {
         if !self.control_memory_dirty {
             return;
         }
+        if self.host_definition_memory.is_none() {
+            self.host_definition_memory = Some(host_definition_memory(self));
+        }
         let mut usage = MemoryUsage::default();
         add_vm_cached_control_memory(self, &mut usage);
         self.control_live_bytes = usage.live_bytes;
         self.control_memory_dirty = false;
+    }
+
+    fn mark_host_definitions_changed(&mut self) {
+        self.host_definition_memory = None;
+        self.mark_control_memory_dirty();
     }
 
     #[inline]
@@ -4894,11 +4927,7 @@ impl Vm {
                             }
                             let next = (|| -> Result<BytecodeContinuation> {
                                 Ok(BytecodeContinuation::IteratorStep {
-                                    window: GeneralizedIteratorRegisters::new(
-                                        instruction.a,
-                                        instruction.c,
-                                    )?
-                                    .call,
+                                    window: GeneralizedIteratorRegisters::new(instruction)?.call,
                                     jump_target: checked_jump(instruction.aux)?,
                                     jump_if_advanced: false,
                                     error_pc: pc.saturating_sub(1),
@@ -6290,12 +6319,9 @@ impl Vm {
                                     CallIteratorStep::Complete(true) => {}
                                     CallIteratorStep::Call(request) => {
                                         let continuation = BytecodeContinuation::IteratorStep {
-                                            window: GeneralizedIteratorRegisters::new(
-                                                instruction.a,
-                                                instruction.c,
-                                            )
-                                            .map_err(|e| e.at_pc(pc - 1))?
-                                            .call,
+                                            window: GeneralizedIteratorRegisters::new(instruction)
+                                                .map_err(|e| e.at_pc(pc - 1))?
+                                                .call,
                                             jump_target: checked_jump(instruction.aux)
                                                 .map_err(|e| e.at_pc(pc - 1))?,
                                             jump_if_advanced: false,
@@ -6317,12 +6343,9 @@ impl Vm {
                                     }
                                     CallIteratorStep::Yield(suspension) => {
                                         let continuation = BytecodeContinuation::IteratorStep {
-                                            window: GeneralizedIteratorRegisters::new(
-                                                instruction.a,
-                                                instruction.c,
-                                            )
-                                            .map_err(|e| e.at_pc(pc - 1))?
-                                            .call,
+                                            window: GeneralizedIteratorRegisters::new(instruction)
+                                                .map_err(|e| e.at_pc(pc - 1))?
+                                                .call,
                                             jump_target: checked_jump(instruction.aux)
                                                 .map_err(|e| e.at_pc(pc - 1))?,
                                             jump_if_advanced: false,
@@ -6362,12 +6385,9 @@ impl Vm {
                                     CallIteratorStep::Complete(false) => {}
                                     CallIteratorStep::Call(request) => {
                                         let continuation = BytecodeContinuation::IteratorStep {
-                                            window: GeneralizedIteratorRegisters::new(
-                                                instruction.a,
-                                                instruction.c,
-                                            )
-                                            .map_err(|e| e.at_pc(pc - 1))?
-                                            .call,
+                                            window: GeneralizedIteratorRegisters::new(instruction)
+                                                .map_err(|e| e.at_pc(pc - 1))?
+                                                .call,
                                             jump_target: checked_jump(instruction.aux)
                                                 .map_err(|e| e.at_pc(pc - 1))?,
                                             jump_if_advanced: true,
@@ -6389,12 +6409,9 @@ impl Vm {
                                     }
                                     CallIteratorStep::Yield(suspension) => {
                                         let continuation = BytecodeContinuation::IteratorStep {
-                                            window: GeneralizedIteratorRegisters::new(
-                                                instruction.a,
-                                                instruction.c,
-                                            )
-                                            .map_err(|e| e.at_pc(pc - 1))?
-                                            .call,
+                                            window: GeneralizedIteratorRegisters::new(instruction)
+                                                .map_err(|e| e.at_pc(pc - 1))?
+                                                .call,
                                             jump_target: checked_jump(instruction.aux)
                                                 .map_err(|e| e.at_pc(pc - 1))?,
                                             jump_if_advanced: true,
@@ -10392,10 +10409,7 @@ impl Vm {
         depth: usize,
         fuel: &mut Execution<'_>,
     ) -> Result<Vec<Value>> {
-        self.non_yieldable_depth = self.non_yieldable_depth.saturating_add(1);
-        let result = self.with_native_call(|vm| vm.call_value(program, callee, args, depth, fuel));
-        self.non_yieldable_depth = self.non_yieldable_depth.saturating_sub(1);
-        result
+        self.with_non_yieldable_native_call(|vm| vm.call_value(program, callee, args, depth, fuel))
     }
 
     fn call_value_with_traceback_snapshot(
@@ -13569,14 +13583,8 @@ impl Vm {
         depth: usize,
         fuel: &mut Execution<'_>,
     ) -> VmFlowResult<Vec<Value>> {
-        let parent_non_yieldable_depth = std::mem::take(&mut self.non_yieldable_depth);
-        self.running_coroutines.push(coroutine);
-        self.running_coroutine_stack_bases
-            .push(self.call_stack.len());
-        self.running_coroutine_active_frame_bases
-            .push(self.active_coroutine_frames.len());
-        self.mark_control_memory_dirty();
         let driver_stack_base = self.call_stack.len();
+        let running = self.enter_running_coroutine(coroutine, driver_stack_base);
         let flow = self.call_value_with_site_resumable(
             program,
             callee,
@@ -13586,25 +13594,55 @@ impl Vm {
             fuel,
         );
         let flow = self.drive_deferred_bytecode_flow(flow, driver_stack_base, fuel);
+        self.leave_running_coroutine(running);
+        flow.map(into_vec_flow)
+    }
+
+    fn enter_running_coroutine(&mut self, index: usize, stack_base: usize) -> RunningCoroutine {
+        let enclosing_non_yieldable_depth = std::mem::take(&mut self.non_yieldable_depth);
+        self.running_coroutines.push(index);
+        self.running_coroutine_stack_bases.push(stack_base);
+        self.running_coroutine_active_frame_bases
+            .push(self.active_coroutine_frames.len());
+        self.mark_control_memory_dirty();
+        RunningCoroutine {
+            index,
+            enclosing_non_yieldable_depth,
+        }
+    }
+
+    fn leave_running_coroutine(&mut self, running: RunningCoroutine) {
         let stack_base = self.running_coroutine_stack_bases.pop();
         debug_assert_eq!(stack_base, Some(self.call_stack.len()));
         let active_base = self.running_coroutine_active_frame_bases.pop();
         debug_assert_eq!(active_base, Some(self.active_coroutine_frames.len()));
-        let running = self.running_coroutines.pop();
-        debug_assert_eq!(running, Some(coroutine));
+        let index = self.running_coroutines.pop();
+        debug_assert_eq!(index, Some(running.index));
         debug_assert_eq!(self.non_yieldable_depth, 0);
-        self.non_yieldable_depth = parent_non_yieldable_depth;
+        self.non_yieldable_depth = running.enclosing_non_yieldable_depth;
         self.mark_control_memory_dirty();
-        flow.map(into_vec_flow)
     }
 
     fn resume_coroutine_frames(
         &mut self,
         coroutine: usize,
-        mut frames: Vec<CoroutineFrame>,
+        frames: Vec<CoroutineFrame>,
         resumed: Result<Vec<Value>>,
         fuel: &mut Execution<'_>,
     ) -> VmFlowResult<Vec<Value>> {
+        let base = self.call_stack.len();
+        let (running, initial) = self.prepare_coroutine_resume(coroutine, frames, resumed)?;
+        let flow = self.drive_pending_frames(initial, base, fuel);
+        self.leave_running_coroutine(running);
+        flow.map(into_vec_flow)
+    }
+
+    fn prepare_coroutine_resume(
+        &mut self,
+        coroutine: usize,
+        mut frames: Vec<CoroutineFrame>,
+        resumed: Result<Vec<Value>>,
+    ) -> Result<(RunningCoroutine, VmFlowResult<ReturnValues>)> {
         let base = self.call_stack.len();
         if let Err(error) = self.restore_coroutine_headers(&mut frames) {
             self.call_stack.truncate(base);
@@ -13612,11 +13650,9 @@ impl Vm {
             self.mark_control_memory_dirty();
             return Err(error);
         }
-        let parent_boundary = std::mem::take(&mut self.non_yieldable_depth);
-        self.running_coroutines.push(coroutine);
-        self.running_coroutine_stack_bases.push(base);
-        self.running_coroutine_active_frame_bases
-            .push(self.active_coroutine_frames.len());
+        // Restore the headers first, but record the original stack base for
+        // traceback ownership and when this coroutine ultimately leaves.
+        let running = self.enter_running_coroutine(coroutine, base);
         frames.reverse();
         self.active_coroutine_frames.push(frames);
         self.mark_control_memory_dirty();
@@ -13631,31 +13667,17 @@ impl Vm {
             }) => std::slice::from_ref(value),
             Err(_) => &[],
         };
-        let admitted = self.ensure_memory_growth(0, roots);
-        let flow = match admitted {
-            Ok(()) => {
-                self.drive_pending_frames(resumed.map(|v| VmFlow::Return(v.into())), base, fuel)
-            }
-            Err(error) => {
-                let pending = self
-                    .active_coroutine_frames
-                    .pop()
-                    .expect("running coroutine frame stack");
-                self.release_require_frames(&pending);
-                self.call_stack.truncate(base);
-                Err(error)
-            }
-        };
-        let stack_base = self.running_coroutine_stack_bases.pop();
-        debug_assert_eq!(stack_base, Some(self.call_stack.len()));
-        let active_base = self.running_coroutine_active_frame_bases.pop();
-        debug_assert_eq!(active_base, Some(self.active_coroutine_frames.len()));
-        let running = self.running_coroutines.pop();
-        debug_assert_eq!(running, Some(coroutine));
-        debug_assert_eq!(self.non_yieldable_depth, 0);
-        self.non_yieldable_depth = parent_boundary;
-        self.mark_control_memory_dirty();
-        flow.map(into_vec_flow)
+        if let Err(error) = self.ensure_memory_growth(0, roots) {
+            let pending = self
+                .active_coroutine_frames
+                .pop()
+                .expect("running coroutine frame stack");
+            self.release_require_frames(&pending);
+            self.call_stack.truncate(base);
+            self.leave_running_coroutine(running);
+            return Err(error);
+        }
+        Ok((running, resumed.map(|values| VmFlow::Return(values.into()))))
     }
 
     fn restore_coroutine_headers(&mut self, frames: &mut [CoroutineFrame]) -> Result<()> {
@@ -13771,6 +13793,16 @@ impl Vm {
             let frames = std::mem::take(&mut self.coroutines[coroutine].frames);
             self.resume_coroutine_frames(coroutine, frames, Ok(args[1..].to_vec()), fuel)
         };
+        self.finish_coroutine_call(coroutine, CoroutineCallStyle::Resume, flow, fuel)
+    }
+
+    fn finish_coroutine_call(
+        &mut self,
+        coroutine: usize,
+        style: CoroutineCallStyle,
+        flow: VmFlowResult<Vec<Value>>,
+        fuel: &mut Execution<'_>,
+    ) -> Result<Vec<Value>> {
         let result = match flow {
             Ok(VmFlow::Call(_)) => return Err(escaped_deferred_call()),
             Ok(VmFlow::Return(results)) => {
@@ -13778,35 +13810,55 @@ impl Vm {
                 state.initialized = true;
                 state.dead = true;
                 state.frames.clear();
-                let mut values = vec![Value::boolean(true)];
-                values.extend(results);
-                Ok(values)
+                Ok(results)
             }
             Ok(VmFlow::Yield(suspension)) => {
                 let state = &mut self.coroutines[coroutine];
                 state.initialized = true;
                 state.frames = suspension.frames;
-                let mut values = vec![Value::boolean(true)];
-                values.extend(suspension.yielded);
-                Ok(values)
-            }
-            Err(error) if error_is_uncatchable(&error, fuel) => {
-                self.release_module_owner(self.coroutines[coroutine].handle);
-                self.coroutines[coroutine].dead = true;
-                self.coroutines[coroutine].frames.clear();
-                Err(error)
+                Ok(suspension.yielded)
             }
             Err(error) => {
                 self.release_module_owner(self.coroutines[coroutine].handle);
-                self.coroutines[coroutine].dead = true;
-                self.coroutines[coroutine].frames.clear();
-                let error_value = self.error_object(error);
-                self.coroutines[coroutine].error = Some(error_value);
-                Ok(vec![Value::boolean(false), error_value])
+                let state = &mut self.coroutines[coroutine];
+                state.dead = true;
+                state.frames.clear();
+                if error_is_uncatchable(&error, fuel) {
+                    Err(error)
+                } else {
+                    let diagnostic = match style {
+                        CoroutineCallStyle::Resume => None,
+                        CoroutineCallStyle::Wrap => error.diagnostic.clone(),
+                    };
+                    let value = self.error_object(error);
+                    self.coroutines[coroutine].error = Some(value);
+                    match style {
+                        CoroutineCallStyle::Resume => {
+                            self.mark_control_memory_dirty();
+                            return Ok(vec![Value::boolean(false), value]);
+                        }
+                        CoroutineCallStyle::Wrap => {
+                            // Wrapping rethrows the same guest value and diagnostics.
+                            let mut error = Error::new(ErrorKind::GuestError {
+                                value,
+                                message: self.error_value_message(value),
+                            });
+                            error.diagnostic = diagnostic;
+                            Err(error)
+                        }
+                    }
+                }
             }
         };
         self.mark_control_memory_dirty();
-        result
+        result.map(|results| match style {
+            CoroutineCallStyle::Wrap => results,
+            CoroutineCallStyle::Resume => {
+                let mut values = vec![Value::boolean(true)];
+                values.extend(results);
+                values
+            }
+        })
     }
 
     fn native_conformance_resume_error(
@@ -13911,46 +13963,7 @@ impl Vm {
                 fuel,
             )
         };
-        let result = match flow {
-            Ok(VmFlow::Call(_)) => return Err(escaped_deferred_call()),
-            Ok(VmFlow::Return(results)) => {
-                let state = &mut self.coroutines[coroutine];
-                state.initialized = true;
-                state.dead = true;
-                state.frames.clear();
-                Ok(results)
-            }
-            Ok(VmFlow::Yield(suspension)) => {
-                let state = &mut self.coroutines[coroutine];
-                state.initialized = true;
-                state.frames = suspension.frames;
-                Ok(suspension.yielded)
-            }
-            Err(error) if error_is_uncatchable(&error, fuel) => {
-                self.release_module_owner(self.coroutines[coroutine].handle);
-                self.coroutines[coroutine].dead = true;
-                self.coroutines[coroutine].frames.clear();
-                Err(error)
-            }
-            Err(error) => {
-                self.release_module_owner(self.coroutines[coroutine].handle);
-                self.coroutines[coroutine].dead = true;
-                self.coroutines[coroutine].frames.clear();
-                // Wrapping rethrows the original guest value. Keep its host
-                // report as well, without changing guest propagation.
-                let diagnostic = error.diagnostic.clone();
-                let error_value = self.error_object(error);
-                self.coroutines[coroutine].error = Some(error_value);
-                let mut error = Error::new(ErrorKind::GuestError {
-                    value: error_value,
-                    message: self.error_value_message(error_value),
-                });
-                error.diagnostic = diagnostic;
-                Err(error)
-            }
-        };
-        self.mark_control_memory_dirty();
-        result
+        self.finish_coroutine_call(coroutine, CoroutineCallStyle::Wrap, flow, fuel)
     }
 
     fn alloc_coroutine(&mut self, callee: Value, callable: bool) -> Result<u32> {
@@ -14869,6 +14882,7 @@ impl Vm {
         self.running_coroutines.shrink_to_fit();
         self.running_coroutine_stack_bases.shrink_to_fit();
         self.running_coroutine_active_frame_bases.shrink_to_fit();
+        self.coroutine_callers.shrink_to_fit();
         for frames in &mut self.active_coroutine_frames {
             frames.shrink_to_fit();
         }
@@ -14911,6 +14925,7 @@ impl Vm {
         debug_assert!(self.running_coroutines.is_empty());
         debug_assert!(self.running_coroutine_stack_bases.is_empty());
         debug_assert!(self.running_coroutine_active_frame_bases.is_empty());
+        debug_assert!(self.coroutine_callers.is_empty());
         debug_assert!(self.active_coroutine_frames.is_empty());
         let before = self.coroutines.len();
         let heap = &mut self.heap;
@@ -14925,6 +14940,7 @@ impl Vm {
         if self.running_coroutines.is_empty()
             && self.running_coroutine_stack_bases.is_empty()
             && self.running_coroutine_active_frame_bases.is_empty()
+            && self.coroutine_callers.is_empty()
             && self.active_coroutine_frames.is_empty()
         {
             self.prune_unreachable_coroutines();
@@ -19411,68 +19427,71 @@ impl Vm {
         depth: usize,
         fuel: &mut Execution<'_>,
     ) -> Result<ImplicitStep<CallIteratorStep>> {
-        let window = GeneralizedIteratorRegisters::new(instruction.a, instruction.c)?;
+        let window = GeneralizedIteratorRegisters::new(instruction)?;
         window.validate(registers.len())?;
 
-        let subject = get_register(registers, window.mode)?;
-        match subject.kind() {
-            ValueKind::Table | ValueKind::Userdata => {
-                if let Some(method) = self.metamethod_for_value(subject, "__iter")? {
-                    let results =
-                        match self.implicit_call(program, method, &[subject], depth, fuel)? {
-                            ImplicitStep::Ready(results) => results,
-                            ImplicitStep::Call(request) => return Ok(ImplicitStep::Call(request)),
-                        };
-                    return self
-                        .generalized_iterator_after_method(
-                            program,
-                            registers,
-                            register_cells,
-                            instruction,
-                            results,
-                            depth,
-                            fuel,
-                        )
-                        .map(ImplicitStep::Ready);
-                }
-                if subject.kind() == ValueKind::Table {
-                    set_register(
+        let triple = instruction.b & GENERALIZED_ITERATOR_HAS_TRIPLE != 0;
+        let subject = get_register(registers, instruction.a)?;
+        if matches!(subject.kind(), ValueKind::Table | ValueKind::Userdata) {
+            if let Some(method) = self.metamethod_for_value(subject, "__iter")? {
+                let results = match self.implicit_call(program, method, &[subject], depth, fuel)? {
+                    ImplicitStep::Ready(results) => results,
+                    ImplicitStep::Call(request) => return Ok(ImplicitStep::Call(request)),
+                };
+                return self
+                    .generalized_iterator_after_method(
+                        program,
                         registers,
-                        window.mode,
-                        Value::number(GENERALIZED_ITERATOR_MODE_TABLE),
-                    )?;
-                    set_register(registers, window.call.state, subject)?;
-                    set_register(registers, window.call.control, Value::nil())?;
-                    return self
-                        .table_iterator_step(registers, register_cells, window.call)
-                        .map(CallIteratorStep::Complete)
-                        .map(ImplicitStep::Ready);
-                }
-                Err(iteration_error(subject))
+                        register_cells,
+                        instruction,
+                        results,
+                        depth,
+                        fuel,
+                    )
+                    .map(ImplicitStep::Ready);
             }
-            ValueKind::Function => {
-                set_register(
-                    registers,
-                    window.mode,
-                    Value::number(GENERALIZED_ITERATOR_MODE_CALL),
-                )?;
-                set_register(registers, window.call.iterator, subject)?;
-                set_register(registers, window.call.state, Value::nil())?;
-                set_register(registers, window.call.control, Value::nil())?;
-                self.call_iterator_step(CallIteratorStepContext {
-                    program,
-                    registers,
-                    register_cells,
-                    window: window.call,
-                    depth,
-                    fuel,
-                    invalid_callee: InvalidIteratorCallee::Call,
-                    sync_caller_cells: instruction.b != ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS,
-                })
-                .map(ImplicitStep::Ready)
-            }
-            _ => Err(iteration_error(subject)),
         }
+        if !self.iterator_is_callable(subject)? {
+            if subject.kind() != ValueKind::Table {
+                return Err(iteration_error(subject));
+            }
+            set_register(
+                registers,
+                window.mode,
+                if triple {
+                    Value::nil()
+                } else {
+                    Value::number(GENERALIZED_ITERATOR_MODE_TABLE)
+                },
+            )?;
+            set_register(registers, window.call.state, subject)?;
+            set_register(registers, window.call.control, Value::nil())?;
+            return self
+                .table_iterator_step(registers, register_cells, window.call)
+                .map(CallIteratorStep::Complete)
+                .map(ImplicitStep::Ready);
+        }
+        if !triple {
+            set_register(
+                registers,
+                window.mode,
+                Value::number(GENERALIZED_ITERATOR_MODE_CALL),
+            )?;
+            set_register(registers, window.call.iterator, subject)?;
+            set_register(registers, window.call.state, Value::nil())?;
+            set_register(registers, window.call.control, Value::nil())?;
+        }
+        self.call_iterator_step(CallIteratorStepContext {
+            program,
+            registers,
+            register_cells,
+            window: window.call,
+            depth,
+            fuel,
+            invalid_callee: InvalidIteratorCallee::Call,
+            sync_caller_cells: instruction.b & ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS == 0,
+        })
+        .map(ImplicitStep::Ready)
     }
 
     fn generalized_iterator_after_method(
@@ -19485,8 +19504,8 @@ impl Vm {
         depth: usize,
         fuel: &mut Execution<'_>,
     ) -> Result<CallIteratorStep> {
-        let window = GeneralizedIteratorRegisters::new(instruction.a, instruction.c)?;
-        if instruction.b != ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS {
+        let window = GeneralizedIteratorRegisters::new(instruction)?;
+        if instruction.b & ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS == 0 {
             self.sync_register_cells(registers, register_cells)?;
         }
         self.prepare_call_iterator_from_results(registers, window.call, results)?;
@@ -19498,7 +19517,7 @@ impl Vm {
             depth,
             fuel,
             invalid_callee: InvalidIteratorCallee::Call,
-            sync_caller_cells: instruction.b != ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS,
+            sync_caller_cells: instruction.b & ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS == 0,
         })
     }
 
@@ -19511,10 +19530,24 @@ impl Vm {
         depth: usize,
         fuel: &mut Execution<'_>,
     ) -> Result<CallIteratorStep> {
-        let window = GeneralizedIteratorRegisters::new(instruction.a, instruction.c)?;
+        let window = GeneralizedIteratorRegisters::new(instruction)?;
         window.validate(registers.len())?;
-        let mode = get_number(registers, window.mode)?;
-        if mode == GENERALIZED_ITERATOR_MODE_CALL {
+        let table_iteration = if instruction.b & GENERALIZED_ITERATOR_HAS_TRIPLE != 0 {
+            // Preparation leaves the callable here, or nil for raw table iteration.
+            get_register(registers, window.mode)?.is_nil()
+        } else {
+            let mode = get_number(registers, window.mode)?;
+            if mode != GENERALIZED_ITERATOR_MODE_CALL && mode != GENERALIZED_ITERATOR_MODE_TABLE {
+                return Err(Error::new(ErrorKind::InvalidProgram {
+                    reason: "generalized iterator mode is invalid",
+                }));
+            }
+            mode == GENERALIZED_ITERATOR_MODE_TABLE
+        };
+        if table_iteration {
+            self.table_iterator_step(registers, register_cells, window.call)
+                .map(CallIteratorStep::Complete)
+        } else {
             self.call_iterator_step(CallIteratorStepContext {
                 program,
                 registers,
@@ -19523,15 +19556,8 @@ impl Vm {
                 depth,
                 fuel,
                 invalid_callee: InvalidIteratorCallee::Call,
-                sync_caller_cells: instruction.b != ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS,
+                sync_caller_cells: instruction.b & ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS == 0,
             })
-        } else if mode == GENERALIZED_ITERATOR_MODE_TABLE {
-            self.table_iterator_step(registers, register_cells, window.call)
-                .map(CallIteratorStep::Complete)
-        } else {
-            Err(Error::new(ErrorKind::InvalidProgram {
-                reason: "generalized iterator mode is invalid",
-            }))
         }
     }
 
@@ -19600,42 +19626,46 @@ impl Vm {
         )? {
             return Ok(CallIteratorStep::Complete(advanced));
         }
-        let flow = if let Some((handle, kind)) = function {
-            self.check_recursion_depth(depth)?;
-            // Builtin rejection does not execute guests or mutate the heap.
-            // Reuse its resolution, but keep ordinary non-iterator calls on
-            // their existing entry path. Both routes use the same executors.
-            if let Some(results) = self.try_leaf_bytecode_handle(kind, handle, depth, fuel)? {
-                VmFlow::Return(results)
+        // Luau's FORGLOOP calls the iterator through luaD_call. A
+        // deferred target retains this boundary in its IteratorStep caller.
+        let flow = self.with_non_yieldable_native_call(|vm| {
+            if let Some((handle, kind)) = function {
+                vm.check_recursion_depth(depth)?;
+                // Builtin rejection does not execute guests or mutate the heap.
+                // Reuse its resolution, but keep ordinary non-iterator calls on
+                // their existing entry path. Both routes use the same executors.
+                if let Some(results) = vm.try_leaf_bytecode_handle(kind, handle, depth, fuel)? {
+                    Ok(VmFlow::Return(results))
+                } else {
+                    let (kind, bytecode_data) =
+                        vm.heap.function_dispatch_data(handle).ok_or_else(|| {
+                            Error::new(ErrorKind::InvalidProgram {
+                                reason: "function handle is missing",
+                            })
+                        })?;
+                    vm.call_function_kind_with_site_resumable(
+                        program,
+                        iterator,
+                        handle,
+                        kind,
+                        bytecode_data,
+                        &[state, control],
+                        depth,
+                        vm.iterator_call_site(program),
+                        fuel,
+                    )
+                }
             } else {
-                let (kind, bytecode_data) =
-                    self.heap.function_dispatch_data(handle).ok_or_else(|| {
-                        Error::new(ErrorKind::InvalidProgram {
-                            reason: "function handle is missing",
-                        })
-                    })?;
-                self.call_function_kind_with_site_resumable(
+                vm.call_value_with_site_resumable(
                     program,
                     iterator,
-                    handle,
-                    kind,
-                    bytecode_data,
                     &[state, control],
                     depth,
-                    self.iterator_call_site(program),
+                    vm.iterator_call_site(program),
                     fuel,
-                )?
+                )
             }
-        } else {
-            self.call_value_with_site_resumable(
-                program,
-                iterator,
-                &[state, control],
-                depth,
-                self.iterator_call_site(program),
-                fuel,
-            )?
-        };
+        })?;
         let results = match flow {
             VmFlow::Call(request) => return Ok(CallIteratorStep::Call(request)),
             VmFlow::Return(results) => results,
@@ -19667,60 +19697,66 @@ impl Vm {
         else {
             return Ok(None);
         };
-        self.check_recursion_depth(depth)?;
-        let args = [state, control];
-        let extra_fuel = self.native_extra_fuel_cost(handle, native, &args);
-        charge_fuel(&mut fuel.state.fuel, fuel.state.fuel_limit, extra_fuel)?;
+        // These are still callable iterators. Only the specialized table
+        // and array loop paths bypass the native call boundary.
+        self.with_non_yieldable_native_call(|vm| {
+            vm.check_recursion_depth(depth)?;
+            let args = [state, control];
+            let extra_fuel = vm.native_extra_fuel_cost(handle, native, &args);
+            charge_fuel(&mut fuel.state.fuel, fuel.state.fuel_limit, extra_fuel)?;
 
-        let table = state
-            .as_table()
-            .ok_or_else(|| Error::new(ErrorKind::TypeError { expected: "table" }))?;
-        let entry = match native {
-            NativeFunction::Next => {
-                match self.table_next_after(table, control).ok_or_else(|| {
-                    Error::new(ErrorKind::InvalidProgram {
-                        reason: "next table handle is missing",
-                    })
-                })? {
-                    TableNext::Entry(key, value) => Some((key, value)),
-                    TableNext::End => None,
-                    TableNext::InvalidKey => return Err(Error::new(ErrorKind::InvalidKeyToNext)),
+            let table = state
+                .as_table()
+                .ok_or_else(|| Error::new(ErrorKind::TypeError { expected: "table" }))?;
+            let entry = match native {
+                NativeFunction::Next => {
+                    match vm.table_next_after(table, control).ok_or_else(|| {
+                        Error::new(ErrorKind::InvalidProgram {
+                            reason: "next table handle is missing",
+                        })
+                    })? {
+                        TableNext::Entry(key, value) => Some((key, value)),
+                        TableNext::End => None,
+                        TableNext::InvalidKey => {
+                            return Err(Error::new(ErrorKind::InvalidKeyToNext))
+                        }
+                    }
                 }
-            }
-            NativeFunction::INext => {
-                if !self.heap.has_table(table) {
-                    return Err(Error::new(ErrorKind::InvalidProgram {
-                        reason: "inext table handle is missing",
-                    }));
+                NativeFunction::INext => {
+                    if !vm.heap.has_table(table) {
+                        return Err(Error::new(ErrorKind::InvalidProgram {
+                            reason: "inext table handle is missing",
+                        }));
+                    }
+                    let index = number_arg(control)?;
+                    let next_index = binary(NumericOp::Add, index, 1.0);
+                    let Some(one_based_index) = array_iterator_index(next_index) else {
+                        return Ok(Some(false));
+                    };
+                    let value = vm
+                        .heap
+                        .array_get(table, one_based_index)
+                        .unwrap_or_else(Value::nil);
+                    (value.kind() != ValueKind::Nil).then_some((Value::number(next_index), value))
                 }
-                let index = number_arg(control)?;
-                let next_index = binary(NumericOp::Add, index, 1.0);
-                let Some(one_based_index) = array_iterator_index(next_index) else {
-                    return Ok(Some(false));
-                };
-                let value = self
-                    .heap
-                    .array_get(table, one_based_index)
-                    .unwrap_or_else(Value::nil);
-                (value.kind() != ValueKind::Nil).then_some((Value::number(next_index), value))
-            }
-            _ => unreachable!("builtin iterator fast path only accepts next and inext"),
-        };
-        let Some((key, value)) = entry else {
-            return Ok(Some(false));
-        };
-        set_register(registers, window.control, key)?;
-        for index in 0..window.visible_count {
-            let visible = window.visible_register(index)?;
-            let value = match index {
-                0 => key,
-                1 => value,
-                _ => Value::nil(),
+                _ => unreachable!("builtin iterator fast path only accepts next and inext"),
             };
-            set_register(registers, visible, value)?;
-            clear_register_cell(register_cells, visible)?;
-        }
-        Ok(Some(true))
+            let Some((key, value)) = entry else {
+                return Ok(Some(false));
+            };
+            set_register(registers, window.control, key)?;
+            for index in 0..window.visible_count {
+                let visible = window.visible_register(index)?;
+                let value = match index {
+                    0 => key,
+                    1 => value,
+                    _ => Value::nil(),
+                };
+                set_register(registers, visible, value)?;
+                clear_register_cell(register_cells, visible)?;
+            }
+            Ok(Some(true))
+        })
     }
 
     fn iterator_is_callable(&mut self, iterator: Value) -> Result<bool> {
@@ -22762,11 +22798,10 @@ fn add_vm_control_memory(vm: &Vm, usage: &mut MemoryUsage) {
     add_vm_dynamic_map_memory(vm, usage);
 }
 
-fn add_vm_cached_control_memory(vm: &Vm, usage: &mut MemoryUsage) {
-    let (extension_live, extension_reserved) = vm.extensions.memory_usage();
-    usage.add(extension_live, extension_reserved);
-    usage.add_vec(&vm.host_function_bindings);
-    usage.add_vec(&vm.host_object_types);
+// The outer binding vectors can reserve capacity before installation succeeds.
+// Count those directly. Only the immutable contents are cached.
+fn host_definition_memory(vm: &Vm) -> MemoryUsage {
+    let mut usage = MemoryUsage::default();
     for binding in &vm.host_object_types {
         let definition = &binding.definition;
         usage.add(definition.name.len(), definition.name.capacity());
@@ -22812,6 +22847,18 @@ fn add_vm_cached_control_memory(vm: &Vm, usage: &mut MemoryUsage) {
             }
         }
     }
+    usage
+}
+
+fn add_vm_cached_control_memory(vm: &Vm, usage: &mut MemoryUsage) {
+    let (extension_live, extension_reserved) = vm.extensions.memory_usage();
+    usage.add(extension_live, extension_reserved);
+    usage.add_vec(&vm.host_function_bindings);
+    usage.add_vec(&vm.host_object_types);
+    let definitions = vm
+        .host_definition_memory
+        .unwrap_or_else(|| host_definition_memory(vm));
+    usage.add(definitions.live_bytes, definitions.reserved_bytes);
     let module_cache_node_overhead = size_of::<usize>().saturating_mul(4);
     for cohort in vm.module_cohorts.values() {
         usage.add(
@@ -22860,6 +22907,7 @@ fn add_vm_cached_control_memory(vm: &Vm, usage: &mut MemoryUsage) {
     usage.add_vec(&vm.running_coroutines);
     usage.add_vec(&vm.running_coroutine_stack_bases);
     usage.add_vec(&vm.running_coroutine_active_frame_bases);
+    usage.add_vec(&vm.coroutine_callers);
     usage.add_vec(&vm.active_coroutine_frames);
     for frames in &vm.active_coroutine_frames {
         usage.add_vec(frames);
@@ -24242,7 +24290,15 @@ struct GeneralizedIteratorRegisters {
 }
 
 impl GeneralizedIteratorRegisters {
-    fn new(mode: u8, visible_count: u8) -> Result<Self> {
+    fn new(instruction: Instruction) -> Result<Self> {
+        let mode = instruction.a;
+        let visible_count = instruction.c;
+        if instruction.b & GENERALIZED_ITERATOR_HAS_TRIPLE != 0 {
+            return Ok(Self {
+                mode,
+                call: CallIteratorRegisters::generic(mode, visible_count)?,
+            });
+        }
         if visible_count == 0 {
             return Err(Error::new(ErrorKind::InvalidProgram {
                 reason: "generalized iterator requires at least one visible variable",
@@ -29020,6 +29076,42 @@ mod inline_cache_tests {
     }
 
     #[test]
+    fn dynamically_resolved_builtin_iterators_obey_the_native_call_limit() {
+        let program = Program::new(
+            Function::new(vec![Instruction::new(Opcode::Halt, 0, 0, 0)], 1),
+            vec![],
+        );
+        let mut vm = Vm::new(Profile::ReproducibleStandard);
+        let table = vm.heap.alloc_array_table(&[Value::number(7.0)]);
+        for (native, control) in [
+            (NativeFunction::Next, Value::nil()),
+            (NativeFunction::INext, Value::number(0.0)),
+        ] {
+            let iterator = native_function_value(&mut vm.heap, native, vm.globals);
+            let mut registers = [iterator, Value::table(table), control, Value::nil()];
+            let mut cells = [None; 4];
+            vm.active_native_calls = LUAU_NATIVE_CALL_LIMIT - 2;
+            test_execution!(fuel = None);
+
+            let error = vm
+                .generic_call_iterator_step(
+                    &program,
+                    &mut registers,
+                    &mut cells,
+                    Instruction::new(Opcode::GenericCallPrep, 0, 0, 1),
+                    0,
+                    &mut fuel,
+                )
+                .err()
+                .expect("callable builtin must hit the native-call limit");
+            assert_eq!(error.to_string(), "C stack overflow");
+            assert_eq!(error.native_call_depth, LUAU_NATIVE_CALL_LIMIT);
+            assert_eq!(vm.active_native_calls, LUAU_NATIVE_CALL_LIMIT - 2);
+            assert_eq!(vm.non_yieldable_depth, 0);
+        }
+    }
+
+    #[test]
     fn array_iterator_index_uses_exact_i32_round_trip_bounds() {
         assert_eq!(array_iterator_index(1.0), Some(1));
         assert_eq!(
@@ -31292,6 +31384,7 @@ mod inline_cache_tests {
         vm.running_coroutines.reserve(4_096);
         vm.running_coroutine_stack_bases.reserve(4_096);
         vm.running_coroutine_active_frame_bases.reserve(4_096);
+        vm.coroutine_callers.reserve(4_096);
         vm.active_coroutine_frames.reserve(4_096);
         vm.yield_collectors.reserve(4_096);
         assert!(vm.call_stack.capacity() >= 4_096);
@@ -31302,8 +31395,24 @@ mod inline_cache_tests {
         assert_eq!(vm.running_coroutines.capacity(), 0);
         assert_eq!(vm.running_coroutine_stack_bases.capacity(), 0);
         assert_eq!(vm.running_coroutine_active_frame_bases.capacity(), 0);
+        assert_eq!(vm.coroutine_callers.capacity(), 0);
         assert_eq!(vm.active_coroutine_frames.capacity(), 0);
         assert_eq!(vm.yield_collectors.capacity(), 0);
+    }
+
+    #[test]
+    fn coroutine_caller_slots_contribute_to_live_control_memory() {
+        let mut vm = Vm::new(Profile::ReproducibleStandard);
+        let baseline = vm.current_live_bytes();
+        vm.coroutine_callers.push(None);
+        vm.mark_control_memory_dirty();
+        assert_eq!(
+            vm.current_live_bytes(),
+            baseline + size_of::<Option<bytecode_calls::CoroutineCaller>>()
+        );
+        vm.coroutine_callers.pop();
+        vm.mark_control_memory_dirty();
+        assert_eq!(vm.current_live_bytes(), baseline);
     }
 
     #[test]

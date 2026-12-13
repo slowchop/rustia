@@ -4,6 +4,8 @@
 
 [lib.rs](./lib.rs) contains the compiler API and lowering passes. [builtins.rs](./builtins.rs) contains recognized global/library names that select specialized call evaluation order. The compiler exposes the same rule to other emitters through `defers_builtin_lookup`. [o2.rs](./o2.rs) contains default-disabled optimization rewrites and logical receipts. [source_bundle.rs](./source_bundle.rs) contains the experimental in-memory source identity and static module-graph boundary. [stateless_helper.rs](./stateless_helper.rs) applies conservative pure-function admission to a reachable graph without defining host fallback policy. Call-local capture mutation is admitted when the initializer-created closure does not capture a mutable parent cell.
 
+Single-expression generic loops accept an adjusted iterator triple from calls and varargs. The generalized preparation opcode chooses the loop protocol from its first value.
+
 ## Interface
 
 - `compile(&Chunk) -> Result<Program>` uses default options.
@@ -25,6 +27,8 @@
 The [compiled-call backend](compiled_call.rs) emits a self-contained arithmetic scalar helper for linked or developer-compiled code. It admits only arithmetic on the argument and literal numbers. [Source bundles](source_bundle.rs) expose canonical immediate dependencies with the importer’s literal span for host-driven discovery. [package_requires.rs](package_requires.rs) collects direct relative literal calls throughout functions and control flow with lexical shadowing. The Cargo graph retains possible cyclic edges for the runtime loader. The existing top-level graph keeps its eager cycle check and digest contract. The reload initializer shape check reports whether an initializer can be considered for rebuilding. It excludes effectful initializer calls and writes to captured state. The loader still has to check the import targets and builtin binding. Computed requests add no static graph edge.
 
 ## Invariants
+
+The bytecode compiler iterates nested `do`, `while`, and statement `if` scopes. Each body restores its lexical registers on exit. The enclosing statement keeps its source span through jump completion and branch changes.
 
 Falling off a source chunk emits a zero-count `Return`, the same implicit result count as a nested function. The embedded runtime can observe this count when calling a loaded chunk.
 

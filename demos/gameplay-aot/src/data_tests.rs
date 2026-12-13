@@ -53,7 +53,7 @@ fn compiled_table_operations_and_iterators_match_the_reference() -> Result<()> {
 }
 
 #[test]
-fn compiled_iterators_and_constructor_resume_once_at_the_original_call_site() -> Result<()> {
+fn compiled_iterator_boundaries_and_constructor_resumption_match_luau() -> Result<()> {
     let bundle = &game_scripts::DATA;
     for mode in [Enabled, InterpreterOnly] {
         let mut vm = RustiaBuilder::standard().aot_bundle(bundle).build()?;
@@ -68,7 +68,7 @@ fn compiled_iterators_and_constructor_resume_once_at_the_original_call_site() ->
             local function step(_, k)
                 steps += 1
                 if k == 0 then
-                    return 1, coroutine.yield("step")
+                    return 1, if steps == 1 then 8 else 13
                 end
             end
             local sequence = setmetatable({}, {__iter = function()
@@ -79,35 +79,27 @@ fn compiled_iterators_and_constructor_resume_once_at_the_original_call_site() ->
                 return collect(step, sequence, function() return coroutine.yield("append") end)
             end)
             local ok, value = coroutine.resume(co)
-            assert(ok and value == "step")
-            ok, value = coroutine.resume(co, 8)
-            assert(ok and value == "step")
-            ok, value = coroutine.resume(co, 13)
             assert(ok and value == "append")
             ok, value = coroutine.resume(co, 17, 23)
             assert(ok and value == 63)
             assert(coroutine.status(co) == "dead" and preparations == 1 and steps == 4)
 
-            -- A native yielding iterator returns directly to the suspended frame.
+            local boundary = "attempt to yield across metamethod/C-call boundary"
             local native_sequence = setmetatable({}, {__iter = function()
                 return coroutine.yield, 3, 9
             end})
-            co = coroutine.create(function()
-                return collect(coroutine.yield, native_sequence, coroutine.yield)
-            end)
-            local a, b
-            ok, a, b = coroutine.resume(co)
-            assert(ok and a == 1 and b == 0)
-            ok, a, b = coroutine.resume(co, 1, 8)
-            assert(ok and a == 1 and b == 1)
-            ok, a, b = coroutine.resume(co, nil)
-            assert(ok and a == 3 and b == 9)
-            ok, a, b = coroutine.resume(co, 1, 13)
-            assert(ok and a == 3 and b == 1)
-            ok, a = coroutine.resume(co, nil)
-            assert(ok and a == nil and coroutine.status(co) == "suspended")
-            ok, a = coroutine.resume(co, 17, 23)
-            assert(ok and a == 63 and coroutine.status(co) == "dead")
+            local function expect_boundary(iterator, iterable)
+                local thread = coroutine.create(function()
+                    return collect(iterator, iterable, function()
+                        error("append reached after iterator failure")
+                    end)
+                end)
+                local resumed, message = coroutine.resume(thread)
+                assert(not resumed and message == boundary)
+                assert(coroutine.status(thread) == "dead")
+            end
+            expect_boundary(coroutine.yield, sequence)
+            expect_boundary(step, native_sequence)
         "#,
         )?;
         let evidence = vm.take_aot_evidence().unwrap();

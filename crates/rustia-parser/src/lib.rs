@@ -1115,13 +1115,6 @@ impl TypeFunctionLocals {
     }
 }
 
-#[derive(Clone, Copy)]
-enum FunctionBinding<'a> {
-    Plain,
-    Local(&'a str),
-    Method,
-}
-
 pub struct Parser {
     tokens: Vec<Token>,
 }
@@ -1136,6 +1129,45 @@ impl Parser {
     pub fn parse_chunk(self) -> Result<Chunk> {
         SourceParser::new(self.tokens, &[], BTreeMap::new()).parse_chunk()
     }
+}
+
+struct OpenBlock {
+    opener: Token,
+    start: usize,
+    kind: BlockKind,
+    statements: Vec<Stmt>,
+    locals: usize,
+    depth: usize,
+}
+
+enum BlockKind {
+    Do,
+    While(Expr),
+    If {
+        condition: Option<Expr>,
+        branches: Vec<IfBranch>,
+    },
+    Function(OpenFunction),
+}
+
+struct OpenFunction {
+    attributes: Box<[FunctionAttribute]>,
+    target: FunctionDeclarationTarget,
+    params: Vec<FunctionParam>,
+    is_vararg: bool,
+    enclosing_vararg: bool,
+    enclosing_loops: usize,
+}
+
+enum FunctionDeclarationTarget {
+    Local(IdentToken),
+    Global(AssignmentTarget, bool),
+}
+
+struct IfBranch {
+    start: usize,
+    condition: Expr,
+    body: Vec<Stmt>,
 }
 
 struct SourceParser<'source> {
@@ -1244,28 +1276,193 @@ impl<'source> SourceParser<'source> {
     }
 
     fn parse_block(&mut self) -> Result<Vec<Stmt>> {
+        let depth = self.active_parse_frames;
+        let loop_depth = self.loop_depth;
+        let vararg = self.function_is_vararg;
+        let mut open_blocks = Vec::new();
+        let result = self.parse_block_statements(&mut open_blocks);
+        if let Some(first) = open_blocks.first() {
+            self.type_function_locals.restore(first.locals);
+        }
+        self.active_parse_frames = depth;
+        self.loop_depth = loop_depth;
+        self.function_is_vararg = vararg;
+        result
+    }
+
+    fn parse_block_statements(&mut self, open_blocks: &mut Vec<OpenBlock>) -> Result<Vec<Stmt>> {
         let mut statements = Vec::new();
-        while !self.at_any(&[
-            SimpleToken::Eof,
-            SimpleToken::End,
-            SimpleToken::Else,
-            SimpleToken::ElseIf,
-            SimpleToken::Until,
-        ]) {
-            let mut statement = self.parse_statement()?;
+        let mut terminal = false;
+        loop {
+            let mut statement = if terminal
+                || self.at_any(&[
+                    SimpleToken::Eof,
+                    SimpleToken::End,
+                    SimpleToken::Else,
+                    SimpleToken::ElseIf,
+                    SimpleToken::Until,
+                ]) {
+                let Some(block) = open_blocks.last_mut() else {
+                    return Ok(statements);
+                };
+                let terminators = match &block.kind {
+                    BlockKind::If {
+                        condition: Some(_), ..
+                    } => &[SimpleToken::ElseIf, SimpleToken::Else, SimpleToken::End][..],
+                    _ => &[SimpleToken::End][..],
+                };
+                self.check_block_end(terminators, &block.opener, "end")?;
+                self.type_function_locals.restore(block.locals);
+                if let BlockKind::If {
+                    condition,
+                    branches,
+                } = &mut block.kind
+                {
+                    if let Some(previous) = condition.take() {
+                        branches.push(IfBranch {
+                            start: block.start,
+                            condition: previous,
+                            body: std::mem::take(&mut statements),
+                        });
+                    }
+                    if let Some(next) = self.eat_simple(SimpleToken::ElseIf) {
+                        self.active_parse_frames -= 1;
+                        let (test, opener) = self.parse_if_arm()?;
+                        *condition = Some(test);
+                        block.start = next.span.start;
+                        block.opener = opener;
+                        self.push_parse_frame()?;
+                        terminal = false;
+                        continue;
+                    }
+                    if let Some(opener) = self.eat_simple(SimpleToken::Else) {
+                        self.active_parse_frames -= 1;
+                        block.opener = opener;
+                        self.push_parse_frame()?;
+                        terminal = false;
+                        continue;
+                    }
+                }
+                let end = self.advance().span.end;
+                let block = open_blocks.pop().expect("current block");
+                self.active_parse_frames = block.depth;
+                let body = std::mem::replace(&mut statements, block.statements);
+                let span = Span::new(block.start, end);
+                match block.kind {
+                    BlockKind::Do => Stmt::Do { body, span },
+                    BlockKind::While(condition) => {
+                        self.loop_depth -= 1;
+                        Stmt::While {
+                            condition,
+                            body,
+                            span,
+                        }
+                    }
+                    BlockKind::Function(function) => {
+                        self.function_is_vararg = function.enclosing_vararg;
+                        self.loop_depth = function.enclosing_loops;
+                        match function.target {
+                            FunctionDeclarationTarget::Local(name) => Stmt::LocalFunction {
+                                attributes: function.attributes,
+                                name: name.text,
+                                name_span: name.span,
+                                params: function.params,
+                                is_vararg: function.is_vararg,
+                                body,
+                                span,
+                            },
+                            FunctionDeclarationTarget::Global(target, is_method) => {
+                                Stmt::Function {
+                                    attributes: function.attributes,
+                                    target,
+                                    is_method,
+                                    params: function.params,
+                                    is_vararg: function.is_vararg,
+                                    body,
+                                    span,
+                                }
+                            }
+                        }
+                    }
+                    BlockKind::If { branches, .. } => {
+                        let mut branches = branches.into_iter().rev();
+                        let last = branches.next().expect("if has a then branch");
+                        let mut statement = Stmt::If {
+                            condition: last.condition,
+                            then_body: last.body,
+                            else_body: body,
+                            span: Span::new(last.start, end),
+                        };
+                        for branch in branches {
+                            statement = Stmt::If {
+                                condition: branch.condition,
+                                then_body: branch.body,
+                                else_body: vec![statement],
+                                span: Span::new(branch.start, end),
+                            };
+                        }
+                        statement
+                    }
+                }
+            } else if self.at_any(&[SimpleToken::Do, SimpleToken::While, SimpleToken::If]) {
+                let depth = self.active_parse_frames;
+                self.check_depth(depth + 1)?;
+                let statement = self.advance().clone();
+                let start = statement.span.start;
+                self.active_parse_frames += 1;
+                let (opener, kind) = match statement.kind {
+                    TokenKind::While => {
+                        let condition = self.parse_expr(0, 0)?;
+                        let opener = self.expect_simple(
+                            SimpleToken::Do,
+                            "expected 'do' after while condition",
+                        )?;
+                        self.loop_depth += 1;
+                        (opener, BlockKind::While(condition))
+                    }
+                    TokenKind::If => {
+                        let (condition, opener) = self.parse_if_arm()?;
+                        (
+                            opener,
+                            BlockKind::If {
+                                condition: Some(condition),
+                                branches: Vec::new(),
+                            },
+                        )
+                    }
+                    _ => (statement, BlockKind::Do),
+                };
+                self.push_parse_frame()?;
+                open_blocks.push(OpenBlock {
+                    opener,
+                    start,
+                    kind,
+                    statements: std::mem::take(&mut statements),
+                    locals: self.type_function_locals.bindings.len(),
+                    depth,
+                });
+                continue;
+            } else if self.at_function_declaration() {
+                open_blocks.push(self.open_function_declaration(std::mem::take(&mut statements))?);
+                continue;
+            } else {
+                self.parse_statement()?
+            };
             if let Some(semicolon) = self.eat_simple(SimpleToken::Semicolon) {
                 statement.span_mut().end = semicolon.span.end;
             }
-            let terminal = matches!(
+            terminal = matches!(
                 statement,
                 Stmt::Return { .. } | Stmt::Break { .. } | Stmt::Continue { .. }
             );
             statements.push(statement);
-            if terminal {
-                break;
-            }
         }
-        Ok(statements)
+    }
+
+    fn push_parse_frame(&mut self) -> Result<()> {
+        self.check_depth(self.active_parse_frames + 1)?;
+        self.active_parse_frames += 1;
+        Ok(())
     }
 
     fn parse_delimited_block(
@@ -1275,9 +1472,19 @@ impl<'source> SourceParser<'source> {
         expected: &'static str,
     ) -> Result<Vec<Stmt>> {
         let body = self.with_parse_frame(|parser| parser.parse_block())?;
+        self.check_block_end(terminators, &open, expected)?;
+        Ok(body)
+    }
+
+    fn check_block_end(
+        &mut self,
+        terminators: &[SimpleToken],
+        open: &Token,
+        expected: &'static str,
+    ) -> Result<()> {
         let line = self.line_feeds.partition_point(|&lf| lf < open.span.start);
         if !self.at_any(terminators) {
-            let mut error = self.expected_match(&open, expected);
+            let mut error = self.expected_match(open, expected);
             if self.at_simple(SimpleToken::Eof) {
                 error.unclosed_block = Some(Box::new(UnclosedBlock {
                     start: open.span.start,
@@ -1317,7 +1524,7 @@ impl<'source> SourceParser<'source> {
                 self.end_mismatch_suspect = Some((line, name));
             }
         }
-        Ok(body)
+        Ok(())
     }
 
     fn parse_statement(&mut self) -> Result<Stmt> {
@@ -1325,36 +1532,18 @@ impl<'source> SourceParser<'source> {
     }
 
     fn parse_statement_inner(&mut self) -> Result<Stmt> {
-        if self.at_attribute() {
-            return self.parse_attributed_statement();
-        }
-        if let Some(if_token) = self.eat_simple(SimpleToken::If) {
-            return self.parse_if(if_token.span.start);
-        }
-        if let Some(while_token) = self.eat_simple(SimpleToken::While) {
-            return self.with_local_scope(|parser| parser.parse_while(while_token.span.start));
-        }
         if let Some(for_token) = self.eat_simple(SimpleToken::For) {
             return self.with_local_scope(|parser| parser.parse_for(for_token.span.start));
         }
         if let Some(repeat_token) = self.eat_simple(SimpleToken::Repeat) {
             return self.with_local_scope(|parser| parser.parse_repeat(repeat_token));
         }
-        if let Some(do_token) = self.eat_simple(SimpleToken::Do) {
-            return self.with_local_scope(|parser| parser.parse_do(do_token));
-        }
         self.parse_non_control_statement()
     }
 
     fn parse_non_control_statement(&mut self) -> Result<Stmt> {
         if let Some(local_token) = self.eat_simple(SimpleToken::Local) {
-            if self.eat_simple(SimpleToken::Function).is_some() {
-                return self.parse_local_function(local_token.span.start, Vec::new());
-            }
             return self.parse_local(local_token.span.start);
-        }
-        if let Some(function_token) = self.eat_simple(SimpleToken::Function) {
-            return self.parse_function_statement(function_token.span.start, Vec::new());
         }
         // `export` is contextual: ordinary variables with this name remain valid.
         if matches!(&self.peek().kind, TokenKind::Ident(name) if name == "export")
@@ -1471,55 +1660,81 @@ impl<'source> SourceParser<'source> {
         })
     }
 
-    fn parse_local_function(
-        &mut self,
-        start: usize,
-        attributes: Vec<FunctionAttribute>,
-    ) -> Result<Stmt> {
-        // On the same line Luau matches the indentation of the declaration
-        // (including any attributes), rather than the later function keyword.
-        let keyword = self.tokens[self.cursor - 1].span.start;
-        let function_start = if self.has_line_feed_between(start, keyword) {
-            keyword
-        } else {
-            start
-        };
-        let name = self.expect_name("expected local function name")?;
-        let (params, is_vararg, body, end) =
-            self.parse_function_body(function_start, FunctionBinding::Local(&name.text))?;
-        Ok(Stmt::LocalFunction {
-            attributes: attributes.into_boxed_slice(),
-            name: name.text,
-            name_span: name.span,
-            params,
-            is_vararg,
-            body,
-            span: Span::new(start, end),
-        })
+    fn at_function_declaration(&self) -> bool {
+        self.at_attribute()
+            || self.at_simple(SimpleToken::Function)
+            || (self.at_simple(SimpleToken::Local)
+                && self
+                    .tokens
+                    .get(self.peek_index() + 1)
+                    .is_some_and(|token| matches!(token.kind, TokenKind::Function)))
     }
 
-    fn parse_function_statement(
-        &mut self,
-        start: usize,
-        attributes: Vec<FunctionAttribute>,
-    ) -> Result<Stmt> {
-        let keyword = start;
-        let start = attributes.first().map_or(keyword, |attr| attr.span.start);
-        let (target, is_method) = self.parse_function_statement_target()?;
-        let binding = if is_method {
-            FunctionBinding::Method
+    fn open_function_declaration(&mut self, statements: Vec<Stmt>) -> Result<OpenBlock> {
+        let depth = self.active_parse_frames;
+        self.push_parse_frame()?;
+        let (start, keyword, local, attributes) = if self.at_attribute() {
+            self.parse_attributed_declaration()?
         } else {
-            FunctionBinding::Plain
+            let token = self.advance();
+            let start = token.span.start;
+            if matches!(token.kind, TokenKind::Local) {
+                (start, self.advance().span.start, true, Vec::new())
+            } else {
+                (start, start, false, Vec::new())
+            }
         };
-        let (params, is_vararg, body, end) = self.parse_function_body(keyword, binding)?;
-        Ok(Stmt::Function {
-            attributes: attributes.into_boxed_slice(),
-            target,
-            is_method,
-            params,
-            is_vararg,
-            body,
-            span: Span::new(start, end),
+        let (target, body_start) = if local {
+            // On the same line the indentation of the local declaration,
+            // including any attributes, governs the end diagnostic.
+            let body_start = if self.has_line_feed_between(start, keyword) {
+                keyword
+            } else {
+                start
+            };
+            let name = self.expect_name("expected local function name")?;
+            (FunctionDeclarationTarget::Local(name), body_start)
+        } else {
+            let (target, is_method) = self.parse_function_statement_target()?;
+            (
+                FunctionDeclarationTarget::Global(target, is_method),
+                keyword,
+            )
+        };
+        self.push_parse_frame()?;
+        let (params, is_vararg) = self.parse_function_signature()?;
+        if let FunctionDeclarationTarget::Local(name) = &target {
+            // Its signature sees the previous binding. The body sees itself.
+            self.type_function_locals.bind(&name.text);
+        }
+        let locals = self.type_function_locals.bindings.len();
+        let enclosing_vararg = std::mem::replace(&mut self.function_is_vararg, is_vararg);
+        let enclosing_loops = std::mem::take(&mut self.loop_depth);
+        self.bind_function_parameters(
+            matches!(target, FunctionDeclarationTarget::Global(_, true)),
+            &params,
+        );
+        if let Err(error) = self.push_parse_frame() {
+            self.type_function_locals.restore(locals);
+            return Err(error);
+        }
+        Ok(OpenBlock {
+            opener: Token {
+                kind: TokenKind::Function,
+                span: Span::new(body_start, body_start + "function".len()),
+            },
+            start,
+            kind: BlockKind::Function(OpenFunction {
+                attributes: attributes.into_boxed_slice(),
+                target,
+                params,
+                is_vararg,
+                enclosing_vararg,
+                enclosing_loops,
+            }),
+            statements,
+            locals,
+            depth,
         })
     }
 
@@ -1613,16 +1828,10 @@ impl<'source> SourceParser<'source> {
         })
     }
 
-    fn parse_if(&mut self, start: usize) -> Result<Stmt> {
-        let (statement, _) = self.parse_if_chain(start)?;
-        Ok(statement)
-    }
-
-    fn parse_if_chain(&mut self, start: usize) -> Result<(Stmt, usize)> {
-        self.with_parse_frame(|parser| parser.parse_if_chain_inner(start))
-    }
-
-    fn parse_if_chain_inner(&mut self, start: usize) -> Result<(Stmt, usize)> {
+    fn parse_if_arm(&mut self) -> Result<(Expr, Token)> {
+        // Each elseif adds a logical if-chain frame, even though all arms
+        // share one entry in the block stack and a single closing delimiter.
+        self.push_parse_frame()?;
         let condition = self.parse_expr(0, 0)?;
         let then = self.eat_simple(SimpleToken::Then).ok_or_else(|| {
             self.error_here(format!(
@@ -1630,49 +1839,7 @@ impl<'source> SourceParser<'source> {
                 self.describe_token()
             ))
         })?;
-        let then_body = self.with_local_scope(|parser| {
-            parser.parse_delimited_block(
-                &[SimpleToken::ElseIf, SimpleToken::Else, SimpleToken::End],
-                then,
-                "end",
-            )
-        })?;
-        let (else_body, end) = if let Some(elseif_token) = self.eat_simple(SimpleToken::ElseIf) {
-            let (elseif_stmt, end) = self.parse_if_chain(elseif_token.span.start)?;
-            (vec![elseif_stmt], end)
-        } else if let Some(open) = self.eat_simple(SimpleToken::Else) {
-            let else_body = self.with_local_scope(|parser| {
-                parser.parse_delimited_block(&[SimpleToken::End], open, "end")
-            })?;
-            let end_token =
-                self.expect_simple(SimpleToken::End, "expected 'end' after if block")?;
-            (else_body, end_token.span.end)
-        } else {
-            let end_token =
-                self.expect_simple(SimpleToken::End, "expected 'end' after if block")?;
-            (Vec::new(), end_token.span.end)
-        };
-        Ok((
-            Stmt::If {
-                condition,
-                then_body,
-                else_body,
-                span: Span::new(start, end),
-            },
-            end,
-        ))
-    }
-
-    fn parse_while(&mut self, start: usize) -> Result<Stmt> {
-        let condition = self.parse_expr(0, 0)?;
-        let open = self.expect_simple(SimpleToken::Do, "expected 'do' after while condition")?;
-        let body = self.parse_loop_body(&[SimpleToken::End], open, "end")?;
-        let end_token = self.expect_simple(SimpleToken::End, "expected 'end' after while block")?;
-        Ok(Stmt::While {
-            condition,
-            body,
-            span: Span::new(start, end_token.span.end),
-        })
+        Ok((condition, then))
     }
 
     fn parse_for_binding(&mut self, expected: &'static str) -> Result<IdentToken> {
@@ -1752,16 +1919,6 @@ impl<'source> SourceParser<'source> {
         })
     }
 
-    fn parse_do(&mut self, open: Token) -> Result<Stmt> {
-        let start = open.span.start;
-        let body = self.parse_delimited_block(&[SimpleToken::End], open, "end")?;
-        let end_token = self.expect_simple(SimpleToken::End, "expected 'end' after do block")?;
-        Ok(Stmt::Do {
-            body,
-            span: Span::new(start, end_token.span.end),
-        })
-    }
-
     fn parse_expr_list(&mut self) -> Result<Vec<Expr>> {
         let mut values = vec![self.parse_expr(0, 0)?];
         while self.eat_simple(SimpleToken::Comma).is_some() {
@@ -1778,7 +1935,7 @@ impl<'source> SourceParser<'source> {
         let mark = self.type_function_locals.bindings.len();
         let old_boundary = self.type_function_locals.boundary.replace(mark);
         let old_erasure = std::mem::replace(&mut self.in_erased_code, true);
-        let result = self.parse_function_body(function.span.start, FunctionBinding::Plain);
+        let result = self.parse_function_body(function.span.start);
         self.in_erased_code = old_erasure;
         self.type_function_locals.boundary = old_boundary;
         let (_, _, _, end) = result?;
@@ -1970,8 +2127,7 @@ impl<'source> SourceParser<'source> {
         start: usize,
         attributes: Vec<FunctionAttribute>,
     ) -> Result<Expr> {
-        let (params, is_vararg, body, end) =
-            self.parse_function_body(start, FunctionBinding::Plain)?;
+        let (params, is_vararg, body, end) = self.parse_function_body(start)?;
         let start = attributes.first().map_or(start, |attr| attr.span.start);
         Ok(Expr::Function {
             attributes: attributes.into_boxed_slice(),
@@ -2324,16 +2480,41 @@ impl<'source> SourceParser<'source> {
     fn parse_function_body(
         &mut self,
         start: usize,
-        binding: FunctionBinding<'_>,
     ) -> Result<(Vec<FunctionParam>, bool, Vec<Stmt>, usize)> {
-        self.with_parse_frame(|parser| parser.parse_function_body_inner(start, binding))
+        self.with_parse_frame(|parser| parser.parse_function_body_inner(start))
     }
 
     fn parse_function_body_inner(
         &mut self,
         start: usize,
-        binding: FunctionBinding<'_>,
     ) -> Result<(Vec<FunctionParam>, bool, Vec<Stmt>, usize)> {
+        let (params, is_vararg) = self.parse_function_signature()?;
+        let enclosing_vararg = self.function_is_vararg;
+        let enclosing_loops = self.loop_depth;
+        self.function_is_vararg = is_vararg;
+        self.loop_depth = 0;
+        let body = self.with_local_scope(|parser| {
+            parser.bind_function_parameters(false, &params);
+            parser.parse_delimited_block(
+                &[SimpleToken::End],
+                Token {
+                    kind: TokenKind::Function,
+                    span: Span::new(start, start + "function".len()),
+                },
+                "end",
+            )
+        });
+        self.function_is_vararg = enclosing_vararg;
+        self.loop_depth = enclosing_loops;
+        let body = body?;
+        let end = self
+            .expect_simple(SimpleToken::End, "expected 'end' after function body")?
+            .span
+            .end;
+        Ok((params, is_vararg, body, end.max(start)))
+    }
+
+    fn parse_function_signature(&mut self) -> Result<(Vec<FunctionParam>, bool)> {
         self.parse_optional_function_generics()?;
         let open = self.eat_simple(SimpleToken::LParen).ok_or_else(|| {
             self.error_here(format!(
@@ -2375,39 +2556,16 @@ impl<'source> SourceParser<'source> {
                 return Err(self.error_here("Expected a statement, got ','; did you forget to wrap the list of return types in parentheses?"));
             }
         }
-        // A recursive local is visible in its body and subsequent statements;
-        // its own signature still sees the preceding binding.
-        if let FunctionBinding::Local(name) = binding {
-            self.type_function_locals.bind(name);
+        Ok((params, is_vararg))
+    }
+
+    fn bind_function_parameters(&mut self, is_method: bool, params: &[FunctionParam]) {
+        if is_method {
+            self.type_function_locals.bind("self");
         }
-        let enclosing_vararg = self.function_is_vararg;
-        let enclosing_loops = self.loop_depth;
-        self.function_is_vararg = is_vararg;
-        self.loop_depth = 0;
-        let body = self.with_local_scope(|parser| {
-            if matches!(binding, FunctionBinding::Method) {
-                parser.type_function_locals.bind("self");
-            }
-            for param in &params {
-                parser.type_function_locals.bind(&param.name);
-            }
-            parser.parse_delimited_block(
-                &[SimpleToken::End],
-                Token {
-                    kind: TokenKind::Function,
-                    span: Span::new(start, start + "function".len()),
-                },
-                "end",
-            )
-        });
-        self.function_is_vararg = enclosing_vararg;
-        self.loop_depth = enclosing_loops;
-        let body = body?;
-        let end = self
-            .expect_simple(SimpleToken::End, "expected 'end' after function body")?
-            .span
-            .end;
-        Ok((params, is_vararg, body, end.max(start)))
+        for param in params {
+            self.type_function_locals.bind(&param.name);
+        }
     }
 
     fn parse_function_return_annotation(&mut self, depth: usize) -> Result<()> {
@@ -3209,8 +3367,7 @@ impl<'source> SourceParser<'source> {
     }
 
     fn with_parse_frame<T>(&mut self, parse: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
-        self.check_depth(self.active_parse_frames + 1)?;
-        self.active_parse_frames += 1;
+        self.push_parse_frame()?;
         let result = parse(self);
         self.active_parse_frames -= 1;
         result
@@ -3957,6 +4114,90 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("parser recursion limit exceeded"));
+    }
+
+    #[test]
+    fn do_blocks_preserve_nesting_and_semicolon_spans_at_the_depth_limit() {
+        let count = super::MAX_PARSE_DEPTH / 2;
+        let source = format!("{}{}", "do ".repeat(count), "end; ".repeat(count));
+        let chunk = parse_source(&source).unwrap();
+        let mut statements = chunk.statements.as_slice();
+        for index in 0..count {
+            let [Stmt::Do { body, span }] = statements else {
+                panic!("expected one do block at depth {index}");
+            };
+            assert_eq!(span.start, index * 3);
+            assert_eq!(span.end, source.len() - index * 5 - 1);
+            statements = body;
+        }
+        assert!(statements.is_empty());
+    }
+
+    #[test]
+    fn named_function_blocks_preserve_depth_and_enclosing_loop_context() {
+        for declaration in [
+            "function f() ",
+            "local function f() ",
+            "@native function m:f() ",
+        ] {
+            let count = super::MAX_PARSE_DEPTH / 3 - 2;
+            let source = format!("{}{}", declaration.repeat(count), "end; ".repeat(count));
+            assert!(parse_source(&source).is_ok(), "rejected {declaration}");
+            let error = parse_source(&declaration.repeat(super::MAX_PARSE_DEPTH)).unwrap_err();
+            assert!(error
+                .to_string()
+                .contains("parser recursion limit exceeded"));
+        }
+        assert!(parse_source(
+            "type T = typeof(function() while true do local function f() end break end end)"
+        )
+        .is_ok());
+        let error = parse_source(
+            "type T = typeof(function() while true do local function f() break end end end)",
+        )
+        .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("break statement must be inside a loop"));
+    }
+
+    #[test]
+    fn nested_if_arms_and_elseif_chains_share_the_recursion_budget() {
+        let count = super::MAX_PARSE_DEPTH / 3 - 2;
+        let nested = format!(
+            "{}{}",
+            "if a then else ".repeat(count),
+            "end; ".repeat(count)
+        );
+        assert!(parse_source(&nested).is_ok());
+        for over_limit in [
+            "if a then else ".repeat(super::MAX_PARSE_DEPTH),
+            format!(
+                "if a then {}",
+                "elseif a then ".repeat(super::MAX_PARSE_DEPTH)
+            ),
+        ] {
+            assert!(parse_source(&over_limit)
+                .unwrap_err()
+                .to_string()
+                .contains("parser recursion limit exceeded"));
+        }
+    }
+
+    #[test]
+    fn nested_while_and_do_blocks_keep_their_loop_context() {
+        let count = super::MAX_PARSE_DEPTH / 4 - 4;
+        let source = format!(
+            "type T = typeof(function() {} break; {} end)",
+            "while true do do ".repeat(count),
+            "end; end; ".repeat(count),
+        );
+        assert!(parse_source(&source).is_ok());
+        let invalid = source.replace(" end)", " break; end)");
+        assert!(parse_source(&invalid)
+            .unwrap_err()
+            .to_string()
+            .contains("break statement must be inside a loop"));
     }
 
     #[test]

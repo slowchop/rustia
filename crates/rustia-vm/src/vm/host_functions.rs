@@ -83,7 +83,7 @@ impl Vm {
                 self.set_host_configuration_global(&name, value)?;
                 self.host_function_bindings
                     .push(HostFunctionBinding::Global { name, function });
-                self.mark_control_memory_dirty();
+                self.mark_host_definitions_changed();
             }
             self.ensure_memory_growth(0, &[])?;
             self.commit_guest_transaction()
@@ -139,7 +139,7 @@ impl Vm {
                     namespace,
                     functions,
                 });
-            self.mark_control_memory_dirty();
+            self.mark_host_definitions_changed();
             self.ensure_memory_growth(0, &[])?;
             self.commit_guest_transaction()
         })();
@@ -149,6 +149,7 @@ impl Vm {
     fn finish_host_install(&mut self, checkpoint: usize, result: Result<()>) -> Result<()> {
         if result.is_err() {
             self.host_function_bindings.truncate(checkpoint);
+            self.mark_host_definitions_changed();
             self.rollback_guest_transaction();
         } else {
             // The newest registration owns each namespace. Old guest functions still
@@ -162,7 +163,7 @@ impl Vm {
                 }
             }
         }
-        self.mark_control_memory_dirty();
+        self.mark_host_definitions_changed();
         result
     }
 
@@ -215,6 +216,28 @@ mod tests {
     }
 
     #[test]
+    fn replacing_and_resetting_a_namespace_preserve_exact_definition_charges() {
+        let mut vm = Vm::new(Profile::LuauCompat);
+        vm.install_host_module("api", vec![callback("short".into(), 1)])
+            .unwrap();
+        vm.memory_stats();
+        let before = vm.host_definition_memory.unwrap();
+        let mut name = String::with_capacity(512);
+        name.push_str("a_longer_callback_name");
+        vm.install_host_module("api", vec![callback(name, 2), callback("second".into(), 3)])
+            .unwrap();
+        vm.memory_stats();
+        let replaced = vm.host_definition_memory.unwrap();
+        assert!(replaced.live_bytes > before.live_bytes);
+        assert!(replaced.reserved_bytes > replaced.live_bytes);
+        vm.reset_decision().unwrap();
+        vm.memory_stats();
+        let reset = vm.host_definition_memory.unwrap();
+        assert_eq!(replaced.live_bytes, reset.live_bytes);
+        assert_eq!(replaced.reserved_bytes, reset.reserved_bytes);
+    }
+
+    #[test]
     fn namespace_admission_under_quota_pressure_never_publishes_collected_functions() {
         let mut failed = 0;
         let mut succeeded = 0;
@@ -230,6 +253,7 @@ mod tests {
                     assert!(matches!(error.kind, ErrorKind::OutOfMemory), "{error}");
                     assert!(vm.get_global_value("api").unwrap().is_nil());
                     assert!(vm.host_function_bindings.is_empty());
+                    vm.memory_stats();
                     failed += 1;
                 }
                 Ok(()) => {
