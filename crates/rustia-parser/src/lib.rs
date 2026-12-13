@@ -1141,9 +1141,25 @@ impl Parser {
 struct OpenBlock {
     opener: Token,
     start: usize,
-    condition: Option<Expr>,
+    kind: BlockKind,
     statements: Vec<Stmt>,
     locals: usize,
+    depth: usize,
+}
+
+enum BlockKind {
+    Do,
+    While(Expr),
+    If {
+        condition: Option<Expr>,
+        branches: Vec<IfBranch>,
+    },
+}
+
+struct IfBranch {
+    start: usize,
+    condition: Expr,
+    body: Vec<Stmt>,
 }
 
 struct SourceParser<'source> {
@@ -1276,49 +1292,118 @@ impl<'source> SourceParser<'source> {
                     SimpleToken::ElseIf,
                     SimpleToken::Until,
                 ]) {
-                let Some(block) = open_blocks.last() else {
+                let Some(block) = open_blocks.last_mut() else {
                     return Ok(statements);
                 };
-                self.check_block_end(&[SimpleToken::End], &block.opener, "end")?;
+                let terminators = match &block.kind {
+                    BlockKind::If {
+                        condition: Some(_), ..
+                    } => &[SimpleToken::ElseIf, SimpleToken::Else, SimpleToken::End][..],
+                    _ => &[SimpleToken::End][..],
+                };
+                self.check_block_end(terminators, &block.opener, "end")?;
+                self.type_function_locals.restore(block.locals);
+                if let BlockKind::If {
+                    condition,
+                    branches,
+                } = &mut block.kind
+                {
+                    if let Some(previous) = condition.take() {
+                        branches.push(IfBranch {
+                            start: block.start,
+                            condition: previous,
+                            body: std::mem::take(&mut statements),
+                        });
+                    }
+                    if let Some(next) = self.eat_simple(SimpleToken::ElseIf) {
+                        self.active_parse_frames -= 1;
+                        let (test, opener) = self.parse_if_arm()?;
+                        *condition = Some(test);
+                        block.start = next.span.start;
+                        block.opener = opener;
+                        self.enter_block_body()?;
+                        terminal = false;
+                        continue;
+                    }
+                    if let Some(opener) = self.eat_simple(SimpleToken::Else) {
+                        self.active_parse_frames -= 1;
+                        block.opener = opener;
+                        self.enter_block_body()?;
+                        terminal = false;
+                        continue;
+                    }
+                }
                 let end = self.advance().span.end;
                 let block = open_blocks.pop().expect("current block");
-                self.type_function_locals.restore(block.locals);
-                self.active_parse_frames -= 2;
+                self.active_parse_frames = block.depth;
                 let body = std::mem::replace(&mut statements, block.statements);
                 let span = Span::new(block.start, end);
-                if let Some(condition) = block.condition {
-                    self.loop_depth -= 1;
-                    Stmt::While {
-                        condition,
-                        body,
-                        span,
+                match block.kind {
+                    BlockKind::Do => Stmt::Do { body, span },
+                    BlockKind::While(condition) => {
+                        self.loop_depth -= 1;
+                        Stmt::While {
+                            condition,
+                            body,
+                            span,
+                        }
                     }
-                } else {
-                    Stmt::Do { body, span }
+                    BlockKind::If { branches, .. } => {
+                        let mut branches = branches.into_iter().rev();
+                        let last = branches.next().expect("if has a then branch");
+                        let mut statement = Stmt::If {
+                            condition: last.condition,
+                            then_body: last.body,
+                            else_body: body,
+                            span: Span::new(last.start, end),
+                        };
+                        for branch in branches {
+                            statement = Stmt::If {
+                                condition: branch.condition,
+                                then_body: branch.body,
+                                else_body: vec![statement],
+                                span: Span::new(branch.start, end),
+                            };
+                        }
+                        statement
+                    }
                 }
-            } else if self.at_any(&[SimpleToken::Do, SimpleToken::While]) {
-                // Keep the logical statement and delimited-body frames.
-                self.check_depth(self.active_parse_frames + 1)?;
+            } else if self.at_any(&[SimpleToken::Do, SimpleToken::While, SimpleToken::If]) {
+                let depth = self.active_parse_frames;
+                self.check_depth(depth + 1)?;
                 let statement = self.advance().clone();
                 let start = statement.span.start;
                 self.active_parse_frames += 1;
-                let (opener, condition) = if matches!(statement.kind, TokenKind::While) {
-                    let condition = self.parse_expr(0, 0)?;
-                    let opener =
-                        self.expect_simple(SimpleToken::Do, "expected 'do' after while condition")?;
-                    self.loop_depth += 1;
-                    (opener, Some(condition))
-                } else {
-                    (statement, None)
+                let (opener, kind) = match statement.kind {
+                    TokenKind::While => {
+                        let condition = self.parse_expr(0, 0)?;
+                        let opener = self.expect_simple(
+                            SimpleToken::Do,
+                            "expected 'do' after while condition",
+                        )?;
+                        self.loop_depth += 1;
+                        (opener, BlockKind::While(condition))
+                    }
+                    TokenKind::If => {
+                        let (condition, opener) = self.parse_if_arm()?;
+                        (
+                            opener,
+                            BlockKind::If {
+                                condition: Some(condition),
+                                branches: Vec::new(),
+                            },
+                        )
+                    }
+                    _ => (statement, BlockKind::Do),
                 };
-                self.check_depth(self.active_parse_frames + 1)?;
-                self.active_parse_frames += 1;
+                self.enter_block_body()?;
                 open_blocks.push(OpenBlock {
                     opener,
                     start,
-                    condition,
+                    kind,
                     statements: std::mem::take(&mut statements),
                     locals: self.type_function_locals.bindings.len(),
+                    depth,
                 });
                 continue;
             } else {
@@ -1333,6 +1418,12 @@ impl<'source> SourceParser<'source> {
             );
             statements.push(statement);
         }
+    }
+
+    fn enter_block_body(&mut self) -> Result<()> {
+        self.check_depth(self.active_parse_frames + 1)?;
+        self.active_parse_frames += 1;
+        Ok(())
     }
 
     fn parse_delimited_block(
@@ -1404,9 +1495,6 @@ impl<'source> SourceParser<'source> {
     fn parse_statement_inner(&mut self) -> Result<Stmt> {
         if self.at_attribute() {
             return self.parse_attributed_statement();
-        }
-        if let Some(if_token) = self.eat_simple(SimpleToken::If) {
-            return self.parse_if(if_token.span.start);
         }
         if let Some(for_token) = self.eat_simple(SimpleToken::For) {
             return self.with_local_scope(|parser| parser.parse_for(for_token.span.start));
@@ -1684,16 +1772,10 @@ impl<'source> SourceParser<'source> {
         })
     }
 
-    fn parse_if(&mut self, start: usize) -> Result<Stmt> {
-        let (statement, _) = self.parse_if_chain(start)?;
-        Ok(statement)
-    }
-
-    fn parse_if_chain(&mut self, start: usize) -> Result<(Stmt, usize)> {
-        self.with_parse_frame(|parser| parser.parse_if_chain_inner(start))
-    }
-
-    fn parse_if_chain_inner(&mut self, start: usize) -> Result<(Stmt, usize)> {
+    fn parse_if_arm(&mut self) -> Result<(Expr, Token)> {
+        // Each elseif adds a logical if-chain frame, even though all arms
+        // share one entry in the block stack and a single closing delimiter.
+        self.enter_block_body()?;
         let condition = self.parse_expr(0, 0)?;
         let then = self.eat_simple(SimpleToken::Then).ok_or_else(|| {
             self.error_here(format!(
@@ -1701,37 +1783,7 @@ impl<'source> SourceParser<'source> {
                 self.describe_token()
             ))
         })?;
-        let then_body = self.with_local_scope(|parser| {
-            parser.parse_delimited_block(
-                &[SimpleToken::ElseIf, SimpleToken::Else, SimpleToken::End],
-                then,
-                "end",
-            )
-        })?;
-        let (else_body, end) = if let Some(elseif_token) = self.eat_simple(SimpleToken::ElseIf) {
-            let (elseif_stmt, end) = self.parse_if_chain(elseif_token.span.start)?;
-            (vec![elseif_stmt], end)
-        } else if let Some(open) = self.eat_simple(SimpleToken::Else) {
-            let else_body = self.with_local_scope(|parser| {
-                parser.parse_delimited_block(&[SimpleToken::End], open, "end")
-            })?;
-            let end_token =
-                self.expect_simple(SimpleToken::End, "expected 'end' after if block")?;
-            (else_body, end_token.span.end)
-        } else {
-            let end_token =
-                self.expect_simple(SimpleToken::End, "expected 'end' after if block")?;
-            (Vec::new(), end_token.span.end)
-        };
-        Ok((
-            Stmt::If {
-                condition,
-                then_body,
-                else_body,
-                span: Span::new(start, end),
-            },
-            end,
-        ))
+        Ok((condition, then))
     }
 
     fn parse_for_binding(&mut self, expected: &'static str) -> Result<IdentToken> {
@@ -4023,6 +4075,29 @@ mod tests {
             statements = body;
         }
         assert!(statements.is_empty());
+    }
+
+    #[test]
+    fn nested_if_arms_and_elseif_chains_share_the_recursion_budget() {
+        let count = super::MAX_PARSE_DEPTH / 3 - 2;
+        let nested = format!(
+            "{}{}",
+            "if a then else ".repeat(count),
+            "end; ".repeat(count)
+        );
+        assert!(parse_source(&nested).is_ok());
+        for over_limit in [
+            "if a then else ".repeat(super::MAX_PARSE_DEPTH),
+            format!(
+                "if a then {}",
+                "elseif a then ".repeat(super::MAX_PARSE_DEPTH)
+            ),
+        ] {
+            assert!(parse_source(&over_limit)
+                .unwrap_err()
+                .to_string()
+                .contains("parser recursion limit exceeded"));
+        }
     }
 
     #[test]
