@@ -6,6 +6,9 @@ Parent: [repository map](../../EGM.md).
   correctness inventory selected in the [source profile](../../design/public-source-profile.json).
   The differential job checks parser acceptance and compares compiler-case results against pinned Luau.
   GitHub executes the files in [workflows](../workflows/).
+  Manual dispatch also verifies the ad-hoc Hardened Runtime player on native
+  macOS Arm64 and Intel. The Intel job runs both frontend modes through a signed
+  strict corpus test executable.
 - [README.md](README.md) describes the triggers and execution scope and links the verified launch results.
 - [SECURITY.md](SECURITY.md) points to the [active reporting policy](../../SECURITY.md).
 - The active dispatch-only [Quick](../workflows/quick.yml),

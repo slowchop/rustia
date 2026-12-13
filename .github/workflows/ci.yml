@@ -135,6 +135,58 @@ jobs:
           cargo test --locked --manifest-path demos/gameplay-aot/Cargo.toml --target aarch64-apple-darwin --features player-jit,aot-evidence --test live_reload --test live_edit_effects
           python3 tools/check-player-package.py --target aarch64-apple-darwin
 
+      - name: Verify the Hardened Runtime Arm64 player
+        if: github.event_name == 'workflow_dispatch'
+        run: python3 tools/check-player-package.py --target aarch64-apple-darwin --macos-hardened-jit
+
+  macos-intel-runtime:
+    name: Native runtime (macOS Intel)
+    if: github.event.repository.private == false && github.event_name == 'workflow_dispatch'
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    env:
+      RUSTUP_TOOLCHAIN: 1.95.0
+      RUSTFLAGS: -D warnings
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
+        with:
+          toolchain: 1.95.0
+          target: x86_64-apple-darwin
+          cache: false
+
+      - name: Verify the Hardened Runtime Intel player
+        run: |
+          set -euo pipefail
+          test "$(uname -s)" = Darwin
+          test "$(uname -m)" = x86_64
+          test "$(rustc -vV | sed -n 's/^host: //p')" = x86_64-apple-darwin
+          git rev-parse HEAD
+          python3 tools/check-player-package.py --target x86_64-apple-darwin --macos-hardened-jit
+
+      - name: Verify the signed Intel native JIT corpus
+        run: |
+          set -euo pipefail
+          corpus_dir="$(mktemp -d "$RUNNER_TEMP/rustia-intel-corpus.XXXXXX")"
+          cargo test --locked --release -p rustia-player-jit --features macos-hardened-jit \
+            --target x86_64-apple-darwin --lib --no-run --message-format=json > "$corpus_dir/build.jsonl"
+          executable="$(jq -rs 'map(select(.reason == "compiler-artifact" and .target.name == "rustia_player_jit" and .profile.test and .executable != null)) | if length == 1 then .[0].executable else error("expected one Rustia JIT test executable") end' "$corpus_dir/build.jsonl")"
+          cp "$executable" "$corpus_dir/corpus"
+          codesign --force --sign - --options runtime --timestamp=none "$corpus_dir/corpus"
+          codesign --verify --strict "$corpus_dir/corpus"
+          codesign -dvv "$corpus_dir/corpus" 2>&1 | grep -Eq 'flags=.*\(runtime\)'
+          shasum -a 256 "$corpus_dir/corpus"
+          unset RUSTIA_JIT_CORPUS_CASE RUSTIA_JIT_CORPUS_ROOT
+          for mode in default reachability-exact; do
+            RUSTIA_JIT_CORPUS_MODE="$mode" "$corpus_dir/corpus" --exact coverage_tests::strict_runtime_corpus --ignored --nocapture | tee "$corpus_dir/$mode.log"
+            grep -Fq "native $mode: 718 runtime passes, 1 expected frontend rejections, 0 failures" "$corpus_dir/$mode.log"
+          done
+
   portable-engine-build:
     name: Engine build (${{ matrix.target }})
     if: github.event.repository.private == false

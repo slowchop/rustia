@@ -63,9 +63,9 @@ function checkCandidate(name, actual, original = null) {
   assert(actual.includes(`\nconcurrency:\n  group: ${launchGroup}\n  cancel-in-progress: true\n`),
     "the visibility run must have its own concurrency group");
   const runnerLines = [...actual.matchAll(/^    runs-on: (.+)$/gm)].map((m) => m[1]);
-  const expected = name === "ci.yml" ? (original === null ? 9 : 8) : 2;
+  const expected = name === "ci.yml" ? (original === null ? 10 : 8) : 2;
   assert.equal(runnerLines.length, expected, `${name}: unexpected public job inventory`);
-  assert(runnerLines.every((runner) => ["ubuntu-24.04", "macos-15", "windows-2025", "windows-11-arm"].includes(runner)), "only standard fixed hosted labels are permitted");
+  assert(runnerLines.every((runner) => ["ubuntu-24.04", "macos-15", "macos-15-intel", "windows-2025", "windows-11-arm"].includes(runner)), "only standard fixed hosted labels are permitted");
   for (const forbidden of ["self-hosted", "group: general-", "group: bench", "secrets.", "secrets:",
     "pull_request_target", "workflow_run", "repository_dispatch", "contents: write", "id-token:",
     "actions/cache@", "cache: true", "persist-credentials: true", "continue-on-error: true"]) {
@@ -96,6 +96,7 @@ function readCheckout(root, write = false) {
   const directory = path.join(root, ".github/public-ci");
   const profile = JSON.parse(fs.readFileSync(path.join(root, "design/public-source-profile.json"), "utf8"));
   const hosted = profile.correctness_ci === "public-hosted";
+  let jobs = 0;
   if (write) fs.mkdirSync(directory, { recursive: true });
   for (const name of FILES) {
     const original = fs.readFileSync(path.join(root, ".github/workflows", name), "utf8");
@@ -103,10 +104,10 @@ function readCheckout(root, write = false) {
     if (write) fs.writeFileSync(file, hosted ? original : proposedWorkflow(name, original));
     if (hosted) {
       assert.equal(original, fs.readFileSync(file, "utf8"), "activated workflows must match the reviewed hosted proposals");
-      checkCandidate(name, original);
+      jobs += checkCandidate(name, original).jobs;
       continue;
     }
-    checkCandidate(name, fs.readFileSync(file, "utf8"), original);
+    jobs += checkCandidate(name, fs.readFileSync(file, "utf8"), original).jobs;
     const rehearsal = path.join(root, ".github/workflows", REHEARSALS[name]);
     const expected = rehearsalWorkflow(name, fs.readFileSync(file, "utf8"));
     if (write) fs.writeFileSync(rehearsal, expected);
@@ -115,7 +116,7 @@ function readCheckout(root, write = false) {
     else privateProfile.checkErrorFuzz(expected, "rehearsal");
   }
   assert.deepEqual(fs.readdirSync(directory).filter((name) => /\.ya?ml$/.test(name)).sort(), FILES.slice().sort(), "dormant workflow inventory must be exact");
-  return { workflows: 2, jobs: hosted ? 11 : 10, active: hosted };
+  return { workflows: FILES.length, jobs, active: hosted };
 }
 
 function selfTest(root) {
@@ -145,6 +146,8 @@ function selfTest(root) {
     (s) => s.replace("pull_request:", "pull_request_target:"),
     (s) => `${s}\n# secrets.DEPLOY_KEY\n`,
     ...(hosted ? [
+      (s) => s.replace("runs-on: macos-15-intel", "runs-on: macos-15"),
+      (s) => s.replace("coverage_tests::strict_runtime_corpus --ignored --nocapture", "coverage_tests::unrelated"),
       (s) => s.replace("runs-on: windows-11-arm", "runs-on: windows-2025"),
       (s) => s.replace(/(  windows-arm64-runtime:\n    if: )[^\n]+/, "$1true"),
       (s) => s.replace("host: aarch64-pc-windows-msvc", "host: x86_64-pc-windows-msvc"),
