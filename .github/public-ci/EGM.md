@@ -6,6 +6,12 @@ Parent: [repository map](../../EGM.md).
   correctness inventory selected in the [source profile](../../design/public-source-profile.json).
   The differential job checks parser acceptance and compares compiler-case results against pinned Luau.
   GitHub executes the files in [workflows](../workflows/).
+  Manual dispatch builds and links the Hardened Runtime Arm64 player test and
+  exercises the signed Intel package and both strict frontend modes. The hosted
+  Arm64 VM reports no per-thread JIT write protection. Signed Arm64 execution
+  requires a Mac with that capability. On this host run
+  `python3 tools/check-player-package.py --target aarch64-apple-darwin --macos-hardened-jit`
+  to verify the offline package, the two entitlement controls and all three effects.
 - [README.md](README.md) describes the triggers and execution scope and links the verified launch results.
 - [SECURITY.md](SECURITY.md) points to the [active reporting policy](../../SECURITY.md).
 - The active dispatch-only [Quick](../workflows/quick.yml),

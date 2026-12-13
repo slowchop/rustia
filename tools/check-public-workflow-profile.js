@@ -123,7 +123,7 @@ function checkJobRunners(text, expected, label, mode = "private") {
     if (declarations.length !== 1 || declarations[0] !== runner) {
       reject(`${label} job ${name} must run on ${runner}`);
     }
-    const manual = ["campaign", "windows-runtime", "windows-arm64-runtime", "firefox-runtime"].includes(name);
+    const manual = ["campaign", "macos-intel-runtime", "windows-runtime", "windows-arm64-runtime", "firefox-runtime"].includes(name);
     const base = mode === "rehearsal" ? REHEARSAL : mode === "public" ? PUBLIC_PR : PRIVATE_PR;
     const manualGuard = mode === "rehearsal" ? `${REHEARSAL} && inputs.extended` : mode === "public" ? PUBLIC_MANUAL : PRIVATE_MANUAL;
     const guard = name === "safari-runtime" ? PRIVATE_SAFARI : manual ? manualGuard
@@ -572,7 +572,10 @@ function checkCi(text, mode = "private", dormant = false) {
   checkTriggers(text, triggers, label);
   checkPermissions(text, label);
   const expectedRunners = mode === "private" ? CI_JOBS : hostedJobs(CI_JOBS);
-  if (mode === "public" && !dormant) expectedRunners["windows-arm64-runtime"] = "runs-on: windows-11-arm";
+  if (mode === "public" && !dormant) {
+    expectedRunners["macos-intel-runtime"] = "runs-on: macos-15-intel";
+    expectedRunners["windows-arm64-runtime"] = "runs-on: windows-11-arm";
+  }
   checkJobRunners(text, expectedRunners, label, mode);
   checkActionPins(text, label);
   checkNoForbidden(text, label);
@@ -584,8 +587,9 @@ function checkCi(text, mode = "private", dormant = false) {
     "        run: node tools/run-release-preflight.js --stage \"${{ matrix.stage }}\"",
   ].join("\n"), `${label} canonical preflight execution`);
   if (mode !== "private") {
+    const budgets = { "release-preflight": 180, "release-gate": 5, "macos-intel-runtime": 90 };
     for (const [name, block] of jobs) {
-      const budget = name === "release-preflight" ? 180 : name === "release-gate" ? 5 : 60;
+      const budget = budgets[name] ?? 60;
       const values = [...block.matchAll(/^    timeout-minutes:([^\n]*)$/gm)].map((match) => match[1].trim());
       if (JSON.stringify(values) !== JSON.stringify([String(budget)])) reject(`${label} ${name} needs its exact hosted budget`);
     }
@@ -600,8 +604,10 @@ function checkCi(text, mode = "private", dormant = false) {
     "          cargo test --locked --release -p rustia-compiler --features executor-diagnostics --test gc_accounting_paths -- --nocapture",
   ].join("\n"), `${label} executor accounting diagnostic`);
   const stepGuards = [...text.matchAll(/^        if:([^\n]*)$/gm)].map((match) => match[1].trim());
-  if (JSON.stringify(stepGuards) !== JSON.stringify(["matrix.stage == 'workspace'", "matrix.stage == 'workspace'"])) {
-    reject(`${label} must retain exactly the two reviewed workspace step guards`);
+  const expectedStepGuards = ["matrix.stage == 'workspace'", "matrix.stage == 'workspace'"];
+  if (mode === "public" && !dormant) expectedStepGuards.push("github.event_name == 'workflow_dispatch'");
+  if (JSON.stringify(stepGuards) !== JSON.stringify(expectedStepGuards)) {
+    reject(`${label} must retain exactly the reviewed workspace and manual qualification step guards`);
   }
   requireText(jobs.get("release-gate"), "needs: [release-preflight, webkit-runtime]", `${label} release-gate`);
   requireText(jobs.get("release-gate"), "if: always()", `${label} release-gate`);
@@ -723,6 +729,25 @@ function checkCi(text, mode = "private", dormant = false) {
     forbidText(macos, "uses: actions-rust-lang/setup-rust-toolchain@", `${label} macOS bootstrap`);
   } else {
     requireText(macos, HOSTED_MAC_SETUP, label + " hosted macOS rustup setup");
+  }
+  if (mode === "public" && !dormant) {
+    requireText(macos, [
+      "      - name: Build the Hardened Runtime Arm64 player test",
+      "        if: github.event_name == 'workflow_dispatch'",
+      "        run: cargo test --locked --manifest-path demos/gameplay-aot/Cargo.toml --target aarch64-apple-darwin --features player-jit,aot-evidence,macos-hardened-jit --test live_edit_effects --no-run",
+    ].join("\n"), `${label} Hardened Runtime Arm64 player`);
+    const intel = jobs.get("macos-intel-runtime");
+    for (const fragment of [
+      'test "$(uname -m)" = x86_64',
+      "host: //p')\" = x86_64-apple-darwin",
+      "tools/check-player-package.py --target x86_64-apple-darwin --macos-hardened-jit",
+      'codesign --force --sign - --options runtime --timestamp=none "$corpus_dir/corpus"',
+      'codesign --verify --strict "$corpus_dir/corpus"',
+      'runpy.run_path("tools/check-player-package.py")["verify_hardened_signature"](sys.argv[1], {})',
+      "for mode in default reachability-exact; do",
+      "--exact trace::coverage_tests::strict_runtime_corpus --ignored --nocapture",
+      "native $mode: 718 runtime passes, 1 expected frontend rejections, 0 failures",
+    ]) requireText(intel, fragment, `${label} macos-intel-runtime`);
   }
   const release = jobs.get("release-preflight");
   const preflightStages = mode === "public"
