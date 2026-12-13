@@ -99,8 +99,8 @@ fn control_vm(profile: Profile) -> Result<Vm> {
     Ok(vm)
 }
 
-fn check(frozen: &Frozen) -> Result<[String; 2]> {
-    let case = Case {
+fn control_case() -> Case<'static> {
+    Case {
         line_number: 0,
         id: "host-opcode-control",
         category: "host",
@@ -109,7 +109,65 @@ fn check(frozen: &Frozen) -> Result<[String; 2]> {
         oracle: OracleStatus::RustiaOnly,
         expect: Expect::Number(42.),
         path: MODULE,
+    }
+}
+
+pub(super) fn check_runtime(
+    link: impl FnOnce(Program) -> std::result::Result<Program, String>,
+) -> Result<[String; 2]> {
+    let reference = program();
+    let generated = link(reference.clone()).map_err(Error::new)?;
+    if bundled_program::encode(&reference).map_err(Error::new)?
+        != bundled_program::encode(&generated).map_err(Error::new)?
+    {
+        return Err(Error::new(
+            "runtime host opcode control changed frozen bytecode",
+        ));
+    }
+    let (_, receipts) = check_observations(
+        &control_case(),
+        &reference,
+        &generated,
+        EvidenceRequirement::RuntimeGenerated,
+    )?;
+    Ok(receipts)
+}
+
+fn check_observations(
+    case: &Case<'_>,
+    reference: &Program,
+    generated: &Program,
+    generated_requirement: EvidenceRequirement,
+) -> Result<(Outcome, [String; 2])> {
+    let run = |program, mode, requirement| {
+        let mut vm = control_vm(case.profile)?;
+        let (outcome, packaged, _) = observe(&mut vm, case, program, None, mode, requirement)?;
+        if packaged != 2 {
+            return Err(Error::new("legacy Halt prototype did not execute"));
+        }
+        let receipt = witness(
+            &vm.opcode_census()
+                .ok_or_else(|| Error::new("missing opcode census"))?,
+        )?;
+        Ok((outcome, receipt))
     };
+    let (interpreted, reference_receipt) = run(
+        reference,
+        AotExecutionMode::InterpreterOnly,
+        EvidenceRequirement::Interpreter,
+    )?;
+    let (compiled, generated_receipt) =
+        run(generated, AotExecutionMode::Enabled, generated_requirement)?;
+    if interpreted != compiled {
+        return Err(Error::new(
+            "host operand control changed on generated execution",
+        ));
+    }
+    Ok((compiled, [reference_receipt, generated_receipt]))
+}
+
+fn check(frozen: &Frozen) -> Result<[String; 2]> {
+    let case = control_case();
     let reference = program();
     if bundled_program::encode(&reference).map_err(Error::new)? != frozen.image {
         return Err(Error::new(
@@ -117,49 +175,14 @@ fn check(frozen: &Frozen) -> Result<[String; 2]> {
         ));
     }
     let generated = frozen.install(MODULE, MODULE)?;
-    let mut observations = Vec::new();
-    let mut receipts = [String::new(), String::new()];
-    for ((mode, p), receipt) in [
-        (AotExecutionMode::InterpreterOnly, &reference),
-        (AotExecutionMode::Enabled, &generated),
-    ]
-    .into_iter()
-    .zip(&mut receipts)
-    {
-        let mut vm = control_vm(case.profile)?;
-        let row = observe(
-            &mut vm,
-            &case,
-            p,
-            None,
-            mode,
-            if mode == AotExecutionMode::Enabled {
-                EvidenceRequirement::PackagedAot
-            } else {
-                EvidenceRequirement::Interpreter
-            },
-        )?;
-        if row.1 != 2 {
-            return Err(Error::new("legacy Halt prototype did not execute"));
-        }
-        *receipt = witness(
-            &vm.opcode_census()
-                .ok_or_else(|| Error::new("missing opcode census"))?,
-        )?;
-        observations.push(row);
-    }
-    if observations[0] != observations[1] {
-        return Err(Error::new(
-            "host operand control changed on generated execution",
-        ));
-    }
+    let (observation, receipts) = check_observations(
+        &case,
+        &reference,
+        &generated,
+        EvidenceRequirement::PackagedAot,
+    )?;
     // The second prototype was never called; installation must still require its body.
-    if observations[1]
-        .0
-        .entered
-        .iter()
-        .any(|id| id.prototype == Some(1))
-    {
+    if observation.entered.iter().any(|id| id.prototype == Some(1)) {
         return Err(Error::new(
             "omission control requires an uncalled prototype",
         ));
@@ -198,6 +221,16 @@ fn check(frozen: &Frozen) -> Result<[String; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strict_runtime_opcode_control_rejects_interpreter_fallback() {
+        // An unchanged bytecode image can report the same values and opcode counts.
+        let error = check_runtime(Ok).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("{MODULE} initializer fell back to the interpreter")
+        );
+    }
 
     #[test]
     fn missing_control_or_missing_execution_fails() {

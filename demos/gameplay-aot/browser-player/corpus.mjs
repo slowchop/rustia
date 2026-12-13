@@ -1,4 +1,4 @@
-import init, { corpus_manifest, run_corpus_case } from "./player.js";
+import init, { corpus_manifest, run_corpus_case, run_opcode_control } from "./player.js";
 
 const workerUrl = new URL("corpus-worker.mjs", import.meta.url);
 const caseTimeoutMs = 180_000;
@@ -44,7 +44,7 @@ export async function runCorpus(mode, selection) {
 
     await rejectChangedSource(mode, cases[0]);
     const receipt = { mode, total: cases.length, passed: 0, frontendRejections: 0, failures: [],
-        changedSource: "rejected" };
+        changedSource: "rejected", opcodeControl: selection ? null : run_opcode_control() };
     let worker;
     try {
         for (const [id, , , , , , path] of cases) {

@@ -280,3 +280,18 @@ fn run_strict_corpus(backend: &str, link: fn(Program, usize) -> Result<Program, 
     );
     assert!(report.failures.is_empty());
 }
+
+#[test]
+fn runtime_opcode_control_covers_host_bytecode() {
+    for (tier, link) in [
+        ("native", compile_program_bodies as fn(Program, usize) -> _),
+        ("portable", crate::portable::compile_program_bodies),
+    ] {
+        let [interpreted, generated] =
+            rustia_conformance::compiled_corpus::run_runtime_opcode_control(|program| {
+                link(program, 256 * 1024).map_err(|error| error.to_string())
+            })
+            .unwrap();
+        println!("{tier}: interpreter={interpreted}; generated={generated}");
+    }
+}
