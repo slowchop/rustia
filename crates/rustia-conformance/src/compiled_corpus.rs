@@ -434,6 +434,14 @@ pub fn run_runtime_corpus(
     )
 }
 
+/// Compare the interpreter and runtime-generated execution of the host
+/// bytecode forms absent from the pinned Luau source corpus.
+pub fn run_runtime_opcode_control(
+    link: impl FnOnce(Program) -> std::result::Result<Program, String>,
+) -> Result<[String; 2]> {
+    edge::check_runtime(link)
+}
+
 /// Run the same runtime comparison when the host supplies fixture bytes.
 ///
 /// Metadata is the pinned manifest, reference catalog, and error-phase table
