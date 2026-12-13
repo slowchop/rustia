@@ -179,8 +179,7 @@ jobs:
           cp "$executable" "$corpus_dir/corpus"
           codesign --force --sign - --options runtime --timestamp=none "$corpus_dir/corpus"
           codesign --verify --strict "$corpus_dir/corpus"
-          signature="$(codesign -dvv "$corpus_dir/corpus" 2>&1)"
-          grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]+\(([^)]*,)?runtime[,)]' <<< "$signature"
+          python3 -c 'import runpy, sys; runpy.run_path("tools/check-player-package.py")["verify_hardened_signature"](sys.argv[1], {})' "$corpus_dir/corpus"
           shasum -a 256 "$corpus_dir/corpus"
           unset RUSTIA_JIT_CORPUS_CASE RUSTIA_JIT_CORPUS_ROOT
           for mode in default reachability-exact; do

@@ -742,6 +742,7 @@ function checkCi(text, mode = "private", dormant = false) {
       "tools/check-player-package.py --target x86_64-apple-darwin --macos-hardened-jit",
       'codesign --force --sign - --options runtime --timestamp=none "$corpus_dir/corpus"',
       'codesign --verify --strict "$corpus_dir/corpus"',
+      'runpy.run_path("tools/check-player-package.py")["verify_hardened_signature"](sys.argv[1], {})',
       "for mode in default reachability-exact; do",
       "--exact trace::coverage_tests::strict_runtime_corpus --ignored --nocapture",
       "native $mode: 718 runtime passes, 1 expected frontend rejections, 0 failures",
