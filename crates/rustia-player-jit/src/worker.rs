@@ -25,6 +25,11 @@ pub struct CompileReply<T> {
     pub input: T,
     /// Finalized executable body, or a reason to keep interpreting.
     pub code: Result<NativeCode, CompileError>,
+    /// Host wall-clock duration spent compiling this job on the worker.
+    /// Includes compilation that returns an error. Excludes time in the
+    /// request queue, reply delivery and VM activation.
+    #[cfg(feature = "compile-timing")]
+    pub worker_compile_time: std::time::Duration,
 }
 
 /// Outcome of offering the scheduler one turn.
@@ -86,6 +91,8 @@ impl<T: Send + 'static> PlayerCompiler<T> {
             .spawn(move || {
                 while let Ok(job) = incoming.recv() {
                     let budget = Arc::clone(&budget);
+                    #[cfg(feature = "compile-timing")]
+                    let started = std::time::Instant::now();
                     let code = match job.target {
                         CompileTarget::Export => compile(&job.source, budget),
                         CompileTarget::Initializer => {
@@ -95,11 +102,15 @@ impl<T: Send + 'static> PlayerCompiler<T> {
                             trace::compile_prototype(&job.source, budget, index)
                         }
                     };
+                    #[cfg(feature = "compile-timing")]
+                    let worker_compile_time = started.elapsed();
                     if outgoing
                         .send(CompileReply {
                             mount: job.mount,
                             input: job.input,
                             code,
+                            #[cfg(feature = "compile-timing")]
+                            worker_compile_time,
                         })
                         .is_err()
                     {
@@ -294,6 +305,35 @@ mod tests {
             worker.dispatch(|_| panic!("closed mount queued")).unwrap(),
             Dispatch::Idle
         );
+    }
+
+    #[cfg(feature = "compile-timing")]
+    #[test]
+    fn rejected_compile_reply_reports_worker_time() {
+        let (phase, observed) = mpsc::channel();
+        let mut worker = PlayerCompiler::with_compiler(16, 64 * 1024, move |_, _| {
+            let started = Instant::now();
+            thread::sleep(Duration::from_millis(1));
+            let elapsed = started.elapsed();
+            assert!(
+                !elapsed.is_zero(),
+                "the test must exercise a nonzero interval"
+            );
+            phase.send(elapsed).unwrap();
+            Err(CompileError::Unsupported)
+        })
+        .unwrap();
+        let mount = worker.register().unwrap();
+        worker.queue(mount);
+        assert_eq!(
+            worker.dispatch(|_| Some(input(b"unsupported"))).unwrap(),
+            Dispatch::Submitted(mount)
+        );
+
+        let reply = drain(&mut worker).unwrap();
+        assert_eq!(reply.mount, mount);
+        assert!(matches!(reply.code, Err(CompileError::Unsupported)));
+        assert!(reply.worker_compile_time >= observed.recv().unwrap());
     }
 
     #[test]
