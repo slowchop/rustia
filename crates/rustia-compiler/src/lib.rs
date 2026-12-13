@@ -7,7 +7,7 @@ use rustia_parser::{
 use rustia_vm::bytecode::{
     CallDescriptor, CallDescriptorCall, Constant, Function, Instruction, InstructionSource, Opcode,
     Program, RuntimeType, UpvalueDescriptor, ASSERT_MESSAGE_MISSING_ARGUMENT, ASSERT_MESSAGE_NONE,
-    ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS,
+    GENERALIZED_ITERATOR_HAS_TRIPLE, ITERATOR_CALLER_HAS_NO_CAPTURED_LOCALS,
 };
 use rustia_vm::number::{binary, NumericOp};
 use std::collections::{BTreeMap, BTreeSet};
@@ -2705,15 +2705,24 @@ impl Compiler {
         } else {
             0
         };
+        // A single expanding expression can return a table or an iterator triple.
+        // Both cases fit the ordinary iterator/state/control register window.
+        let (prep, step, flags) = if iter.len() == 1 {
+            (
+                Opcode::GeneralizedIterPrep,
+                Opcode::GeneralizedIterLoop,
+                caller_cell_mode | GENERALIZED_ITERATOR_HAS_TRIPLE,
+            )
+        } else {
+            (
+                Opcode::GenericCallPrep,
+                Opcode::GenericCallLoop,
+                caller_cell_mode,
+            )
+        };
         let prep_jump = self.code.len();
         self.emit_source_mapped_instruction(
-            Instruction::with_aux(
-                Opcode::GenericCallPrep,
-                iterator_register,
-                caller_cell_mode,
-                visible_count,
-                0,
-            ),
+            Instruction::with_aux(prep, iterator_register, flags, visible_count, 0),
             call_site_span(last_iter),
         );
         let body_start = self.code.len();
@@ -2726,13 +2735,7 @@ impl Compiler {
         self.patch_loop_continues_to(continue_target, span)?;
         let body_start = self.jump_target(body_start, span)?;
         self.emit_source_mapped_instruction(
-            Instruction::with_aux(
-                Opcode::GenericCallLoop,
-                iterator_register,
-                caller_cell_mode,
-                visible_count,
-                body_start,
-            ),
+            Instruction::with_aux(step, iterator_register, flags, visible_count, body_start),
             span,
         );
 
@@ -9089,7 +9092,7 @@ return #results == 10000
     }
 
     #[test]
-    fn generic_iterator_calls_can_yield_and_resume() {
+    fn wrapped_iterator_yields_without_suspending_the_loop() {
         for loop_source in [
             "for key, value in iterator, nil, nil do output = output .. key .. ':' .. value .. ';' end",
             "for key, value in iterator do output = output .. key .. ':' .. value .. ';' end",
@@ -9097,15 +9100,10 @@ return #results == 10000
         ] {
             let source = format!(
                 r#"
-local step = 0
-local function iterator(_state, _control)
-    local resumed = coroutine.yield("pause")
-    step += 1
-    if step > 2 then
-        return nil
-    end
-    return step, resumed
-end
+local iterator = coroutine.wrap(function()
+    coroutine.yield(1, "a")
+    coroutine.yield(2, "b")
+end)
 local subject = setmetatable({{}}, {{
     __iter = function()
         return iterator, nil, nil
@@ -9115,17 +9113,13 @@ local subject = setmetatable({{}}, {{
 local thread = coroutine.create(function()
     local output = ""
     {loop_source}
-    return output
+    coroutine.yield(output)
+    return "done"
 end)
 
-local ok1, pause1 = coroutine.resume(thread)
-local ok2, pause2 = coroutine.resume(thread, "a")
-local ok3, pause3 = coroutine.resume(thread, "b")
-local ok4, output = coroutine.resume(thread, "done")
-return ok1 and pause1 == "pause"
-    and ok2 and pause2 == "pause"
-    and ok3 and pause3 == "pause"
-    and ok4 and output == "1:a;2:b;"
+local ok1, output = coroutine.resume(thread)
+local ok2, result = coroutine.resume(thread)
+return ok1 and output == "1:a;2:b;" and ok2 and result == "done"
 "#
             );
             let chunk = parse_source(&source).unwrap();
@@ -9144,12 +9138,14 @@ local thread = coroutine.create(function()
         coroutine.yield("pause")
         return nil
     end
-    for _ in iterator do end
-    return marker
+    local ok, message = pcall(function()
+        for _ in iterator do end
+    end)
+    assert(not ok and message == "attempt to yield across metamethod/C-call boundary")
+    coroutine.yield(marker)
 end)
-local ok1, pause = coroutine.resume(thread)
-local ok2, marker = coroutine.resume(thread)
-return ok1 and pause == "pause" and ok2 and marker == "after"
+local ok, marker = coroutine.resume(thread)
+return ok and marker == "after"
 "#,
         )
         .unwrap();
