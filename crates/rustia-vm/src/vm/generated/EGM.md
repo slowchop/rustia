@@ -8,4 +8,7 @@
 
 [runtime.rs](runtime.rs) executes a bytecode step selected by runtime-compiled code. It uses the same frame operations and returns the next edge, a guest transfer, or an exit.
 
-The runtime entry accepts packed native operands or a predecoded portable instruction. Both entry points checkpoint once before dispatching the shared operation.
+The runtime entry accepts packed native operands or predecoded portable bodies.
+The portable loop follows the branch operand in each instruction and returns to
+the caller only at a VM transfer, exit or error. Both paths checkpoint each
+original instruction before dispatching the shared operation.

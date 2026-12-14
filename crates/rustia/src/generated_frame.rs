@@ -294,6 +294,21 @@ impl GeneratedFrame<'_, '_, '_> {
         Self::runtime_step(self.0.execute_lowered_instruction(pc, instruction.0))
     }
 
+    /// Execute a validated portable body until the VM must handle a transfer.
+    #[doc(hidden)]
+    pub fn execute_lowered_body(
+        &mut self,
+        pc: usize,
+        instructions: &[GeneratedInstruction],
+    ) -> GeneratedResult<GeneratedExit> {
+        self.0
+            .execute_lowered_body(pc, |pc| {
+                instructions.get(pc).map(|instruction| instruction.0)
+            })
+            .map(GeneratedExit::from_engine)
+            .map_err(GeneratedError)
+    }
+
     fn runtime_step(
         result: rustia_vm::Result<rustia_vm::vm::generated::RuntimeStep>,
     ) -> GeneratedResult<RuntimeStep> {

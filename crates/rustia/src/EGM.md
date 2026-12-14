@@ -10,6 +10,8 @@ This directory implements the application API. [lib.rs](./lib.rs) privately comp
 
 - The optional [execution evidence API](aot_evidence.rs) observes one VM. It identifies packaged and runtime-supplied bodies, distinguishes runtime-generated entries from build-generated entries, and can disable both for an interpreter reference run. The same feature exposes a failing bytecode instruction index for execution parity checks.
 
+- Portable bodies cross the generated-frame facade once per entry or resume. The VM
+  checks each predecoded instruction and returns a typed exit through the same facade.
 - With the `aot` feature, [aot_bundle.rs](./aot_bundle.rs) and `bundles!` expose immutable generated stock code, complete fallback bytecode and direct imports. [aot.rs](./aot.rs) mounts a fresh module environment and cohort, observes the actual required values and holds the gameplay closure in the owning VM. `reload` polls one declared path at an idle boundary. Startup and reload accept regular override files of up to 256 KiB. Reload commits the module cache and capture changes together and preserves prior state on failure. Only the current mount's frozen edit token can promote its helper. The ordinary function and host invocation APIs execute that same closure.
 
 - `Rustia` and `RustiaBuilder`: construct and operate a VM through facade-owned settings and errors. The crate Rustdoc opens with the README’s runnable example and a short task index. The task index leads into guides to table ownership, callbacks, and recovery after errors. The crate displays the project comparison and links to the website performance charts. The `Rustia` type documents thread ownership.
