@@ -123,7 +123,7 @@ function checkJobRunners(text, expected, label, mode = "private") {
     if (declarations.length !== 1 || declarations[0] !== runner) {
       reject(`${label} job ${name} must run on ${runner}`);
     }
-    const manual = ["campaign", "macos-intel-runtime", "windows-runtime", "windows-arm64-runtime", "firefox-runtime"].includes(name);
+    const manual = ["campaign", "linux-arm64-runtime", "macos-intel-runtime", "windows-runtime", "windows-arm64-runtime", "firefox-runtime"].includes(name);
     const base = mode === "rehearsal" ? REHEARSAL : mode === "public" ? PUBLIC_PR : PRIVATE_PR;
     const manualGuard = mode === "rehearsal" ? `${REHEARSAL} && inputs.extended` : mode === "public" ? PUBLIC_MANUAL : PRIVATE_MANUAL;
     const guard = name === "safari-runtime" ? PRIVATE_SAFARI : manual ? manualGuard
@@ -573,6 +573,7 @@ function checkCi(text, mode = "private", dormant = false) {
   checkPermissions(text, label);
   const expectedRunners = mode === "private" ? CI_JOBS : hostedJobs(CI_JOBS);
   if (mode === "public" && !dormant) {
+    expectedRunners["linux-arm64-runtime"] = "runs-on: ubuntu-24.04-arm";
     expectedRunners["macos-intel-runtime"] = "runs-on: macos-15-intel";
     expectedRunners["windows-arm64-runtime"] = "runs-on: windows-11-arm";
   }
@@ -587,7 +588,7 @@ function checkCi(text, mode = "private", dormant = false) {
     "        run: node tools/run-release-preflight.js --stage \"${{ matrix.stage }}\"",
   ].join("\n"), `${label} canonical preflight execution`);
   if (mode !== "private") {
-    const budgets = { "release-preflight": 180, "release-gate": 5, "macos-intel-runtime": 90 };
+    const budgets = { "release-preflight": 180, "release-gate": 5, "macos-intel-runtime": 90, "linux-arm64-runtime": 90 };
     for (const [name, block] of jobs) {
       const budget = budgets[name] ?? 60;
       const values = [...block.matchAll(/^    timeout-minutes:([^\n]*)$/gm)].map((match) => match[1].trim());
@@ -704,6 +705,18 @@ function checkCi(text, mode = "private", dormant = false) {
   const windows = jobs.get("windows-runtime");
   requireText(windows, `if: ${mode === "private" ? PRIVATE_MANUAL : mode === "public" ? PUBLIC_MANUAL : `${REHEARSAL} && inputs.extended`}`, `${label} windows-runtime`);
   if (mode === "public" && !dormant) {
+    const linuxArm = jobs.get("linux-arm64-runtime");
+    for (const fragment of [
+      'test "$(uname -s)" = Linux',
+      'test "$(uname -m)" = aarch64',
+      `test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-gnu`,
+      "python3 tools/check-player-package.py --target aarch64-unknown-linux-gnu",
+      "unset RUSTIA_JIT_CORPUS_CASE RUSTIA_JIT_CORPUS_ROOT",
+      "for mode in default reachability-exact; do",
+      'RUSTIA_JIT_CORPUS_MODE="$mode" cargo test --locked --release -p rustia-player-jit',
+      "--target aarch64-unknown-linux-gnu --lib strict_runtime_corpus -- --ignored --nocapture",
+      'grep -Fq "native $mode: 718 runtime passes, 1 expected frontend rejections, 0 failures"',
+    ]) requireText(linuxArm, fragment, `${label} linux-arm64-runtime`);
     const windowsArm = jobs.get("windows-arm64-runtime");
     for (const fragment of [
       "$env:RUNNER_ARCH -ne 'ARM64'",

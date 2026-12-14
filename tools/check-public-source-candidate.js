@@ -63,9 +63,9 @@ function checkCandidate(name, actual, original = null) {
   assert(actual.includes(`\nconcurrency:\n  group: ${launchGroup}\n  cancel-in-progress: true\n`),
     "the visibility run must have its own concurrency group");
   const runnerLines = [...actual.matchAll(/^    runs-on: (.+)$/gm)].map((m) => m[1]);
-  const expected = name === "ci.yml" ? (original === null ? 10 : 8) : 2;
+  const expected = name === "ci.yml" ? (original === null ? 11 : 8) : 2;
   assert.equal(runnerLines.length, expected, `${name}: unexpected public job inventory`);
-  assert(runnerLines.every((runner) => ["ubuntu-24.04", "macos-15", "macos-15-intel", "windows-2025", "windows-11-arm"].includes(runner)), "only standard fixed hosted labels are permitted");
+  assert(runnerLines.every((runner) => ["ubuntu-24.04", "ubuntu-24.04-arm", "macos-15", "macos-15-intel", "windows-2025", "windows-11-arm"].includes(runner)), "only standard fixed hosted labels are permitted");
   for (const forbidden of ["self-hosted", "group: general-", "group: bench", "secrets.", "secrets:",
     "pull_request_target", "workflow_run", "repository_dispatch", "contents: write", "id-token:",
     "actions/cache@", "cache: true", "persist-credentials: true", "continue-on-error: true"]) {
@@ -146,6 +146,9 @@ function selfTest(root) {
     (s) => s.replace("pull_request:", "pull_request_target:"),
     (s) => `${s}\n# secrets.DEPLOY_KEY\n`,
     ...(hosted ? [
+      (s) => s.replace("runs-on: ubuntu-24.04-arm", "runs-on: ubuntu-24.04"),
+      (s) => s.replace("check-player-package.py --target aarch64-unknown-linux-gnu", "true"),
+      (s) => s.replace(/(  linux-arm64-runtime:\n    name: [^\n]+\n    if: )[^\n]+/, "$1true"),
       (s) => s.replace("runs-on: macos-15-intel", "runs-on: macos-15"),
       (s) => s.replace("--exact trace::coverage_tests::strict_runtime_corpus --ignored --nocapture", "--exact trace::coverage_tests::unrelated"),
       (s) => s.replace("runs-on: windows-11-arm", "runs-on: windows-2025"),
