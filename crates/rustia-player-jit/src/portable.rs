@@ -145,8 +145,8 @@ fn compile_body<T>(
         .copied()
         .enumerate()
         .map(|(pc, instruction)| {
-            let lowered = lower_instruction(instruction, pc, count)?;
-            decode(instruction, lowered.encoded, pc)
+            let (encoded, _) = lower_instruction(instruction, pc, count)?;
+            decode(instruction, encoded, pc)
         })
         .collect()
 }
@@ -201,10 +201,8 @@ mod tests {
         let function = select_body(&chunk, &program, CompileTarget::Export).unwrap();
         let count = function.code.len();
         assert!(function.code.iter().copied().enumerate().any(|(pc, ins)| {
-            lower_instruction(ins, pc, count)
-                .unwrap()
-                .branch_target
-                .is_some()
+            let (_, target) = lower_instruction(ins, pc, count).unwrap();
+            target.is_some()
         }));
 
         let bytes = count * size_of::<Instruction>();

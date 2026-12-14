@@ -230,9 +230,8 @@ fn compile_segment(
         .enumerate()
         .map(|(local_pc, instruction)| {
             let pc = start + local_pc;
-            let lowered = lower_instruction(instruction, pc, body_len)?;
-            let encoded = lowered.encoded;
-            let branch_target = lowered.branch_target.and_then(|target| {
+            let (encoded, branch_target) = lower_instruction(instruction, pc, body_len)?;
+            let branch_target = branch_target.and_then(|target| {
                 if (start..start + chunk.len()).contains(&target) {
                     Some(target - start)
                 } else {

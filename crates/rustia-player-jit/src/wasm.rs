@@ -145,11 +145,11 @@ fn segment(
 
     for (local_pc, instruction) in instructions.iter().copied().enumerate() {
         let pc = start + local_pc;
-        let lowered = crate::lowering::lower_instruction(instruction, pc, total)?;
+        let (encoded, branch_target) = crate::lowering::lower_instruction(instruction, pc, total)?;
         body.push(0x0b); // Enter this case by leaving its selection block.
         i32_const(&mut body, pc as i32);
-        i32_const(&mut body, lowered.encoded as i32);
-        i32_const(&mut body, (lowered.encoded >> 32) as i32);
+        i32_const(&mut body, encoded as i32);
+        i32_const(&mut body, (encoded >> 32) as i32);
         body.extend_from_slice(&[0x10, 0, 0x22, 1]); // Call step; tee its outcome.
         i32_const(&mut body, 2);
         body.extend_from_slice(&[0x46, 0x04, 0x40]); // Return the VM exit sentinel.
@@ -157,9 +157,7 @@ fn segment(
         body.extend_from_slice(&[0x0f, 0x0b]);
         i32_const(
             &mut body,
-            lowered
-                .branch_target
-                .map_or(INVALID_PC, |target| target as i32),
+            branch_target.map_or(INVALID_PC, |target| target as i32),
         );
         i32_const(&mut body, (pc + 1) as i32);
         body.extend_from_slice(&[0x20, 1, 0x1b, 0x22, 0]); // Select successor; tee PC.
