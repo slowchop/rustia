@@ -145,7 +145,8 @@ Windows correctness tests executed; this observation does not close that gate.
 The [source profile](public-source-profile.json) selects `public-hosted`
 correctness on standard GitHub-hosted runners. Both workflows ran on the `public` event at launch. PR checks include the
 full preflight stages, aggregate, native and browser execution, target builds
-and differential smoke. Windows native, real Firefox and longer fuzz campaigns
+and differential smoke. Linux Arm64 package and strict JIT corpus qualification
+use a manual native-host job. Windows native, real Firefox and longer fuzz campaigns
 remain manual. The public workflows use read-only permissions and have no private
 runner or benchmark access. The private desktop Safari route remains historical.
 See the [CI inventory](../.github/public-ci/README.md) and

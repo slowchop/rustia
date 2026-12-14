@@ -6,7 +6,9 @@ Parent: [repository map](../../EGM.md).
   correctness inventory selected in the [source profile](../../design/public-source-profile.json).
   The differential job checks parser acceptance and compares compiler-case results against pinned Luau.
   GitHub executes the files in [workflows](../workflows/).
-  Manual dispatch builds and links the Hardened Runtime Arm64 player test and
+  Manual Linux Arm64 dispatch runs the installed two-VM player, the three offline
+  effect cases, and the full strict native corpus in both frontend modes.
+  Manual dispatch also builds and links the Hardened Runtime Arm64 player test and
   exercises the signed Intel package and both strict frontend modes. The hosted
   Arm64 VM reports no per-thread JIT write protection. Signed Arm64 execution
   requires a Mac with that capability. On this host run
