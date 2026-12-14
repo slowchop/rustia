@@ -710,6 +710,7 @@ function checkCi(text, mode = "private", dormant = false) {
       'test "$(uname -s)" = Linux',
       'test "$(uname -m)" = aarch64',
       `test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-gnu`,
+      "python3 -B tools/test-player-package.py",
       "python3 tools/check-player-package.py --target aarch64-unknown-linux-gnu",
       "unset RUSTIA_JIT_CORPUS_CASE RUSTIA_JIT_CORPUS_ROOT",
       "for mode in default reachability-exact; do",

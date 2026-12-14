@@ -56,6 +56,16 @@ def build(target, target_dir, hardened):
 
 
 def linux_libraries(executable, package):
+    headers = subprocess.check_output(
+        ["readelf", "--program-headers", "--wide", executable],
+        env={**os.environ, "LC_ALL": "C"}, text=True,
+    )
+    interpreters = re.findall(r"\[Requesting program interpreter: (/[^\]\n]+)\]", headers)
+    if len(interpreters) != 1:
+        raise RuntimeError(f"expected one ELF program interpreter for {executable.name}")
+    # ldd can report the loader's resolved target while the kernel opens the
+    # path recorded in PT_INTERP inside the chroot.
+    libraries = {Path(interpreters[0])}
     info = subprocess.check_output(["ldd", executable], text=True)
     for line in info.splitlines():
         entry = line.split("=>", 1)[-1].strip()
@@ -63,7 +73,8 @@ def linux_libraries(executable, package):
             raise RuntimeError(f"unresolved shared library: {line.strip()}")
         if not entry.startswith("/"):
             continue
-        library = Path(entry.split(" (0x", 1)[0].strip())
+        libraries.add(Path(entry.split(" (0x", 1)[0].strip()))
+    for library in sorted(libraries):
         destination = package / library.relative_to("/")
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(library, destination)

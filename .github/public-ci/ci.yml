@@ -167,6 +167,7 @@ jobs:
           test "$(uname -m)" = aarch64
           test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-gnu
           git rev-parse HEAD
+          python3 -B tools/test-player-package.py
           python3 tools/check-player-package.py --target aarch64-unknown-linux-gnu
 
       - name: Verify the full Linux Arm64 native JIT corpus
