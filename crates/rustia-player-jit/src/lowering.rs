@@ -7,16 +7,11 @@ use rustia_compiler::{
 use rustia_parser::Chunk;
 use rustia_vm::{Function, Instruction, Opcode, Program};
 
-pub(crate) struct LoweredInstruction {
-    pub encoded: u64,
-    pub branch_target: Option<usize>,
-}
-
 pub(crate) fn lower_instruction(
     instruction: Instruction,
     pc: usize,
     body_len: usize,
-) -> Result<LoweredInstruction, CompileError> {
+) -> Result<(u64, Option<usize>), CompileError> {
     validate_operands(instruction).map_err(|_| CompileError::UnsupportedInstruction {
         pc,
         opcode: instruction.op,
@@ -43,10 +38,7 @@ pub(crate) fn lower_instruction(
         }
         _ => None,
     };
-    Ok(LoweredInstruction {
-        encoded: pack(instruction),
-        branch_target,
-    })
+    Ok((pack(instruction), branch_target))
 }
 
 pub(crate) fn compile_program(source: &[u8]) -> Result<(Chunk, Program), CompileError> {

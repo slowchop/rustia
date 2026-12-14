@@ -252,7 +252,9 @@ The source workspace's `rustia-build` crate and opt-in `rustia/aot` feature supp
 An attached allocation-free live JIT scalar body can enter under ordinary VM fuel and memory limits. The VM charges the admitted bytecode's exact fuel cost and logical instruction count. It uses the original interpreter checkpoints when the available budget cannot cover the body or execution would reach collection. [Scalar metering](https://github.com/slowchop/rustia/issues/229)
 
 On targets using the portable player tier, `PortableEdit` predecodes a bounded
-instruction array for the accepted body. Its observation handle reports retained
+instruction array for the accepted body. Branch targets occupy the existing
+instruction operand, and the VM selects successors within the body entry.
+Its observation handle reports retained
 instruction bytes without retaining the array itself. The count includes branch
 targets and clears after the last callable owner drops. A suspended old revision
 can therefore continue to contribute to the count until its work drains.
