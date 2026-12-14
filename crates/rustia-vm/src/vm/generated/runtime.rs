@@ -30,6 +30,26 @@ impl GeneratedFrame<'_, '_> {
         self.execute_checked_instruction(pc, instruction)
     }
 
+    /// Run a validated predecoded body from an original bytecode counter.
+    /// The branch target lives in the instruction's existing auxiliary word.
+    #[doc(hidden)]
+    pub fn execute_lowered_body(
+        &mut self,
+        mut pc: usize,
+        instruction_at: impl Fn(usize) -> Option<Instruction>,
+    ) -> Result<GeneratedExit> {
+        loop {
+            let instruction = instruction_at(pc).ok_or_else(|| self.invalid_pc(pc))?;
+            match self.execute_lowered_instruction(pc, instruction)? {
+                RuntimeStep::Next => pc += 1,
+                RuntimeStep::Branch => {
+                    pc = usize::try_from(instruction.aux).map_err(|_| self.invalid_pc(pc))?;
+                }
+                RuntimeStep::Exit(exit) => return Ok(exit),
+            }
+        }
+    }
+
     fn execute_checked_instruction(
         &mut self,
         pc: usize,

@@ -4,8 +4,7 @@ use crate::{
     CompileError, CompileTarget,
 };
 use rustia::{
-    GeneratedFrame, GeneratedInstruction, LiveActivation, LiveAotEdit, LiveAotMount, RuntimeStep,
-    Rustia,
+    GeneratedFrame, GeneratedInstruction, LiveActivation, LiveAotEdit, LiveAotMount, Rustia,
 };
 use rustia_vm::{Function, Instruction};
 use std::{
@@ -23,12 +22,7 @@ use std::{
 pub struct PortableEdit {
     edit: LiveAotEdit,
     target: CompileTarget,
-    body: Box<[PortableInstruction<GeneratedInstruction>]>,
-}
-
-struct PortableInstruction<T> {
-    operands: T,
-    branch_target: Option<usize>,
+    body: Box<[GeneratedInstruction]>,
 }
 
 struct PortableStatistics {
@@ -37,12 +31,12 @@ struct PortableStatistics {
 }
 
 struct ActivePortableBody {
-    instructions: Box<[PortableInstruction<GeneratedInstruction>]>,
+    instructions: Box<[GeneratedInstruction]>,
     statistics: Arc<PortableStatistics>,
 }
 
 impl ActivePortableBody {
-    fn enter(&self) -> &[PortableInstruction<GeneratedInstruction>] {
+    fn enter(&self) -> &[GeneratedInstruction] {
         self.statistics.entries.fetch_add(1, Ordering::Relaxed);
         &self.instructions
     }
@@ -66,7 +60,7 @@ impl PortableEntries {
         self.0.entries.load(Ordering::Relaxed)
     }
 
-    /// Bytes in this body's retained instruction array, including branch targets.
+    /// Bytes in this body's retained instruction array, including branch targets in their operand words.
     ///
     /// This measures the same payload as the compile byte limit. Allocator
     /// overhead, VM state and executable pages are outside the count. A stale
@@ -116,16 +110,7 @@ impl PortableEdit {
             statistics: Arc::clone(&statistics),
         };
         let execute = move |frame: &mut GeneratedFrame<'_, '_, '_>, pc| {
-            run(active.enter(), pc, |pc, operands| {
-                frame
-                    .execute_lowered_instruction(pc, operands)
-                    .map(|step| match step {
-                        RuntimeStep::Next => Step::Next,
-                        RuntimeStep::Branch => Step::Branch,
-                        RuntimeStep::Exit(exit) => Step::Exit(exit),
-                    })
-            })
-            .unwrap_or_else(|| Err(frame.invalid_pc(pc)))
+            frame.execute_lowered_body(pc, active.enter())
         };
         let activation = match target {
             CompileTarget::Export => mount.activate_generated(vm, &edit, execute),
@@ -142,12 +127,12 @@ fn compile_body<T>(
     function: &Function,
     byte_limit: usize,
     mut decode: impl FnMut(Instruction, u64, usize) -> Result<T, CompileError>,
-) -> Result<Box<[PortableInstruction<T>]>, CompileError> {
+) -> Result<Box<[T]>, CompileError> {
     let count = function.code.len();
     if count == 0 {
         return Err(CompileError::Unsupported);
     }
-    let bytes = count.saturating_mul(size_of::<PortableInstruction<T>>());
+    let bytes = count.saturating_mul(size_of::<T>());
     if bytes > byte_limit {
         return Err(CompileError::PortableLimit {
             bytes,
@@ -160,35 +145,10 @@ fn compile_body<T>(
         .copied()
         .enumerate()
         .map(|(pc, instruction)| {
-            let lowered = lower_instruction(instruction, pc, count)?;
-            Ok(PortableInstruction {
-                operands: decode(instruction, lowered.encoded, pc)?,
-                branch_target: lowered.branch_target,
-            })
+            let (encoded, _) = lower_instruction(instruction, pc, count)?;
+            decode(instruction, encoded, pc)
         })
         .collect()
-}
-
-enum Step<T> {
-    Next,
-    Branch,
-    Exit(T),
-}
-
-fn run<I, T, E>(
-    body: &[PortableInstruction<I>],
-    mut pc: usize,
-    mut execute: impl FnMut(usize, &I) -> Result<Step<T>, E>,
-) -> Option<Result<T, E>> {
-    loop {
-        let step = body.get(pc)?;
-        match execute(pc, &step.operands) {
-            Ok(Step::Next) => pc += 1,
-            Ok(Step::Branch) => pc = step.branch_target?,
-            Ok(Step::Exit(exit)) => return Some(Ok(exit)),
-            Err(error) => return Some(Err(error)),
-        }
-    }
 }
 
 #[cfg(all(
@@ -209,23 +169,14 @@ pub(crate) fn compile_program_bodies(
     program: rustia_vm::Program,
     byte_limit: usize,
 ) -> Result<rustia_vm::Program, CompileError> {
-    use rustia_vm::vm::generated::{RuntimeGeneratedBody, RuntimeStep as EngineStep};
+    use rustia_vm::vm::generated::RuntimeGeneratedBody;
 
     let mut remaining = byte_limit;
     let mut compile = |function: &Function| -> Result<RuntimeGeneratedBody, CompileError> {
         let body = compile_body(function, remaining, |instruction, _, _| Ok(instruction))?;
         remaining -= std::mem::size_of_val(body.as_ref());
         Ok(Arc::new(move |frame, pc| {
-            run(&body, pc, |pc, &instruction| {
-                frame
-                    .execute_lowered_instruction(pc, instruction)
-                    .map(|step| match step {
-                        EngineStep::Next => Step::Next,
-                        EngineStep::Branch => Step::Branch,
-                        EngineStep::Exit(exit) => Step::Exit(exit),
-                    })
-            })
-            .unwrap_or_else(|| Err(frame.invalid_pc(pc)))
+            frame.execute_lowered_body(pc, |pc| body.get(pc).copied())
         }))
     };
     let main = compile(&program.main)?;
@@ -237,4 +188,31 @@ pub(crate) fn compile_program_bodies(
     program
         .with_runtime_generated_bodies(Some(main), functions)
         .map_err(|error| CompileError::Backend(error.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn branches_share_the_compact_instruction_budget() {
+        let (chunk, program) =
+            compile_program(b"return function(n) while n > 0 do n -= 1 end return n end").unwrap();
+        let function = select_body(&chunk, &program, CompileTarget::Export).unwrap();
+        let count = function.code.len();
+        assert!(function.code.iter().copied().enumerate().any(|(pc, ins)| {
+            let (_, target) = lower_instruction(ins, pc, count).unwrap();
+            target.is_some()
+        }));
+
+        let bytes = count * size_of::<Instruction>();
+        let decode = |_, encoded, _| Ok(GeneratedInstruction::decode(encoded).unwrap());
+        let instructions = compile_body(function, bytes, decode).unwrap();
+        assert_eq!(size_of_val(instructions.as_ref()), bytes);
+        assert!(matches!(
+            compile_body(function, bytes - 1, decode),
+            Err(CompileError::PortableLimit { bytes: actual, limit })
+                if actual == bytes && limit == bytes - 1
+        ));
+    }
 }
